@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "title": "IGRUXA GitHub Game Catalog",
+  "games": [
+    {
+      "id": "nes_nova_squirrel",
+      "title": "Nova the Squirrel",
+      "system": "nes",
+      "genre": "Платформер",
+      "sizeKb": 512,
+      "description": "Полноценный 8-битный платформер в духе Kirby и Super Mario World со способностями копирования.",
+      "fileName": "nova.nes",
+      "url": "https://github.com/NovaSquirrel/NovaTheSquirrel/releases/download/v1.0.6a/nova.nes"
+    },
+    {
+      "id": "nes_31in1",
+      "title": "31-in-1 Real Game Multicart",
+      "system": "nes",
+      "genre": "Сборник (31 игра)",
+      "sizeKb": 384,
+      "description": "Настоящий многоигровой картридж с 31 аркадой, головоломками и мини-играми для NES/Dendy.",
+      "fileName": "31in1realgame-multicart.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/31in1realgame-multicart.nes"
+    },
+    {
+      "id": "nes_driar",
+      "title": "Driar",
+      "system": "nes",
+      "genre": "Аркада / Платформер",
+      "sizeKb": 128,
+      "description": "Красочный платформер про сбор монет на экранах с классической чиптюн-музыкой.",
+      "fileName": "driar.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/driar.nes"
+    },
+    {
+      "id": "nes_indivisible",
+      "title": "Indivisible (NES Edition)",
+      "system": "nes",
+      "genre": "Экшен / RPG",
+      "sizeKb": 256,
+      "description": "Официальный 8-битный платформер-экшен по мотивам RPG Indivisible.",
+      "fileName": "indivisibleonnes.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/indivisibleonnes.nes"
+    },
+    {
+      "id": "nes_assimilate",
+      "title": "Assimilate",
+      "system": "nes",
+      "genre": "Аркада / Sci-Fi",
+      "sizeKb": 256,
+      "description": "Управляй летающей тарелкой и похищай людей, уклоняясь от полиции и ракет.",
+      "fileName": "assimilate.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/assimilate.nes"
+    },
+    {
+      "id": "nes_cheril",
+      "title": "Cheril the Goddess",
+      "system": "nes",
+      "genre": "Приключение",
+      "sizeKb": 64,
+      "description": "Пиксельный экшен-платформер от студии Mojon Twins с бодрым геймплеем.",
+      "fileName": "cheril-the-goddess.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/cheril-the-goddess.nes"
+    },
+    {
+      "id": "nes_falling",
+      "title": "Falling NES",
+      "system": "nes",
+      "genre": "Аркада",
+      "sizeKb": 40,
+      "description": "Динамичная аркада на реакцию: падай сквозь платформы и не дай экрану себя догнать.",
+      "fileName": "falling.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/falling.nes"
+    },
+    {
+      "id": "nes_flappybird",
+      "title": "Flappy Bird (NES)",
+      "system": "nes",
+      "genre": "Аркада",
+      "sizeKb": 24,
+      "description": "8-битный порт Flappy Bird с настоящей музыкой на звуковом чипе Денди.",
+      "fileName": "flappybird.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/flappybird.nes"
+    },
+    {
+      "id": "md_cavestory",
+      "title": "Cave Story (Sega Mega Drive)",
+      "system": "md",
+      "genre": "Метроидвания / Экшен",
+      "sizeKb": 3904,
+      "description": "Культовая метроидвания Cave Story, портированная на железо 16-битной Sega Mega Drive.",
+      "fileName": "cavestory.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/cavestory.bin"
+    },
+    {
+      "id": "md_fixitfelix",
+      "title": "Fix-It Felix Jr. (Sega)",
+      "system": "md",
+      "genre": "Аркада",
+      "sizeKb": 588,
+      "description": "Аркадный хит из «Ральфа» с отличной 16-битной графикой, музыкой и анимацией.",
+      "fileName": "fixitfelixjr.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/fixitfelixjr.bin"
+    },
+    {
+      "id": "md_alexvsbus",
+      "title": "Alex vs Bus: The Race",
+      "system": "md",
+      "genre": "Раннер / Экшен",
+      "sizeKb": 320,
+      "description": "Скоростная гонка по городу против автобуса на 16-битной Sega Mega Drive.",
+      "fileName": "alexvsbus-md-pre3.zip",
+      "url": "https://github.com/M374LX/alexvsbus-md/releases/download/pre3/alexvsbus-md-pre3.zip"
+    },
+    {
+      "id": "md_ikplus",
+      "title": "IK+ Deluxe (Sega)",
+      "system": "md",
+      "genre": "Файтинг (6 кнопок)",
+      "sizeKb": 1664,
+      "description": "Классический турнир карате International Karate+ с улучшенной графикой для Mega Drive.",
+      "fileName": "ikplusdeluxe.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/ikplusdeluxe.bin"
+    },
+    {
+      "id": "md_bareknuckle",
+      "title": "Bare Knuckle Princess",
+      "system": "md",
+      "genre": "Beat 'em up",
+      "sizeKb": 384,
+      "description": "Уличный битемап в стиле Streets of Rage с бодрым ближним боем и ударами.",
+      "fileName": "bareknuckleprincesss.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/bareknuckleprincesss.bin"
+    },
+    {
+      "id": "md_downforce",
+      "title": "Downforce (Sega)",
+      "system": "md",
+      "genre": "Гонки",
+      "sizeKb": 896,
+      "description": "Быстрые 16-битные аркадные гонки с плавным скроллингом трассы.",
+      "fileName": "downforce.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/downforce.bin"
+    },
+    {
+      "id": "md_goplanes",
+      "title": "GoPlanes",
+      "system": "md",
+      "genre": "Шутер / Самолёты",
+      "sizeKb": 512,
+      "description": "Горизонтальный 16-битный скролл-шутер с боссами и стрельбой в духе аркадных автоматов.",
+      "fileName": "goplanes.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/goplanes.bin"
+    },
+    {
+      "id": "md_dragonscastle",
+      "title": "Dragon's Castle",
+      "system": "md",
+      "genre": "Экшен / Платформер",
+      "sizeKb": 172,
+      "description": "Атмосферный замок драконов в духе старой доброй Castlevania для Sega.",
+      "fileName": "dragonscastle.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/dragonscastle.bin"
+    }
+  ]
+}
