@@ -1,0 +1,225 @@
+package com.garickbox.igruxa.ui
+
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.garickbox.igruxa.core.ConsoleSystem
+import com.garickbox.igruxa.core.GamepadSlot
+import com.garickbox.igruxa.core.HardwareControllerConfig
+
+object ControllerRemapDialog {
+
+    fun show(
+        context: Context,
+        initialSystem: ConsoleSystem = ConsoleSystem.NES,
+        onClosed: (() -> Unit)? = null
+    ) {
+        var currentSys = initialSystem
+        val dialog = Dialog(context)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.makeCardDrawable(context, accentHex = UiKit.SEGA_BLUE, fillHex = UiKit.SURFACE_PANEL, strokeHex = UiKit.BORDER_ACTIVE, radiusDp = 10)
+            setPadding(UiKit.dp(context, 16), UiKit.dp(context, 14), UiKit.dp(context, 16), UiKit.dp(context, 14))
+        }
+
+        val connected = HardwareControllerConfig.getConnectedControllers()
+        val connText = if (connected.isEmpty()) {
+            "Подключённые контроллеры: не найдены"
+        } else {
+            "Подключён: ${connected.joinToString(", ")}"
+        }
+
+        container.addView(TextView(context).apply {
+            text = "Геймпад PS5 DualSense / Bluetooth"
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+        })
+
+        container.addView(TextView(context).apply {
+            text = "$connText\nПодключение PS5: зажми Create + PS на 3 сек до мигания, затем выбери DualSense в Bluetooth телефона (или кабель USB-C)."
+            textSize = 11f
+            setTextColor(Color.parseColor(if (connected.isEmpty()) UiKit.TEXT_MUTED else UiKit.EMERALD))
+            setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 10))
+        })
+
+        val sysRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val nesTab = UiKit.makeHardwareButton(context, "8-Bit Dendy", textSizeSp = 12f, padV = 7)
+        val segaTab = UiKit.makeHardwareButton(context, "16-Bit Sega", textSizeSp = 12f, padV = 7)
+        sysRow.addView(nesTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        sysRow.addView(segaTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = UiKit.dp(context, 8)
+        })
+        container.addView(sysRow)
+
+        val listContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, UiKit.dp(context, 10), 0, UiKit.dp(context, 6))
+        }
+        val scroll = ScrollView(context).apply { addView(listContainer) }
+        container.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        fun refreshList() {
+            UiKit.styleHardwareButton(nesTab, currentSys == ConsoleSystem.NES, "#2C1416", UiKit.NES_RED, "#FCA5A5")
+            UiKit.styleHardwareButton(segaTab, currentSys == ConsoleSystem.SEGA_MD, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
+
+            listContainer.removeAllViews()
+            val gap = UiKit.dp(context, 6)
+            for (slot in HardwareControllerConfig.slotsFor(currentSys)) {
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_KEY_ALT, radiusDp = 6)
+                    setPadding(UiKit.dp(context, 10), UiKit.dp(context, 8), UiKit.dp(context, 10), UiKit.dp(context, 8))
+                }
+                val infoCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                infoCol.addView(TextView(context).apply {
+                    text = slot.title
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+                })
+                val boundCode = HardwareControllerConfig.getBoundPhysicalKey(context, currentSys, slot)
+                infoCol.addView(TextView(context).apply {
+                    text = "${HardwareControllerConfig.formatKeyName(boundCode)} · ${slot.hint}"
+                    textSize = 10f
+                    setTextColor(Color.parseColor(UiKit.AMBER))
+                })
+
+                val bindBtn = UiKit.makeHardwareButton(
+                    context, "Назначить",
+                    textSizeSp = 11f, padH = 10, padV = 6
+                ).apply {
+                    setOnClickListener {
+                        promptKeyCapture(context, currentSys, slot) { refreshList() }
+                    }
+                }
+                row.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(bindBtn)
+                listContainer.addView(row, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = gap })
+            }
+        }
+
+        nesTab.setOnClickListener {
+            currentSys = ConsoleSystem.NES
+            refreshList()
+        }
+        segaTab.setOnClickListener {
+            currentSys = ConsoleSystem.SEGA_MD
+            refreshList()
+        }
+
+        val footer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, UiKit.dp(context, 8), 0, 0)
+        }
+        val resetBtn = UiKit.makeHardwareButton(
+            context, "Сброс по умолчанию",
+            fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED, textSizeSp = 12f
+        ).apply {
+            setOnClickListener {
+                HardwareControllerConfig.resetBindings(context, currentSys)
+                refreshList()
+                Toast.makeText(context, "Настройки геймпада сброшены", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val closeBtn = UiKit.makeHardwareButton(
+            context, "Готово",
+            fillHex = "#133528", strokeHex = UiKit.EMERALD, textHex = "#D1FAE5", textSizeSp = 12f
+        ).apply {
+            setOnClickListener { dialog.dismiss() }
+        }
+        footer.addView(resetBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+        footer.addView(closeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+            marginStart = UiKit.dp(context, 8)
+        })
+        container.addView(footer)
+
+        refreshList()
+
+        dialog.setContentView(container)
+        val dm = context.resources.displayMetrics
+        val w = (dm.widthPixels * 0.90f).toInt().coerceAtMost(UiKit.dp(context, 540))
+        val h = (dm.heightPixels * 0.85f).toInt().coerceAtMost(UiKit.dp(context, 560))
+        dialog.window?.setLayout(w, h)
+        dialog.setOnDismissListener { onClosed?.invoke() }
+        dialog.show()
+    }
+
+    private fun promptKeyCapture(
+        context: Context,
+        system: ConsoleSystem,
+        slot: GamepadSlot,
+        onBound: () -> Unit
+    ) {
+        var boundHandled = false
+        val captureDialog = object : Dialog(context) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    val code = event.keyCode
+                    if (code == KeyEvent.KEYCODE_BACK &&
+                        (event.source and android.view.InputDevice.SOURCE_GAMEPAD) != android.view.InputDevice.SOURCE_GAMEPAD
+                    ) {
+                        return super.dispatchKeyEvent(event)
+                    }
+                    if (!boundHandled) {
+                        boundHandled = true
+                        HardwareControllerConfig.setBinding(context, system, slot.id, code)
+                        Toast.makeText(
+                            context,
+                            "${slot.title} -> ${HardwareControllerConfig.formatKeyName(code)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        dismiss()
+                        onBound()
+                    }
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }
+        captureDialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        captureDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = UiKit.makeCardDrawable(context, accentHex = UiKit.AMBER, fillHex = UiKit.SURFACE_PANEL, strokeHex = UiKit.AMBER, radiusDp = 10)
+            setPadding(UiKit.dp(context, 20), UiKit.dp(context, 18), UiKit.dp(context, 20), UiKit.dp(context, 18))
+
+            addView(TextView(context).apply {
+                text = "Нажми кнопку на геймпаде"
+                textSize = 16f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+            })
+            addView(TextView(context).apply {
+                text = "Для действия: ${slot.title}"
+                textSize = 13f
+                setTextColor(Color.parseColor(UiKit.AMBER))
+                setPadding(0, UiKit.dp(context, 6), 0, UiKit.dp(context, 14))
+            })
+            addView(UiKit.makeHardwareButton(context, "Отмена", fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED).apply {
+                isFocusable = false
+                setOnClickListener { captureDialog.dismiss() }
+            })
+        }
+
+        captureDialog.setContentView(card)
+        captureDialog.show()
+    }
+}

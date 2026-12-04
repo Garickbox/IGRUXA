@@ -72,6 +72,7 @@ class MultiTouchGamepadView @JvmOverloads constructor(
 
     var onBitmaskChanged: ((prevMask: Int, newMask: Int) -> Unit)? = null
     var onMenuRequested: (() -> Unit)? = null
+    var onEditRequested: (() -> Unit)? = null
     var onEditSelectionChanged: ((label: String, scale: Float) -> Unit)? = null
 
     var controllerMode: ControllerMode = ControllerMode.NES
@@ -112,6 +113,16 @@ class MultiTouchGamepadView @JvmOverloads constructor(
     var editMode: Boolean = false
         private set
 
+    /** When true (physical PS5/Bluetooth controller connected), keeps only the subtle ПАУЗА pill */
+    var hideTouchControls: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                resetInputState()
+                invalidate()
+            }
+        }
+
     var statusBanner: String? = null
         set(value) {
             field = value
@@ -140,6 +151,7 @@ class MultiTouchGamepadView @JvmOverloads constructor(
     private val buttons = mutableListOf<ButtonZone>()
     private var currentMask: Int = 0
     private var menuLatch = false
+    private var editLatch = false
 
     // Edit mode tracking
     private var selectedControlId: String = DPAD_ID
@@ -201,6 +213,7 @@ class MultiTouchGamepadView @JvmOverloads constructor(
         val prev = currentMask
         currentMask = 0
         menuLatch = false
+        editLatch = false
         if (prev != 0) {
             onBitmaskChanged?.invoke(prev, 0)
         }
@@ -486,17 +499,17 @@ class MultiTouchGamepadView @JvmOverloads constructor(
             }
         }
 
-        // Rubberized hardware capsules for SELECT / MODE, ПАУЗА, START
-        val pillW = min(w * 0.132f, baseUnit * 0.21f)
-        val pillH = min(h * 0.075f, baseUnit * 0.092f).coerceAtLeast(34f)
+        // Rubberized hardware capsules: SELECT/MODE, ПАУЗА, МАКЕТ, START
+        val pillW = min(w * 0.110f, baseUnit * 0.175f)
+        val pillH = min(h * 0.074f, baseUnit * 0.090f).coerceAtLeast(34f)
         val topRowY = pillH * 1.15f
-        val gap = pillW * 0.22f
+        val step = pillW * 1.18f
 
         addHardwarePillButton(
             id = "SELECT",
             label = if (controllerMode == ControllerMode.NES) "SELECT" else "MODE",
             bits = PadButtons.BIT_SELECT,
-            defCx = w * 0.5f - pillW - gap,
+            defCx = w * 0.5f - step * 1.5f,
             defCy = topRowY,
             pillW = pillW,
             pillH = pillH,
@@ -506,17 +519,27 @@ class MultiTouchGamepadView @JvmOverloads constructor(
             id = "MENU",
             label = "ПАУЗА",
             bits = PadButtons.BIT_MENU,
-            defCx = w * 0.5f,
+            defCx = w * 0.5f - step * 0.5f,
             defCy = topRowY,
             pillW = pillW * 0.94f,
             pillH = pillH,
             accentHex = Color.parseColor("#F59E0B")
         )
         addHardwarePillButton(
+            id = "EDIT",
+            label = "МАКЕТ",
+            bits = PadButtons.BIT_EDIT,
+            defCx = w * 0.5f + step * 0.5f,
+            defCy = topRowY,
+            pillW = pillW * 0.94f,
+            pillH = pillH,
+            accentHex = Color.parseColor("#38BDF8")
+        )
+        addHardwarePillButton(
             id = "START",
             label = "START",
             bits = PadButtons.BIT_START,
-            defCx = w * 0.5f + pillW + gap,
+            defCx = w * 0.5f + step * 1.5f,
             defCy = topRowY,
             pillW = pillW,
             pillH = pillH,
@@ -768,6 +791,18 @@ class MultiTouchGamepadView @JvmOverloads constructor(
 
         for (i in 0 until activePointers.size()) {
             val pt = activePointers.valueAt(i)
+
+            if (hideTouchControls) {
+                val menuBtn = buttons.firstOrNull { it.id == "MENU" }
+                if (menuBtn != null &&
+                    abs(pt.x - menuBtn.cx) <= menuBtn.pillWidth * 0.8f &&
+                    abs(pt.y - menuBtn.cy) <= menuBtn.pillHeight * 1.1f
+                ) {
+                    nextMask = nextMask or PadButtons.BIT_MENU
+                }
+                continue
+            }
+
             val dx = pt.x - dpadCenter.x
             val dy = pt.y - dpadCenter.y
             val dist = hypot(dx, dy)
@@ -803,7 +838,16 @@ class MultiTouchGamepadView @JvmOverloads constructor(
             menuLatch = false
         }
 
-        val gameMaskOnly = nextMask and PadButtons.BIT_MENU.inv()
+        val editPressedNow = (nextMask and PadButtons.BIT_EDIT) != 0
+        if (editPressedNow && !editLatch) {
+            editLatch = true
+            triggerHapticClick(strong = true)
+            onEditRequested?.invoke()
+        } else if (!editPressedNow) {
+            editLatch = false
+        }
+
+        val gameMaskOnly = nextMask and (PadButtons.BIT_MENU or PadButtons.BIT_EDIT).inv()
         val prevMask = currentMask
         if (gameMaskOnly != prevMask) {
             val newlyPressed = (prevMask.inv() and gameMaskOnly) != 0
@@ -859,15 +903,20 @@ class MultiTouchGamepadView @JvmOverloads constructor(
 
         if (editMode) {
             drawAlignmentGrid(canvas)
+            subLabelPaint.textSize = (min(width, height) * 0.032f).coerceIn(22f, 30f)
+            subLabelPaint.alpha = 215
+            canvas.drawText("ТЯНИ ЛЮБУЮ КНОПКУ ПАЛЬЦЕМ · ДВА ПАЛЬЦА — РАЗМЕР", width * 0.5f, height - 22f, subLabelPaint)
+        } else {
+            statusBanner?.let { banner ->
+                subLabelPaint.textSize = (min(width, height) * 0.032f).coerceIn(20f, 32f)
+                subLabelPaint.alpha = alphaInt
+                canvas.drawText(banner, width * 0.5f, height - 20f, subLabelPaint)
+            }
         }
 
-        statusBanner?.let { banner ->
-            subLabelPaint.textSize = (min(width, height) * 0.032f).coerceIn(20f, 32f)
-            subLabelPaint.alpha = alphaInt
-            canvas.drawText(banner, width * 0.5f, height - 20f, subLabelPaint)
+        if (!hideTouchControls || editMode) {
+            drawDpad(canvas, alphaInt)
         }
-
-        drawDpad(canvas, alphaInt)
         drawButtons(canvas, alphaInt)
 
         if (editMode) {
@@ -1017,8 +1066,9 @@ class MultiTouchGamepadView @JvmOverloads constructor(
     }
 
     private fun drawButtons(canvas: Canvas, alphaInt: Int) {
-        val activeTotal = currentMask or (if (menuLatch) PadButtons.BIT_MENU else 0)
+        val activeTotal = currentMask or (if (menuLatch) PadButtons.BIT_MENU else 0) or (if (editLatch) PadButtons.BIT_EDIT else 0)
         for (btn in buttons) {
+            if (hideTouchControls && !editMode && btn.id != "MENU") continue
             val isPressed = !editMode && (activeTotal and btn.bits) == btn.bits
 
             if (btn.isPill) {

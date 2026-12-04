@@ -37,7 +37,7 @@ class TvReceiverActivity : AppCompatActivity() {
 
     private var retroView: GLRetroView? = null
     private var currentRom: RomEntry? = null
-    private var shaderPreset = ShaderPreset.SHARP
+    private var shaderPreset = ShaderPreset.CUT2
     private var multicastLock: WifiManager.MulticastLock? = null
 
     @Volatile
@@ -61,6 +61,10 @@ class TvReceiverActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         repo = RomRepository(this)
+        shaderPreset = ShaderPreset.fromId(
+            getSharedPreferences("igruxa_prefs", MODE_PRIVATE).getString("tv_shader_preset", ShaderPreset.CUT2.id),
+            ShaderPreset.CUT2
+        )
         multicastLock = TvProjectionProtocol.acquireMulticastLock(this)
         RetroHostHelper.prepareCutoutFullscreen(this)
 
@@ -306,12 +310,13 @@ class TvReceiverActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (currentRom != null && !menuVisible) {
+        val rom = currentRom
+        if (rom != null && !menuVisible) {
             if (event.keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_DOWN) {
                 showTvPauseMenu()
                 return true
             }
-            if (RetroHostHelper.handleHardwareKey(retroView, event)) {
+            if (RetroHostHelper.handleHardwareKey(this, retroView, rom.system, event) { showTvPauseMenu() }) {
                 return true
             }
         }
@@ -336,9 +341,10 @@ class TvReceiverActivity : AppCompatActivity() {
 
         val items = arrayOf(
             "Продолжить игру",
+            "Фильтр ТВ-экрана: ${shaderPreset.label}",
+            "Настроить геймпад PS5 / Bluetooth",
             "Сохранить (Слот 1)",
             "Загрузить (Слот 1)",
-            "Экран: ${shaderPreset.label}",
             "Перезагрузить",
             "Выйти в меню"
         )
@@ -346,27 +352,46 @@ class TvReceiverActivity : AppCompatActivity() {
             .setTitle("${rom.title} (Экран ТВ)")
             .setItems(items) { _, which ->
                 when (which) {
-                    1 -> runCatching {
+                    1 -> showTvShaderPicker()
+                    2 -> ControllerRemapDialog.show(this, rom.system) {
+                        RetroHostHelper.enableImmersiveFullscreen(this)
+                    }
+                    3 -> runCatching {
                         retroView?.serializeState()?.let { repo.getStateFile(rom.id, 1).writeBytes(it) }
                     }
-                    2 -> {
+                    4 -> {
                         val file = repo.getStateFile(rom.id, 1)
                         if (file.exists()) {
                             retroView?.unserializeState(file.readBytes())
                         }
                     }
-                    3 -> {
-                        val all = ShaderPreset.entries
-                        shaderPreset = all[(shaderPreset.ordinal + 1) % all.size]
-                        retroView?.shader = shaderPreset.toConfig()
-                    }
-                    4 -> retroView?.reset()
-                    5 -> finish()
+                    5 -> retroView?.reset()
+                    6 -> finish()
                 }
             }
             .setOnDismissListener {
                 menuVisible = false
                 sramSavedThisPause = false
+                RetroHostHelper.enableImmersiveFullscreen(this)
+            }
+            .show()
+    }
+
+    private fun showTvShaderPicker() {
+        val all = ShaderPreset.entries
+        val labels = all.map { "${it.label}\n${it.description}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Фильтр для большого ТВ")
+            .setItems(labels) { _, which ->
+                val chosen = all[which]
+                shaderPreset = chosen
+                getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("tv_shader_preset", chosen.id)
+                    .apply()
+                retroView?.shader = chosen.toConfig()
+            }
+            .setOnDismissListener {
                 RetroHostHelper.enableImmersiveFullscreen(this)
             }
             .show()

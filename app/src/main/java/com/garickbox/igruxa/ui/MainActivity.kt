@@ -72,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabAll: TextView
     private lateinit var tabNes: TextView
     private lateinit var tabSega: TextView
+    private lateinit var hwPadHeaderBtn: TextView
 
     private lateinit var srcFeatured: TextView
     private lateinit var srcNesFull: TextView
@@ -144,6 +145,16 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshLibrary()
+        if (::hwPadHeaderBtn.isInitialized) {
+            val pads = com.garickbox.igruxa.core.HardwareControllerConfig.getConnectedControllers()
+            val connected = pads.isNotEmpty()
+            hwPadHeaderBtn.text = if (connected) "PS5 / БТ ●" else "PS5 / БТ"
+            UiKit.styleHardwareButton(
+                hwPadHeaderBtn, connected,
+                accentFill = "#133528", accentStroke = UiKit.EMERALD, accentText = "#A7F3D0",
+                idleFill = UiKit.SURFACE_KEY_ALT, idleStroke = UiKit.BORDER_SUBTLE, idleText = UiKit.TEXT_MUTED
+            )
+        }
     }
 
     private fun buildUi(): View {
@@ -175,13 +186,26 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.MONOSPACE
         })
 
+        hwPadHeaderBtn = UiKit.makeHardwareButton(
+            this, "PS5 / БТ",
+            fillHex = UiKit.SURFACE_KEY_ALT,
+            strokeHex = UiKit.BORDER_SUBTLE,
+            textHex = UiKit.TEXT_MUTED,
+            textSizeSp = 11f,
+            padH = 9,
+            padV = 7
+        ).apply {
+            setOnClickListener {
+                ControllerRemapDialog.show(this@MainActivity, activeFilter ?: ConsoleSystem.NES)
+            }
+        }
         val tvPadBtn = UiKit.makeHardwareButton(
             this, "ПУЛЬТ ТВ",
             fillHex = UiKit.SURFACE_KEY_ALT,
             strokeHex = UiKit.BORDER_SUBTLE,
             textHex = UiKit.TEXT_MUTED,
             textSizeSp = 11f,
-            padH = 10,
+            padH = 9,
             padV = 7
         ).apply {
             setOnClickListener {
@@ -194,7 +218,7 @@ class MainActivity : AppCompatActivity() {
             strokeHex = UiKit.BORDER_SUBTLE,
             textHex = UiKit.TEXT_MUTED,
             textSizeSp = 11f,
-            padH = 10,
+            padH = 9,
             padV = 7
         ).apply {
             setOnClickListener {
@@ -203,10 +227,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         topBar.addView(brandCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topBar.addView(tvPadBtn)
+        topBar.addView(hwPadHeaderBtn)
+        topBar.addView(tvPadBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@MainActivity, 5) })
         topBar.addView(tvHostBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@MainActivity, 6) })
+        ).apply { marginStart = UiKit.dp(this@MainActivity, 5) })
         root.addView(topBar)
 
         // Primary segmented switch: БИБЛИОТЕКА | КАТАЛОГ

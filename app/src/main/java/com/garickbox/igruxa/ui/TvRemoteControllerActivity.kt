@@ -86,6 +86,10 @@ class TvRemoteControllerActivity : AppCompatActivity() {
                 sendUdpBitmask(newMask)
             }
             onMenuRequested = { showRemoteMenu() }
+            onEditRequested = {
+                editToolbar.visibility = View.VISIBLE
+                gamepadView.enterEditMode()
+            }
             onEditSelectionChanged = { label, scale ->
                 editSelectedText.text = "$label · ${(scale * 100).toInt()}%"
             }

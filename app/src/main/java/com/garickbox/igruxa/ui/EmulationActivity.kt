@@ -24,6 +24,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.garickbox.igruxa.core.ConsoleSystem
+import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.gamepad.MultiTouchGamepadView
 import com.garickbox.igruxa.rom.RomEntry
@@ -36,10 +37,12 @@ class EmulationActivity : AppCompatActivity() {
         const val EXTRA_ROM_ID = "extra_rom_id"
         private const val PREFS = "igruxa_prefs"
         private const val KEY_SHADER = "shader_preset"
+        private const val KEY_TV_SHADER = "tv_shader_preset"
         private const val KEY_SEGA_6BTN = "sega_6btn"
         private const val KEY_HAPTICS_LVL = "haptics_level"
         private const val KEY_ALPHA = "pad_alpha"
         private const val KEY_LOCK_LANDSCAPE = "lock_landscape"
+        private const val KEY_TOUCH_MODE = "touch_pad_mode" // 0=auto, 1=always, 2=hidden
     }
 
     private lateinit var repo: RomRepository
@@ -65,10 +68,13 @@ class EmulationActivity : AppCompatActivity() {
     private var activeExternalDisplayId: Int? = null
 
     private var shaderPreset = ShaderPreset.SHARP
+    private var tvShaderPreset = ShaderPreset.CUT2
     private var sixButtonSega = true
     private var hapticsLevel = 2
     private var padAlpha = 0.78f
     private var lockLandscape = true
+    private var touchMode = 0 // 0=auto hide on gamepad, 1=always show, 2=hidden
+    private var hardwarePadSeen = false
     private var fastForward = false
     private var menuVisible = false
     private var sramSavedThisPause = false
@@ -94,11 +100,14 @@ class EmulationActivity : AppCompatActivity() {
         repo.markPlayed(activeRom.id)
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        shaderPreset = ShaderPreset.fromId(prefs.getString(KEY_SHADER, ShaderPreset.SHARP.id))
+        shaderPreset = ShaderPreset.fromId(prefs.getString(KEY_SHADER, ShaderPreset.SHARP.id), ShaderPreset.SHARP)
+        tvShaderPreset = ShaderPreset.fromId(prefs.getString(KEY_TV_SHADER, ShaderPreset.CUT2.id), ShaderPreset.CUT2)
         sixButtonSega = prefs.getBoolean(KEY_SEGA_6BTN, true)
         hapticsLevel = prefs.getInt(KEY_HAPTICS_LVL, 2).coerceIn(0, 3)
         padAlpha = prefs.getFloat(KEY_ALPHA, 0.78f)
         lockLandscape = prefs.getBoolean(KEY_LOCK_LANDSCAPE, true)
+        touchMode = prefs.getInt(KEY_TOUCH_MODE, 0).coerceIn(0, 2)
+        hardwarePadSeen = HardwareControllerConfig.getConnectedControllers().isNotEmpty()
 
         requestedOrientation = if (lockLandscape) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -153,10 +162,12 @@ class EmulationActivity : AppCompatActivity() {
                 }
             }
             onMenuRequested = { showPauseMenu() }
+            onEditRequested = { startEditMode() }
             onEditSelectionChanged = { label, scale ->
                 editSelectedText.text = "$label · ${(scale * 100).toInt()}%"
             }
         }
+        syncTouchControlsVisibility()
 
         val view = RetroHostHelper.createRetroView(
             context = this,
@@ -240,11 +251,13 @@ class EmulationActivity : AppCompatActivity() {
             if (activeExternalDisplayId != ext.displayId) {
                 activeExternalDisplayId = ext.displayId
                 attachRetroViewToPresentation(ext)
+                retroView?.shader = tvShaderPreset.toConfig()
                 applyLayoutMode(resources.configuration.orientation)
             }
         } else if (activeExternalDisplayId != null) {
             activeExternalDisplayId = null
             detachPresentation()
+            retroView?.shader = shaderPreset.toConfig()
             applyLayoutMode(resources.configuration.orientation)
         }
     }
@@ -513,9 +526,10 @@ class EmulationActivity : AppCompatActivity() {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
             sramSavedThisPause = true
         }
+        retroView?.onPause()
         editToolbar.visibility = View.VISIBLE
         gamepadView.enterEditMode()
-        Toast.makeText(this, "Перетаскивай кнопки и меняй размер кнопками + / −", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Перетаскивай кнопки пальцем · Два пальца или +/− — размер", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopEditMode(save: Boolean) {
@@ -568,21 +582,65 @@ class EmulationActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        // Customize pad buttons
+        // Customize touch buttons + Hardware PS5 Controller row
+        val ctrlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val editBtn = UiKit.makeHardwareButton(
-            this, "Настроить расположение и размер кнопок",
+            this, "Макет кнопок (свапом)",
             fillHex = "#1E2536", strokeHex = UiKit.AMBER, textHex = "#FDE68A"
         ).apply { setOnClickListener { startEditMode() } }
-        pauseButtonsContainer.addView(editBtn, LinearLayout.LayoutParams(
+        val hwPadBtn = UiKit.makeHardwareButton(
+            this, "Джойстик PS5 / BT",
+            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE"
+        ).apply {
+            setOnClickListener {
+                ControllerRemapDialog.show(this@EmulationActivity, activeRom.system) {
+                    RetroHostHelper.enableImmersiveFullscreen(this@EmulationActivity)
+                }
+            }
+        }
+        ctrlRow.addView(editBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        ctrlRow.addView(hwPadBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = gap
+        })
+        pauseButtonsContainer.addView(ctrlRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        // Vibrator & Alpha row
+        // Vibrator & Touch visibility row
         val padRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val vibBtn = UiKit.makeHardwareButton(this, "Вибрация: ${hapticsLabel(hapticsLevel)}").apply {
+        val vibBtn = UiKit.makeHardwareButton(this, "Вибро: ${hapticsLabel(hapticsLevel)}").apply {
             setOnClickListener {
                 cycleHaptics()
                 rebuildPauseButtons(activeRom)
+            }
+        }
+        val touchModeLabel = when (touchMode) {
+            0 -> if (hardwarePadSeen) "Экран: Авто (скрыт)" else "Экран: Авто"
+            1 -> "Экран: Всегда"
+            else -> "Экран: Скрыт"
+        }
+        val touchVisBtn = UiKit.makeHardwareButton(this, touchModeLabel).apply {
+            setOnClickListener {
+                cycleTouchMode()
+                rebuildPauseButtons(activeRom)
+            }
+        }
+        padRow.addView(vibBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        padRow.addView(touchVisBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = gap
+        })
+        pauseButtonsContainer.addView(padRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = gap })
+
+        // Shader Picker + Alpha row
+        val dispRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val activeShader = if (tvPresentation != null) tvShaderPreset else shaderPreset
+        val shaderBtn = UiKit.makeHardwareButton(
+            this, "Фильтр: ${activeShader.label.substringBefore(" (")}"
+        ).apply {
+            setOnClickListener {
+                showShaderPicker(activeRom)
             }
         }
         val alphaBtn = UiKit.makeHardwareButton(this, "Прозрачность: ${(padAlpha * 100).toInt()}%").apply {
@@ -591,41 +649,25 @@ class EmulationActivity : AppCompatActivity() {
                 rebuildPauseButtons(activeRom)
             }
         }
-        padRow.addView(vibBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        padRow.addView(alphaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = gap
-        })
-        pauseButtonsContainer.addView(padRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = gap })
-
-        // Shader & Orientation row
-        val dispRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val shaderBtn = UiKit.makeHardwareButton(this, "Экран: ${shaderPreset.label}").apply {
-            setOnClickListener {
-                cycleShader()
-                rebuildPauseButtons(activeRom)
-            }
-        }
-        val orientBtn = UiKit.makeHardwareButton(
-            this,
-            if (lockLandscape) "Поворот: Альбом" else "Поворот: Авто"
-        ).apply {
-            setOnClickListener {
-                toggleOrientationLock()
-                rebuildPauseButtons(activeRom)
-            }
-        }
-        dispRow.addView(shaderBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        dispRow.addView(orientBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        dispRow.addView(shaderBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
+        dispRow.addView(alphaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
             marginStart = gap
         })
         pauseButtonsContainer.addView(dispRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        // Speed + Sega 3/6 toggle
+        // Orientation + Speed + Sega 3/6 toggle
         val miscRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val orientBtn = UiKit.makeHardwareButton(
+            this,
+            if (lockLandscape) "Экран: Альбом" else "Экран: Авто"
+        ).apply {
+            setOnClickListener {
+                toggleOrientationLock()
+                rebuildPauseButtons(activeRom)
+            }
+        }
         val speedBtn = UiKit.makeHardwareButton(
             this, "Скорость: ${if (fastForward) "2x" else "1x"}"
         ).apply {
@@ -634,18 +676,21 @@ class EmulationActivity : AppCompatActivity() {
                 rebuildPauseButtons(activeRom)
             }
         }
-        miscRow.addView(speedBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        miscRow.addView(orientBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        miscRow.addView(speedBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
+            marginStart = gap
+        })
 
         if (activeRom.system == ConsoleSystem.SEGA_MD) {
             val segaBtn = UiKit.makeHardwareButton(
-                this, "Sega: ${if (sixButtonSega) "6 кнопок" else "3 кнопки"}"
+                this, "${if (sixButtonSega) "6 кн." else "3 кн."}"
             ).apply {
                 setOnClickListener {
                     toggleSegaButtons()
                     rebuildPauseButtons(activeRom)
                 }
             }
-            miscRow.addView(segaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            miscRow.addView(segaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f).apply {
                 marginStart = gap
             })
         }
@@ -713,17 +758,67 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!menuVisible && !gamepadView.editMode && RetroHostHelper.handleHardwareKey(retroView, event)) {
-            return true
+        val activeRom = rom
+        if (activeRom != null && !menuVisible && !gamepadView.editMode) {
+            val handled = RetroHostHelper.handleHardwareKey(this, retroView, activeRom.system, event) {
+                showPauseMenu()
+            }
+            if (handled) {
+                if (!hardwarePadSeen) {
+                    hardwarePadSeen = true
+                    syncTouchControlsVisibility()
+                }
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (!menuVisible && !gamepadView.editMode && RetroHostHelper.handleHardwareMotion(retroView, event)) {
+            if (!hardwarePadSeen) {
+                hardwarePadSeen = true
+                syncTouchControlsVisibility()
+            }
             return true
         }
         return super.onGenericMotionEvent(event)
+    }
+
+    private fun syncTouchControlsVisibility() {
+        gamepadView.hideTouchControls = when (touchMode) {
+            1 -> false
+            2 -> true
+            else -> hardwarePadSeen
+        }
+    }
+
+    private fun cycleTouchMode() {
+        touchMode = (touchMode + 1) % 3
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(KEY_TOUCH_MODE, touchMode).apply()
+        syncTouchControlsVisibility()
+    }
+
+    private fun showShaderPicker(activeRom: RomEntry) {
+        val all = ShaderPreset.entries
+        val isTv = tvPresentation != null
+        val labels = all.map { "${it.label}\n${it.description}" }.toTypedArray()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(if (isTv) "Фильтр для ТВ-экрана" else "Фильтр изображения")
+            .setItems(labels) { _, which ->
+                val chosen = all[which]
+                if (isTv) {
+                    tvShaderPreset = chosen
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_SHADER, chosen.id).apply()
+                } else {
+                    shaderPreset = chosen
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SHADER, chosen.id).apply()
+                }
+                retroView?.shader = chosen.toConfig()
+                rebuildPauseButtons(activeRom)
+            }
+            .setOnDismissListener { RetroHostHelper.enableImmersiveFullscreen(this) }
+            .show()
     }
 
     private fun saveState(slot: Int) {
@@ -780,13 +875,6 @@ class EmulationActivity : AppCompatActivity() {
             0,
             if (sixButtonSega) PadButtons.RETRO_DEVICE_MDPAD_6B else PadButtons.RETRO_DEVICE_MDPAD_3B
         )
-    }
-
-    private fun cycleShader() {
-        val all = ShaderPreset.entries
-        shaderPreset = all[(shaderPreset.ordinal + 1) % all.size]
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SHADER, shaderPreset.id).apply()
-        retroView?.shader = shaderPreset.toConfig()
     }
 
     private fun cycleAlpha() {

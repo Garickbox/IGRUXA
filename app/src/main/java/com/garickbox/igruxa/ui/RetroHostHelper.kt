@@ -13,6 +13,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.garickbox.igruxa.core.ConsoleSystem
+import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
@@ -25,20 +26,60 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-enum class ShaderPreset(val id: String, val label: String) {
-    SHARP("sharp", "Чёткий пиксель"),
-    CRT("crt", "ЭЛТ (CRT)"),
-    DEFAULT("default", "Сглаживание");
+enum class ShaderPreset(
+    val id: String,
+    val label: String,
+    val description: String
+) {
+    SHARP(
+        id = "sharp",
+        label = "Чёткий пиксель (Sharp)",
+        description = "Резкие пиксели 1:1 — идеально для экрана телефона"
+    ),
+    CUT3(
+        id = "cut3",
+        label = "HD Апскейл Ultra (CUT3 · для 55\" ТВ)",
+        description = "Сглаживает «лесенку» пикселей без мыла — лучший вариант для большого ТВ"
+    ),
+    CUT2(
+        id = "cut2",
+        label = "HD Апскейл Быстрый (CUT2 · для ТВ)",
+        description = "Оптимизированный чёткий апскейл 60 FPS для Android TV и приставок"
+    ),
+    CUT1(
+        id = "cut1",
+        label = "Апскейл Лёгкий (CUT1)",
+        description = "Базовое улучшение контуров спрайтов с минимальной нагрузкой на GPU"
+    ),
+    CRT(
+        id = "crt",
+        label = "Кинескоп 90-х (CRT)",
+        description = "Тёплые сканлайны старого телевизора — отлично скрывает крупные пиксели на ТВ"
+    ),
+    LCD(
+        id = "lcd",
+        label = "Экран консоли (LCD)",
+        description = "Тонкая пиксельная сетка в стиле портативных консолей"
+    ),
+    DEFAULT(
+        id = "default",
+        label = "Мягкое сглаживание",
+        description = "Классическая линейная фильтрация изображения"
+    );
 
     fun toConfig(): ShaderConfig = when (this) {
         SHARP -> ShaderConfig.Sharp
+        CUT3 -> ShaderConfig.CUT3()
+        CUT2 -> ShaderConfig.CUT2()
+        CUT1 -> ShaderConfig.CUT()
         CRT -> ShaderConfig.CRT
+        LCD -> ShaderConfig.LCD
         DEFAULT -> ShaderConfig.Default
     }
 
     companion object {
-        fun fromId(id: String?): ShaderPreset =
-            entries.firstOrNull { it.id == id } ?: SHARP
+        fun fromId(id: String?, fallback: ShaderPreset = SHARP): ShaderPreset =
+            entries.firstOrNull { it.id == id } ?: fallback
     }
 }
 
@@ -143,27 +184,33 @@ object RetroHostHelper {
         decor.postDelayed({ hideAction() }, 180L)
     }
 
-    fun handleHardwareKey(retroView: GLRetroView?, event: KeyEvent): Boolean {
+    fun handleHardwareKey(
+        context: Context,
+        retroView: GLRetroView?,
+        system: ConsoleSystem,
+        event: KeyEvent,
+        onPauseCombo: (() -> Unit)? = null
+    ): Boolean {
         if (retroView == null) return false
-        val code = event.keyCode
-        val mapped = when (code) {
-            KeyEvent.KEYCODE_DPAD_UP -> KeyEvent.KEYCODE_DPAD_UP
-            KeyEvent.KEYCODE_DPAD_DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
-            KeyEvent.KEYCODE_DPAD_LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
-            KeyEvent.KEYCODE_DPAD_RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
-            KeyEvent.KEYCODE_BUTTON_A -> KeyEvent.KEYCODE_BUTTON_A
-            KeyEvent.KEYCODE_BUTTON_B -> KeyEvent.KEYCODE_BUTTON_B
-            KeyEvent.KEYCODE_BUTTON_X -> KeyEvent.KEYCODE_BUTTON_X
-            KeyEvent.KEYCODE_BUTTON_Y -> KeyEvent.KEYCODE_BUTTON_Y
-            KeyEvent.KEYCODE_BUTTON_L1 -> KeyEvent.KEYCODE_BUTTON_L1
-            KeyEvent.KEYCODE_BUTTON_R1 -> KeyEvent.KEYCODE_BUTTON_R1
-            KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> KeyEvent.KEYCODE_BUTTON_START
-            KeyEvent.KEYCODE_BUTTON_SELECT -> KeyEvent.KEYCODE_BUTTON_SELECT
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> KeyEvent.KEYCODE_BUTTON_A
-            else -> return false
+        val src = event.source
+        val isController = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
+            KeyEvent.isGamepadButton(event.keyCode)
+        if (!isController) return false
+
+        val actionTarget = HardwareControllerConfig.resolveKey(context, system, event.keyCode)
+            ?: return false
+
+        if (actionTarget == HardwareControllerConfig.KEY_MENU_ACTION) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                onPauseCombo?.invoke()
+            }
+            return true
         }
+
         val port = ((event.device?.controllerNumber ?: 1) - 1).coerceIn(0, 1)
-        retroView.sendKeyEvent(event.action, mapped, port)
+        retroView.sendKeyEvent(event.action, actionTarget, port)
         return true
     }
 
@@ -181,13 +228,13 @@ object RetroHostHelper {
         val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
 
         val finalX = when {
-            abs(hatX) > 0.4f -> hatX
-            abs(stickX) > 0.4f -> stickX
+            abs(hatX) > 0.35f -> hatX
+            abs(stickX) > 0.35f -> stickX
             else -> 0f
         }
         val finalY = when {
-            abs(hatY) > 0.4f -> hatY
-            abs(stickY) > 0.4f -> stickY
+            abs(hatY) > 0.35f -> hatY
+            abs(stickY) > 0.35f -> stickY
             else -> 0f
         }
         retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, finalX, finalY, port)

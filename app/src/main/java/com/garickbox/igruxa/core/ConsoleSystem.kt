@@ -60,6 +60,7 @@ object PadButtons {
     const val BIT_START = 1 shl 10
     const val BIT_SELECT = 1 shl 11 // Sega MODE / NES SELECT
     const val BIT_MENU = 1 shl 12
+    const val BIT_EDIT = 1 shl 13
 
     // Sega Mega Drive libretro subclass IDs: RETRO_DEVICE_SUBCLASS(1, 0) = 257, (1, 1) = 513
     const val RETRO_DEVICE_MDPAD_3B = 257
