@@ -1,0 +1,102 @@
+package com.garickbox.igruxa.core
+
+import android.view.KeyEvent
+
+enum class ConsoleSystem(
+    val id: String,
+    val displayName: String,
+    val badge: String,
+    val coreSoName: String,
+    val extensions: Set<String>
+) {
+    NES(
+        id = "nes",
+        displayName = "8-Bit NES / Dendy",
+        badge = "8-BIT",
+        coreSoName = "libfceumm.so",
+        extensions = setOf("nes", "fds", "unf", "unif")
+    ),
+    SEGA_MD(
+        id = "md",
+        displayName = "16-Bit Sega Mega Drive",
+        badge = "16-BIT",
+        coreSoName = "libgenesis_plus_gx.so",
+        extensions = setOf("md", "gen", "bin", "smd", "sms", "gg", "sg")
+    );
+
+    companion object {
+        fun fromId(id: String?): ConsoleSystem =
+            entries.firstOrNull { it.id == id } ?: NES
+
+        fun fromExtension(ext: String): ConsoleSystem? {
+            val clean = ext.lowercase().trimStart('.')
+            return entries.firstOrNull { clean in it.extensions }
+        }
+
+        val allSupportedExtensions: Set<String> =
+            entries.flatMap { it.extensions }.toSet()
+    }
+}
+
+object PadButtons {
+    const val BIT_UP = 1 shl 0
+    const val BIT_DOWN = 1 shl 1
+    const val BIT_LEFT = 1 shl 2
+    const val BIT_RIGHT = 1 shl 3
+
+    // NES: B & A | Sega: B & C
+    const val BIT_PRIMARY_B = 1 shl 4
+    const val BIT_PRIMARY_A = 1 shl 5
+
+    // Sega A (RetroPad Y) / NES Turbo B (fceumm)
+    const val BIT_EXTRA_1 = 1 shl 6
+    // Sega X (RetroPad L1)
+    const val BIT_EXTRA_2 = 1 shl 7
+    // Sega Y (RetroPad X) / NES Turbo A (fceumm)
+    const val BIT_EXTRA_3 = 1 shl 8
+    // Sega Z (RetroPad R1)
+    const val BIT_EXTRA_4 = 1 shl 9
+
+    const val BIT_START = 1 shl 10
+    const val BIT_SELECT = 1 shl 11 // Sega MODE / NES SELECT
+    const val BIT_MENU = 1 shl 12
+
+    // Sega Mega Drive libretro subclass IDs: RETRO_DEVICE_SUBCLASS(1, 0) = 257, (1, 1) = 513
+    const val RETRO_DEVICE_MDPAD_3B = 257
+    const val RETRO_DEVICE_MDPAD_6B = 513
+
+    private val BIT_TO_ANDROID_KEY = arrayOf(
+        BIT_UP to KeyEvent.KEYCODE_DPAD_UP,
+        BIT_DOWN to KeyEvent.KEYCODE_DPAD_DOWN,
+        BIT_LEFT to KeyEvent.KEYCODE_DPAD_LEFT,
+        BIT_RIGHT to KeyEvent.KEYCODE_DPAD_RIGHT,
+        BIT_PRIMARY_B to KeyEvent.KEYCODE_BUTTON_B,
+        BIT_PRIMARY_A to KeyEvent.KEYCODE_BUTTON_A,
+        BIT_EXTRA_1 to KeyEvent.KEYCODE_BUTTON_Y,
+        BIT_EXTRA_2 to KeyEvent.KEYCODE_BUTTON_L1,
+        BIT_EXTRA_3 to KeyEvent.KEYCODE_BUTTON_X,
+        BIT_EXTRA_4 to KeyEvent.KEYCODE_BUTTON_R1,
+        BIT_START to KeyEvent.KEYCODE_BUTTON_START,
+        BIT_SELECT to KeyEvent.KEYCODE_BUTTON_SELECT
+    )
+
+    inline fun dispatchDelta(
+        prevMask: Int,
+        newMask: Int,
+        sendKey: (action: Int, keyCode: Int) -> Unit
+    ) {
+        val diff = prevMask xor newMask
+        if (diff == 0) return
+        for (i in BIT_TO_ANDROID_KEY.indices) {
+            val bit = BIT_TO_ANDROID_KEY[i].first
+            if ((diff and bit) != 0) {
+                val action = if ((newMask and bit) != 0) {
+                    KeyEvent.ACTION_DOWN
+                } else {
+                    KeyEvent.ACTION_UP
+                }
+                sendKey(action, BIT_TO_ANDROID_KEY[i].second)
+            }
+        }
+    }
+}

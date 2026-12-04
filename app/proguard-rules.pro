@@ -1,0 +1,2 @@
+-keep class com.swordfish.libretrodroid.** { *; }
+-keep class com.garickbox.igruxa.** { *; }
