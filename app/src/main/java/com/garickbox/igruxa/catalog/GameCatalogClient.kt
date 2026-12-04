@@ -108,7 +108,7 @@ object GameCatalogClient {
                     error("HTTP $code при скачивании ROM")
                 }
 
-                val total = conn.contentLengthLong.coerceAtLeast(0L)
+                val total = (conn.getHeaderField("Content-Length")?.toLongOrNull() ?: conn.contentLength.toLong()).coerceAtLeast(0L)
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(16 * 1024)
                 var downloaded = 0L

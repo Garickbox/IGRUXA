@@ -14,7 +14,6 @@ import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
-import com.swordfish.libretrodroid.GLRetroEvents
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
 import com.swordfish.libretrodroid.ShaderConfig
@@ -79,7 +78,7 @@ object RetroHostHelper {
         val retroView = GLRetroView(context, data)
         scope.launch {
             retroView.getGLRetroEvents().collectLatest { evt ->
-                if (evt is GLRetroEvents.SurfaceCreated && rom.system == ConsoleSystem.SEGA_MD) {
+                if (evt is GLRetroView.GLRetroEvents.SurfaceCreated && rom.system == ConsoleSystem.SEGA_MD) {
                     runCatching {
                         retroView.setControllerType(
                             0,
