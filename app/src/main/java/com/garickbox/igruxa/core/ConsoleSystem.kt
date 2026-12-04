@@ -80,7 +80,7 @@ object PadButtons {
         BIT_SELECT to KeyEvent.KEYCODE_BUTTON_SELECT
     )
 
-    inline fun dispatchDelta(
+    fun dispatchDelta(
         prevMask: Int,
         newMask: Int,
         sendKey: (action: Int, keyCode: Int) -> Unit

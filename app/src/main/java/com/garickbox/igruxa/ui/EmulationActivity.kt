@@ -1,9 +1,13 @@
 package com.garickbox.igruxa.ui
 
+import android.app.Presentation
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.hardware.display.DisplayManager
 import android.os.Bundle
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -41,12 +45,22 @@ class EmulationActivity : AppCompatActivity() {
     private lateinit var padHost: FrameLayout
     private lateinit var gamepadView: MultiTouchGamepadView
 
+    private var displayManager: DisplayManager? = null
+    private var tvPresentation: Presentation? = null
+    private var activeExternalDisplayId: Int? = null
+
     private var shaderPreset = ShaderPreset.SHARP
     private var sixButtonSega = true
     private var hapticsEnabled = true
     private var padAlpha = 0.78f
     private var fastForward = false
     private var menuVisible = false
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = refreshExternalDisplay()
+        override fun onDisplayRemoved(displayId: Int) = refreshExternalDisplay()
+        override fun onDisplayChanged(displayId: Int) = refreshExternalDisplay()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,17 +114,12 @@ class EmulationActivity : AppCompatActivity() {
         retroView = view
         lifecycle.addObserver(view)
 
-        videoContainer.addView(
-            view,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER
-            )
-        )
-
         setContentView(rootContainer)
-        applyOrientationLayout(resources.configuration.orientation)
+        applyLayoutMode(resources.configuration.orientation)
+
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        displayManager?.registerDisplayListener(displayListener, null)
+        refreshExternalDisplay()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -122,13 +131,113 @@ class EmulationActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         RetroHostHelper.enableImmersiveFullscreen(this)
-        applyOrientationLayout(newConfig.orientation)
+        applyLayoutMode(newConfig.orientation)
     }
 
-    private fun applyOrientationLayout(orientation: Int) {
+    private fun refreshExternalDisplay() {
+        val dm = displayManager ?: return
+        val externalDisplays = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+        val ext = externalDisplays.firstOrNull()
+
+        if (ext != null) {
+            if (activeExternalDisplayId != ext.displayId) {
+                activeExternalDisplayId = ext.displayId
+                attachRetroViewToPresentation(ext)
+                applyLayoutMode(resources.configuration.orientation)
+            }
+        } else if (activeExternalDisplayId != null) {
+            activeExternalDisplayId = null
+            detachPresentation()
+            applyLayoutMode(resources.configuration.orientation)
+        }
+    }
+
+    private fun attachRetroViewToPresentation(display: Display) {
+        detachPresentation()
+        val rv = retroView ?: return
+        (rv.parent as? ViewGroup)?.removeView(rv)
+
+        val presContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+        presContainer.addView(
+            rv,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
+
+        val pres = object : Presentation(this, display) {
+            override fun onCreate(savedInstanceState: Bundle?) {
+                super.onCreate(savedInstanceState)
+                setContentView(presContainer)
+            }
+        }
+        runCatching {
+            pres.show()
+            tvPresentation = pres
+            Toast.makeText(
+                this,
+                "ТВ-экран (${display.name}): телефон переключён в режим геймпада",
+                Toast.LENGTH_SHORT
+            ).show()
+        }.onFailure {
+            // Fallback to local phone display if presentation cannot be shown
+            activeExternalDisplayId = null
+            presContainer.removeView(rv)
+        }
+    }
+
+    private fun detachPresentation() {
+        val rv = retroView
+        if (rv != null && tvPresentation != null) {
+            (rv.parent as? ViewGroup)?.removeView(rv)
+        }
+        runCatching { tvPresentation?.dismiss() }
+        tvPresentation = null
+    }
+
+    private fun applyLayoutMode(orientation: Int) {
+        val rv = retroView ?: return
         rootContainer.removeAllViews()
-        videoContainer.removeView(gamepadView)
-        padHost.removeView(gamepadView)
+        videoContainer.removeAllViews()
+        padHost.removeAllViews()
+
+        val projectingToExternalScreen = tvPresentation != null
+
+        if (projectingToExternalScreen) {
+            rootContainer.orientation = LinearLayout.VERTICAL
+            gamepadView.fullPadMode = true
+            gamepadView.statusBanner = "📺 Трансляция на ТВ · Телефон в роли геймпада"
+            padHost.addView(
+                gamepadView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            rootContainer.addView(
+                padHost,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            return
+        }
+
+        gamepadView.statusBanner = null
+        (rv.parent as? ViewGroup)?.removeView(rv)
+        videoContainer.addView(
+            rv,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
 
         if (orientation == Configuration.ORIENTATION_PORTRAIT) {
             rootContainer.orientation = LinearLayout.VERTICAL
@@ -175,6 +284,8 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        displayManager?.unregisterDisplayListener(displayListener)
+        detachPresentation()
         rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
         super.onDestroy()
     }
@@ -207,7 +318,7 @@ class EmulationActivity : AppCompatActivity() {
             "🎨 Шейдер: ${shaderPreset.label}",
             "👁 Прозрачность кнопок: ${(padAlpha * 100).toInt()}%",
             "📳 Вибрация кнопок: ${if (hapticsEnabled) "ВКЛ" else "ВЫКЛ"}",
-            "📺 Проецировать эту игру на ТВ",
+            "📺 Отправить на ТВ с IGRUXA (Wi-Fi без задержки)",
             "🔄 Перезагрузить приставку",
             "🚪 Выйти в библиотеку"
         )
