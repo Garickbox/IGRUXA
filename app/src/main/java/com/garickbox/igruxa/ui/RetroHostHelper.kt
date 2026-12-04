@@ -216,6 +216,7 @@ object RetroHostHelper {
 
     fun handleHardwareMotion(retroView: GLRetroView?, event: MotionEvent): Boolean {
         if (retroView == null) return false
+        if (!HardwareControllerConfig.isRealControllerDevice(event.device)) return false
         if ((event.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK &&
             (event.source and InputDevice.SOURCE_DPAD) != InputDevice.SOURCE_DPAD
         ) {
@@ -238,6 +239,6 @@ object RetroHostHelper {
             else -> 0f
         }
         retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, finalX, finalY, port)
-        return true
+        return abs(finalX) > 0.35f || abs(finalY) > 0.35f
     }
 }

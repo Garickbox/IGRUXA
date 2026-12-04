@@ -73,6 +73,7 @@ class MultiTouchGamepadView @JvmOverloads constructor(
     var onBitmaskChanged: ((prevMask: Int, newMask: Int) -> Unit)? = null
     var onMenuRequested: (() -> Unit)? = null
     var onEditRequested: (() -> Unit)? = null
+    var onHiddenScreenTapped: (() -> Unit)? = null
     var onEditSelectionChanged: ((label: String, scale: Float) -> Unit)? = null
 
     var controllerMode: ControllerMode = ControllerMode.NES
@@ -799,6 +800,8 @@ class MultiTouchGamepadView @JvmOverloads constructor(
                     abs(pt.y - menuBtn.cy) <= menuBtn.pillHeight * 1.1f
                 ) {
                     nextMask = nextMask or PadButtons.BIT_MENU
+                } else {
+                    onHiddenScreenTapped?.invoke()
                 }
                 continue
             }

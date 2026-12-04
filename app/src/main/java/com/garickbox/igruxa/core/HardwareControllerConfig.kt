@@ -91,15 +91,31 @@ object HardwareControllerConfig {
         }
     }
 
+    fun isRealControllerDevice(dev: InputDevice?): Boolean {
+        if (dev == null || dev.isVirtual) return false
+        val src = dev.sources
+        val hasGamepad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+        val hasJoystick = (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        if (!hasGamepad && !hasJoystick) return false
+        val nameLower = dev.name?.lowercase().orEmpty()
+        if (nameLower.contains("fingerprint") ||
+            nameLower.contains("uinput") ||
+            nameLower.contains("gpio") ||
+            nameLower.contains("sensor") ||
+            nameLower.contains("touchscreen")
+        ) {
+            return false
+        }
+        if (hasGamepad) return true
+        return dev.keyboardType == InputDevice.KEYBOARD_TYPE_NONE &&
+            dev.motionRanges.any { it.axis == android.view.MotionEvent.AXIS_X || it.axis == android.view.MotionEvent.AXIS_HAT_X }
+    }
+
     fun getConnectedControllers(): List<String> {
         val names = mutableListOf<String>()
         for (id in InputDevice.getDeviceIds()) {
             val dev = InputDevice.getDevice(id) ?: continue
-            if (dev.isVirtual) continue
-            val src = dev.sources
-            val isPad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-            if (isPad) {
+            if (isRealControllerDevice(dev)) {
                 val n = dev.name?.trim().orEmpty()
                 if (n.isNotEmpty() && n !in names) {
                     names += n
