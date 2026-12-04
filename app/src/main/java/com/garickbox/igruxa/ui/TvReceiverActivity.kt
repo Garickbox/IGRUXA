@@ -61,7 +61,6 @@ class TvReceiverActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        RetroHostHelper.enableImmersiveFullscreen(this)
         repo = RomRepository(this)
         multicastLock = TvProjectionProtocol.acquireMulticastLock(this)
 
@@ -109,6 +108,7 @@ class TvReceiverActivity : AppCompatActivity() {
         )
 
         setContentView(rootLayout)
+        RetroHostHelper.enableImmersiveFullscreen(this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {

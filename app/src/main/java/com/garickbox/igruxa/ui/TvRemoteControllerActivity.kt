@@ -61,7 +61,6 @@ class TvRemoteControllerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        RetroHostHelper.enableImmersiveFullscreen(this)
 
         repo = RomRepository(this)
         val romId = intent.getStringExtra(EXTRA_ROM_ID)
@@ -99,6 +98,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         )
 
         setContentView(root)
+        RetroHostHelper.enableImmersiveFullscreen(this)
         udpExecutor.execute {
             runCatching { udpSocket = DatagramSocket() }
         }

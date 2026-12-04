@@ -64,7 +64,6 @@ class EmulationActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        RetroHostHelper.enableImmersiveFullscreen(this)
 
         repo = RomRepository(this)
         val romId = intent.getStringExtra(EXTRA_ROM_ID)
@@ -115,6 +114,7 @@ class EmulationActivity : AppCompatActivity() {
         lifecycle.addObserver(view)
 
         setContentView(rootContainer)
+        RetroHostHelper.enableImmersiveFullscreen(this)
         applyLayoutMode(resources.configuration.orientation)
 
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
