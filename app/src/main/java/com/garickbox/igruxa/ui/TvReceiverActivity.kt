@@ -18,12 +18,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.net.TvProjectionProtocol
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
-import com.google.android.material.button.MaterialButton
 import com.swordfish.libretrodroid.GLRetroView
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -46,6 +44,7 @@ class TvReceiverActivity : AppCompatActivity() {
     private var running = true
     private val remoteMasks = IntArray(2)
     private var menuVisible = false
+    private var sramSavedThisPause = false
 
     private val pickLocalRomLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -63,9 +62,10 @@ class TvReceiverActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         repo = RomRepository(this)
         multicastLock = TvProjectionProtocol.acquireMulticastLock(this)
+        RetroHostHelper.prepareCutoutFullscreen(this)
 
         rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#090B11"))
+            setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS))
         }
         videoContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -89,10 +89,10 @@ class TvReceiverActivity : AppCompatActivity() {
 
         hudBadge = TextView(this).apply {
             text = ""
-            setTextColor(Color.parseColor("#94A3B8"))
-            setBackgroundColor(Color.parseColor("#99090B11"))
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            textSize = 12f
+            setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+            background = UiKit.makeCardDrawable(this@TvReceiverActivity, fillHex = UiKit.SURFACE_PANEL, radiusDp = 6)
+            setPadding(UiKit.dp(context, 12), UiKit.dp(context, 6), UiKit.dp(context, 12), UiKit.dp(context, 6))
+            textSize = 11f
             visibility = View.GONE
         }
         rootLayout.addView(
@@ -102,8 +102,8 @@ class TvReceiverActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END
             ).apply {
-                topMargin = dp(12)
-                marginEnd = dp(16)
+                topMargin = UiKit.dp(this@TvReceiverActivity, 12)
+                marginEnd = UiKit.dp(this@TvReceiverActivity, 16)
             }
         )
 
@@ -123,6 +123,13 @@ class TvReceiverActivity : AppCompatActivity() {
         startNetworkReceivers()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            RetroHostHelper.enableImmersiveFullscreen(this)
+        }
+    }
+
     private fun buildWaitingScreen(): LinearLayout {
         val ips = TvProjectionProtocol.getLocalIpv4Addresses()
         val ipText = if (ips.isEmpty()) "Wi-Fi не подключён" else ips.joinToString("  /  ")
@@ -130,40 +137,41 @@ class TvReceiverActivity : AppCompatActivity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#090B11"))
-            setPadding(dp(36), dp(24), dp(36), dp(24))
+            setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS))
+            setPadding(UiKit.dp(context, 36), UiKit.dp(context, 24), UiKit.dp(context, 36), UiKit.dp(context, 24))
 
             addView(TextView(context).apply {
-                text = "IGRUXA · РЕЖИМ ТВ-ПРИЁМНИКА"
-                setTextColor(Color.parseColor("#FF3D2E"))
-                textSize = 15f
+                text = "IGRUXA · РЕЖИМ ЭКРАНА ТВ"
+                setTextColor(Color.parseColor(UiKit.NES_RED))
+                textSize = 13f
+                letterSpacing = 0.08f
                 setTypeface(null, Typeface.BOLD)
             })
 
             addView(TextView(context).apply {
-                text = "Жду подключения телефона по Wi-Fi"
-                setTextColor(Color.WHITE)
-                textSize = 26f
+                text = "Ожидание подключения телефона по Wi-Fi"
+                setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+                textSize = 24f
                 setTypeface(null, Typeface.BOLD)
-                setPadding(0, dp(8), 0, dp(8))
+                setPadding(0, UiKit.dp(context, 8), 0, UiKit.dp(context, 8))
             })
 
             addView(TextView(context).apply {
-                text = "IP этого ТВ: $ipText"
-                setTextColor(Color.parseColor("#F59E0B"))
-                textSize = 20f
+                text = "IP: $ipText"
+                setTextColor(Color.parseColor(UiKit.AMBER))
+                textSize = 19f
                 typeface = Typeface.MONOSPACE
-                setPadding(0, dp(4), 0, dp(16))
+                setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 16))
             })
 
             addView(TextView(context).apply {
-                text = "1. Открой IGRUXA на телефоне (в той же Wi-Fi сети)\n" +
-                    "2. Нажми «На ТВ» у любой игры (или «Геймпад для ТВ»)\n" +
-                    "3. Игра сразу запустится здесь, а телефон станет беспроводным мультитач-геймпадом!"
-                setTextColor(Color.parseColor("#CBD5E1"))
-                textSize = 15f
+                text = "1. Открой IGRUXA на телефоне в этой же Wi-Fi сети\n" +
+                    "2. Нажми «НА ТВ» у любой игры (или «ПУЛЬТ ТВ»)\n" +
+                    "3. Картинка пойдёт на этот экран, а телефон станет геймпадом"
+                setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+                textSize = 14f
                 gravity = Gravity.CENTER
-                setPadding(0, 0, 0, dp(22))
+                setPadding(0, 0, 0, UiKit.dp(context, 22))
             })
 
             val row = LinearLayout(context).apply {
@@ -171,21 +179,23 @@ class TvReceiverActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
             }
 
-            row.addView(MaterialButton(context).apply {
-                text = "Выбрать ROM прямо на ТВ"
-                isFocusable = true
-                isFocusableInTouchMode = false
+            row.addView(UiKit.makeHardwareButton(
+                context, "Выбрать ROM с этого ТВ",
+                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE",
+                padH = 16, padV = 11
+            ).apply {
                 setOnClickListener { pickLocalRomLauncher.launch(arrayOf("*/*")) }
             })
 
-            row.addView(MaterialButton(context).apply {
-                text = "Назад в меню"
-                isFocusable = true
+            row.addView(UiKit.makeHardwareButton(
+                context, "Назад",
+                padH = 16, padV = 11
+            ).apply {
                 setOnClickListener { finish() }
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(14) })
+            ).apply { marginStart = UiKit.dp(this@TvReceiverActivity, 14) })
 
             addView(row)
         }
@@ -247,7 +257,7 @@ class TvReceiverActivity : AppCompatActivity() {
                             }
                         }
                     } catch (_: SocketTimeoutException) {
-                        // check loop flag
+                        // poll running flag
                     }
                 }
             }
@@ -261,6 +271,7 @@ class TvReceiverActivity : AppCompatActivity() {
 
     private fun launchRomOnTv(rom: RomEntry) {
         currentRom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
+        sramSavedThisPause = false
         retroView?.let { old ->
             lifecycle.removeObserver(old)
             videoContainer.removeView(old)
@@ -318,17 +329,21 @@ class TvReceiverActivity : AppCompatActivity() {
         val rom = currentRom ?: return
         if (menuVisible) return
         menuVisible = true
+        if (!sramSavedThisPause) {
+            RetroHostHelper.persistSramSafe(retroView, repo, rom.id)
+            sramSavedThisPause = true
+        }
 
         val items = arrayOf(
-            "▶ Продолжить игру",
-            "💾 Сохранить (Слот 1)",
-            "📂 Загрузить (Слот 1)",
-            "🎨 Шейдер: ${shaderPreset.label}",
-            "🔄 Перезагрузить",
-            "📺 Вернуться к экрану ожидания"
+            "Продолжить игру",
+            "Сохранить (Слот 1)",
+            "Загрузить (Слот 1)",
+            "Экран: ${shaderPreset.label}",
+            "Перезагрузить",
+            "Выйти в меню"
         )
         AlertDialog.Builder(this)
-            .setTitle("${rom.title} (ТВ-приёмник)")
+            .setTitle("${rom.title} (Экран ТВ)")
             .setItems(items) { _, which ->
                 when (which) {
                     1 -> runCatching {
@@ -351,22 +366,29 @@ class TvReceiverActivity : AppCompatActivity() {
             }
             .setOnDismissListener {
                 menuVisible = false
+                sramSavedThisPause = false
                 RetroHostHelper.enableImmersiveFullscreen(this)
             }
             .show()
     }
 
+    override fun onResume() {
+        super.onResume()
+        sramSavedThisPause = false
+        RetroHostHelper.enableImmersiveFullscreen(this)
+    }
+
     override fun onPause() {
+        if (!sramSavedThisPause) {
+            currentRom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
+            sramSavedThisPause = true
+        }
         super.onPause()
-        currentRom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
     }
 
     override fun onDestroy() {
         running = false
-        currentRom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
         runCatching { multicastLock?.release() }
         super.onDestroy()
     }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

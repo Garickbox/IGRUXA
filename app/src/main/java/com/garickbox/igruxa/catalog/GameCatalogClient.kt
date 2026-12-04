@@ -11,9 +11,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class CatalogSource(val label: String) {
-    FEATURED("Избранное"),
-    NES_FULL("Все NES (80+)"),
-    SEGA_FULL("Все Sega (60+)"),
+    FEATURED("Хиты и классика"),
+    NES_FULL("Все 8-Bit (80+)"),
+    SEGA_FULL("Все 16-Bit (60+)"),
     CUSTOM("Свой GitHub")
 }
 
@@ -57,7 +57,7 @@ object GameCatalogClient {
                     parseGitHubRepoContents(
                         httpGetText(RETROBREWS_NES_API),
                         defaultSystem = ConsoleSystem.NES,
-                        genreLabel = "Retrobrews NES"
+                        genreLabel = "8-Bit Архив"
                     )
                 }
 
@@ -65,7 +65,7 @@ object GameCatalogClient {
                     parseGitHubRepoContents(
                         httpGetText(RETROBREWS_MD_API),
                         defaultSystem = ConsoleSystem.SEGA_MD,
-                        genreLabel = "Retrobrews Sega MD"
+                        genreLabel = "16-Bit Архив"
                     )
                 }
 
@@ -92,7 +92,7 @@ object GameCatalogClient {
                     connectTimeout = 10000
                     readTimeout = 20000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "IGRUXA-Android/1.0")
+                    setRequestProperty("User-Agent", "IGRUXA-Android/1.1")
                 }
                 val code = conn.responseCode
                 if (code in 300..399) {
@@ -135,12 +135,11 @@ object GameCatalogClient {
         if (spec.startsWith("http://") || spec.startsWith("https://")) {
             val text = httpGetText(spec)
             return if (text.trimStart().startsWith("[")) {
-                parseGitHubRepoContents(text, defaultSystem = null, genreLabel = "GitHub Repo")
+                parseGitHubRepoContents(text, defaultSystem = null, genreLabel = "GitHub")
             } else {
                 parseCatalogJson(text)
             }
         }
-        // Accept "owner/repo" or "owner/repo/subdir"
         val clean = spec.trim('/')
         val parts = clean.split('/')
         if (parts.size < 2) {
@@ -220,7 +219,7 @@ object GameCatalogClient {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 9000
             readTimeout = 12000
-            setRequestProperty("User-Agent", "IGRUXA-Android/1.0")
+            setRequestProperty("User-Agent", "IGRUXA-Android/1.1")
             setRequestProperty("Accept", "application/json")
         }
         try {
@@ -238,84 +237,54 @@ object GameCatalogClient {
 {
   "games": [
     {
-      "id": "nes_nova_squirrel",
-      "title": "Nova the Squirrel",
-      "system": "nes",
-      "genre": "Платформер",
-      "sizeKb": 512,
-      "description": "Полноценный 8-битный платформер в духе Kirby и Super Mario World со способностями копирования.",
-      "fileName": "nova.nes",
-      "url": "https://github.com/NovaSquirrel/NovaTheSquirrel/releases/download/v1.0.6a/nova.nes"
+      "id": "md_ultimate_tetris",
+      "title": "Ultimate Tetris (Sega)",
+      "system": "md",
+      "genre": "Головоломка / Классика",
+      "sizeKb": 256,
+      "description": "Классический Тетрис на 16-битной Sega: 1 игрок, против CPU и режим на двоих.",
+      "fileName": "ultimatetetris.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/ultimatetetris.bin"
     },
     {
       "id": "nes_31in1",
-      "title": "31-in-1 Real Game Multicart",
+      "title": "Сборник 31-в-1 (Денди)",
       "system": "nes",
-      "genre": "Сборник (31 игра)",
+      "genre": "Многоигровка (31 игра)",
       "sizeKb": 384,
-      "description": "Настоящий многоигровой картридж с 31 аркадой и мини-играми для NES/Dendy.",
+      "description": "Настоящий многоигровой картридж в духе 90-х: 31 аркада и мини-игры для NES/Dendy.",
       "fileName": "31in1realgame-multicart.nes",
       "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/31in1realgame-multicart.nes"
     },
     {
-      "id": "nes_driar",
-      "title": "Driar",
-      "system": "nes",
-      "genre": "Аркада / Платформер",
-      "sizeKb": 128,
-      "description": "Красочный платформер про сбор монет с классической чиптюн-музыкой.",
-      "fileName": "driar.nes",
-      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/driar.nes"
+      "id": "md_rick_dangerous",
+      "title": "Rick Dangerous (Sega)",
+      "system": "md",
+      "genre": "Приключение / Классика 80-х",
+      "sizeKb": 512,
+      "description": "Культовый приключенческий платформер про пирамиды, динамит и ловушки в духе Индианы Джонса.",
+      "fileName": "rickdangerous.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/rickdangerous.bin"
     },
     {
-      "id": "nes_indivisible",
-      "title": "Indivisible (NES Edition)",
-      "system": "nes",
-      "genre": "Экшен / RPG",
-      "sizeKb": 256,
-      "description": "8-битный платформер-экшен по мотивам RPG Indivisible.",
-      "fileName": "indivisibleonnes.nes",
-      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/indivisibleonnes.nes"
+      "id": "md_rick_dangerous_2",
+      "title": "Rick Dangerous II (Sega)",
+      "system": "md",
+      "genre": "Приключение / Классика",
+      "sizeKb": 640,
+      "description": "Продолжение легендарного квеста-платформера с лазерным пистолетом и новыми уровнями.",
+      "fileName": "rickdangerous2.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/rickdangerous2.bin"
     },
     {
-      "id": "nes_assimilate",
-      "title": "Assimilate",
-      "system": "nes",
-      "genre": "Аркада / Sci-Fi",
-      "sizeKb": 256,
-      "description": "Управляй летающей тарелкой, уклоняясь от полиции и ракет.",
-      "fileName": "assimilate.nes",
-      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/assimilate.nes"
-    },
-    {
-      "id": "nes_cheril",
-      "title": "Cheril the Goddess",
-      "system": "nes",
-      "genre": "Приключение",
-      "sizeKb": 64,
-      "description": "Пиксельный экшен-платформер от студии Mojon Twins.",
-      "fileName": "cheril-the-goddess.nes",
-      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/cheril-the-goddess.nes"
-    },
-    {
-      "id": "nes_falling",
-      "title": "Falling NES",
-      "system": "nes",
-      "genre": "Аркада",
-      "sizeKb": 40,
-      "description": "Динамичная аркада на реакцию: падай сквозь платформы и собирай бонусы.",
-      "fileName": "falling.nes",
-      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/falling.nes"
-    },
-    {
-      "id": "nes_flappybird",
-      "title": "Flappy Bird (NES)",
-      "system": "nes",
-      "genre": "Аркада",
-      "sizeKb": 24,
-      "description": "8-битный порт Flappy Bird с музыкой на звуковом чипе Денди.",
-      "fileName": "flappybird.nes",
-      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/flappybird.nes"
+      "id": "md_barbarian",
+      "title": "Barbarian (Sega)",
+      "system": "md",
+      "genre": "Экшен / Фэнтези",
+      "sizeKb": 512,
+      "description": "Легендарная классика 80-х про варвара с мечом и луком для Sega Mega Drive.",
+      "fileName": "barbarian.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/barbarian.bin"
     },
     {
       "id": "md_cavestory",
@@ -323,79 +292,149 @@ object GameCatalogClient {
       "system": "md",
       "genre": "Метроидвания / Экшен",
       "sizeKb": 3904,
-      "description": "Культовая метроидвания Cave Story, портированная на 16-битную Sega Mega Drive.",
+      "description": "Знаменитая метроидвания с прокачкой оружия, портированная на железо 16-битной Sega.",
       "fileName": "cavestory.bin",
       "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/cavestory.bin"
     },
     {
-      "id": "md_fixitfelix",
-      "title": "Fix-It Felix Jr. (Sega)",
-      "system": "md",
-      "genre": "Аркада",
-      "sizeKb": 588,
-      "description": "Аркадный хит из Ральфа с отличной 16-битной графикой и музыкой.",
-      "fileName": "fixitfelixjr.bin",
-      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/fixitfelixjr.bin"
-    },
-    {
-      "id": "md_alexvsbus",
-      "title": "Alex vs Bus: The Race",
-      "system": "md",
-      "genre": "Раннер / Экшен",
-      "sizeKb": 320,
-      "description": "Скоростная гонка по городу против автобуса на Sega Mega Drive.",
-      "fileName": "alexvsbus-md-pre3.zip",
-      "url": "https://github.com/M374LX/alexvsbus-md/releases/download/pre3/alexvsbus-md-pre3.zip"
-    },
-    {
       "id": "md_ikplus",
-      "title": "IK+ Deluxe (Sega)",
+      "title": "IK+ Deluxe: Карате (Sega)",
       "system": "md",
       "genre": "Файтинг (6 кнопок)",
       "sizeKb": 1664,
-      "description": "Турнир карате International Karate+ для 16-битной Mega Drive.",
+      "description": "Классический турнир карате International Karate+ с подсечками и ударами в прыжке.",
       "fileName": "ikplusdeluxe.bin",
       "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/ikplusdeluxe.bin"
     },
     {
       "id": "md_bareknuckle",
-      "title": "Bare Knuckle Princess",
+      "title": "Bare Knuckle Princess (Sega)",
       "system": "md",
       "genre": "Beat 'em up",
       "sizeKb": 384,
-      "description": "Уличный битемап в духе Streets of Rage с комбо-ударами.",
+      "description": "Уличный битемап в духе Streets of Rage с сериями ударов и бросками.",
       "fileName": "bareknuckleprincesss.bin",
       "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/bareknuckleprincesss.bin"
     },
     {
+      "id": "md_fixitfelix",
+      "title": "Fix-It Felix Jr. (Ральф)",
+      "system": "md",
+      "genre": "Аркада / Автоматы",
+      "sizeKb": 588,
+      "description": "Тот самый аркадный хит про громилу Ральфа и ремонтника Феликса.",
+      "fileName": "fixitfelixjr.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/fixitfelixjr.bin"
+    },
+    {
+      "id": "nes_invaders",
+      "title": "Space Invaders (Денди)",
+      "system": "nes",
+      "genre": "Космический тир / Классика",
+      "sizeKb": 64,
+      "description": "Классические космические захватчики с защитными блоками и волнами НЛО.",
+      "fileName": "invaders.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/invaders.nes"
+    },
+    {
+      "id": "nes_twindragons",
+      "title": "Twin Dragons (Денди)",
+      "system": "nes",
+      "genre": "Платформер",
+      "sizeKb": 256,
+      "description": "Яркий 8-битный платформер в духе Chip & Dale и Tiny Toon.",
+      "fileName": "twindragons.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/twindragons.nes"
+    },
+    {
+      "id": "nes_vigilanteninja",
+      "title": "Vigilante Ninja (Денди)",
+      "system": "nes",
+      "genre": "Экшен / Ниндзя",
+      "sizeKb": 128,
+      "description": "Боевик про ниндзя с катаной и сюрикенами в духе Ninja Gaiden.",
+      "fileName": "vigilanteninja.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/vigilanteninja.nes"
+    },
+    {
+      "id": "nes_bombarray",
+      "title": "Bomb Array: Бомбардировщик",
+      "system": "nes",
+      "genre": "Аркада / Самолёты",
+      "sizeKb": 64,
+      "description": "Аркада про самолёт, сбрасывающий бомбы на здания, как на сборниках 90-х.",
+      "fileName": "bombarray.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/bombarray.nes"
+    },
+    {
+      "id": "nes_sgthelmet",
+      "title": "Sgt. Helmet: Солдат (Денди)",
+      "system": "nes",
+      "genre": "Боевик / Вид сверху",
+      "sizeKb": 64,
+      "description": "Порт классического боевика с ZX Spectrum: стрельба, гранаты и взрывы.",
+      "fileName": "sgthelmet.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/sgthelmet.nes"
+    },
+    {
+      "id": "nes_supertiltbro",
+      "title": "Super Tilt Bro (Файтинг 8-Bit)",
+      "system": "nes",
+      "genre": "Файтинг",
+      "sizeKb": 256,
+      "description": "Платформенный файтинг в стиле Super Smash Bros для 8-битной приставки.",
+      "fileName": "super-tilt-bro.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/super-tilt-bro.nes"
+    },
+    {
+      "id": "nes_mineshaft",
+      "title": "Mineshaft: Шахтёр (Денди)",
+      "system": "nes",
+      "genre": "Аркада / Лабиринт",
+      "sizeKb": 40,
+      "description": "Спуск по шахте с вагонетками и ловушками, как в старых 8-битных хитах.",
+      "fileName": "mineshaft.nes",
+      "url": "https://raw.githubusercontent.com/retrobrews/nes-games/master/mineshaft.nes"
+    },
+    {
+      "id": "nes_nova_squirrel",
+      "title": "Nova the Squirrel (Денди)",
+      "system": "nes",
+      "genre": "Платформер",
+      "sizeKb": 512,
+      "description": "Крупный 8-битный платформер уровня фирменных картриджей Nintendo.",
+      "fileName": "nova.nes",
+      "url": "https://github.com/NovaSquirrel/NovaTheSquirrel/releases/download/v1.0.6a/nova.nes"
+    },
+    {
+      "id": "md_ohmummy",
+      "title": "Oh Mummy! (Sega)",
+      "system": "md",
+      "genre": "Лабиринт / Классика",
+      "sizeKb": 256,
+      "description": "Классический лабиринт с мумиями и поиском саркофагов.",
+      "fileName": "ohmummy.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/ohmummy.bin"
+    },
+    {
       "id": "md_downforce",
-      "title": "Downforce (Sega)",
+      "title": "Downforce: Гонки (Sega)",
       "system": "md",
       "genre": "Гонки",
       "sizeKb": 896,
-      "description": "Быстрые 16-битные аркадные гонки с плавным скроллингом.",
+      "description": "Быстрые 16-битные аркадные гонки с нитро.",
       "fileName": "downforce.bin",
       "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/downforce.bin"
     },
     {
-      "id": "md_goplanes",
-      "title": "GoPlanes",
+      "id": "md_projectmd",
+      "title": "Project MD (Sega)",
       "system": "md",
-      "genre": "Шутер / Самолёты",
-      "sizeKb": 512,
-      "description": "Горизонтальный 16-битный скролл-шутер с боссами.",
-      "fileName": "goplanes.bin",
-      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/goplanes.bin"
-    },
-    {
-      "id": "md_dragonscastle",
-      "title": "Dragon's Castle",
-      "system": "md",
-      "genre": "Экшен / Платформер",
-      "sizeKb": 172,
-      "description": "Готический экшен-платформер в духе Castlevania для Sega.",
-      "fileName": "dragonscastle.bin",
-      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/dragonscastle.bin"
+      "genre": "Скоростной платформер",
+      "sizeKb": 768,
+      "description": "Скоростной 16-битный платформер в традициях Sonic и Mega Man.",
+      "fileName": "projectmd.bin",
+      "url": "https://raw.githubusercontent.com/retrobrews/md-games/master/projectmd.bin"
     }
   ]
 }

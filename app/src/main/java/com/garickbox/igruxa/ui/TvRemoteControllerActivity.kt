@@ -21,7 +21,6 @@ import com.garickbox.igruxa.net.DiscoveredTv
 import com.garickbox.igruxa.net.TvProjectionProtocol
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
-import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -39,6 +38,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_ROM_ID = "extra_rom_id"
         private const val PREFS = "igruxa_tv_prefs"
+        private const val MAIN_PREFS = "igruxa_prefs"
         private const val KEY_LAST_IP = "last_tv_ip"
     }
 
@@ -48,6 +48,8 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     private lateinit var connectOverlay: LinearLayout
     private lateinit var tvListContainer: LinearLayout
     private lateinit var statusText: TextView
+    private lateinit var editToolbar: LinearLayout
+    private lateinit var editSelectedText: TextView
 
     private val udpExecutor = Executors.newSingleThreadExecutor()
     private var udpSocket: DatagramSocket? = null
@@ -67,18 +69,26 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         romToSend = repo.listRoms().firstOrNull { it.id == romId }
         activeSystem = romToSend?.system ?: ConsoleSystem.NES
 
+        RetroHostHelper.prepareCutoutFullscreen(this)
+
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0E17"))
+            setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS))
         }
+
+        val hapticsLvl = getSharedPreferences(MAIN_PREFS, MODE_PRIVATE).getInt("haptics_level", 2).coerceIn(0, 3)
 
         gamepadView = MultiTouchGamepadView(this).apply {
             fullPadMode = true
+            hapticsLevel = hapticsLvl
             setSystem(activeSystem, sixButtonSega)
             statusBanner = "Не подключено к ТВ"
             onBitmaskChanged = { _, newMask ->
                 sendUdpBitmask(newMask)
             }
             onMenuRequested = { showRemoteMenu() }
+            onEditSelectionChanged = { label, scale ->
+                editSelectedText.text = "$label · ${(scale * 100).toInt()}%"
+            }
         }
         root.addView(
             gamepadView,
@@ -86,6 +96,18 @@ class TvRemoteControllerActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+        )
+
+        editToolbar = buildEditToolbar()
+        root.addView(
+            editToolbar,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = UiKit.dp(this@TvRemoteControllerActivity, 10)
+            }
         )
 
         connectOverlay = buildConnectionPanel()
@@ -107,37 +129,97 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         scanForTvs()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            RetroHostHelper.enableImmersiveFullscreen(this)
+        }
+    }
+
+    private fun buildEditToolbar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = UiKit.makeCardDrawable(this@TvRemoteControllerActivity, accentHex = UiKit.AMBER)
+            setPadding(UiKit.dp(context, 12), UiKit.dp(context, 6), UiKit.dp(context, 10), UiKit.dp(context, 6))
+        }
+        editSelectedText = TextView(this).apply {
+            text = "Крестовина · 100%"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+            setPadding(UiKit.dp(context, 6), 0, UiKit.dp(context, 10), 0)
+        }
+        val shrinkBtn = UiKit.makeHardwareButton(this, "−", padH = 12, padV = 6, textSizeSp = 14f).apply {
+            setOnClickListener { gamepadView.adjustSelectedScale(-0.08f) }
+        }
+        val growBtn = UiKit.makeHardwareButton(this, "+", padH = 12, padV = 6, textSizeSp = 14f).apply {
+            setOnClickListener { gamepadView.adjustSelectedScale(+0.08f) }
+        }
+        val resetBtn = UiKit.makeHardwareButton(
+            this, "Сброс",
+            fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED,
+            padH = 10, padV = 6, textSizeSp = 12f
+        ).apply {
+            setOnClickListener { gamepadView.resetCustomLayout() }
+        }
+        val doneBtn = UiKit.makeHardwareButton(
+            this, "Готово",
+            fillHex = "#133528", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0",
+            padH = 12, padV = 6, textSizeSp = 12f
+        ).apply {
+            setOnClickListener {
+                gamepadView.exitEditMode(save = true)
+                editToolbar.visibility = View.GONE
+            }
+        }
+
+        bar.addView(editSelectedText)
+        bar.addView(shrinkBtn)
+        bar.addView(growBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
+        bar.addView(resetBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 8) })
+        bar.addView(doneBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
+        return bar
+    }
+
     private fun buildConnectionPanel(): LinearLayout {
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#EB090B11"))
-            setPadding(dp(28), dp(20), dp(28), dp(20))
+            setPadding(UiKit.dp(context, 28), UiKit.dp(context, 20), UiKit.dp(context, 28), UiKit.dp(context, 20))
         }
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#121622"))
-            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = UiKit.makeCardDrawable(this@TvRemoteControllerActivity, accentHex = UiKit.SEGA_BLUE)
+            setPadding(UiKit.dp(context, 20), UiKit.dp(context, 18), UiKit.dp(context, 20), UiKit.dp(context, 18))
         }
 
         val title = TextView(this).apply {
             text = if (romToSend != null) {
-                "Проецирование на ТВ: ${romToSend!!.title}"
+                "Отправка на ТВ: ${romToSend!!.title}"
             } else {
                 "Беспроводной геймпад для ТВ"
             }
-            setTextColor(Color.WHITE)
-            textSize = 18f
+            setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+            textSize = 17f
             setTypeface(null, Typeface.BOLD)
         }
         card.addView(title)
 
         statusText = TextView(this).apply {
-            text = "Ищем телевизор с открытой IGRUXA (Режим ТВ) в Wi-Fi сети..."
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 13f
-            setPadding(0, dp(6), 0, dp(12))
+            text = "Ищем ТВ с открытой IGRUXA в Wi-Fi сети..."
+            setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+            textSize = 12f
+            setPadding(0, UiKit.dp(context, 6), 0, UiKit.dp(context, 12))
         }
         card.addView(statusText)
 
@@ -148,37 +230,35 @@ class TvRemoteControllerActivity : AppCompatActivity() {
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, UiKit.dp(context, 12), 0, 0)
         }
 
-        val scanBtn = MaterialButton(this).apply {
-            text = "Обновить поиск"
+        val scanBtn = UiKit.makeHardwareButton(this, "Обновить").apply {
             setOnClickListener { scanForTvs() }
         }
-        val manualBtn = MaterialButton(this).apply {
-            text = "Ввести IP вручную"
+        val manualBtn = UiKit.makeHardwareButton(this, "Ввести IP вручную").apply {
             setOnClickListener { promptManualIp() }
         }
-        val closeBtn = MaterialButton(this).apply {
-            text = "Назад"
+        val closeBtn = UiKit.makeHardwareButton(
+            this, "Назад",
+            fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED
+        ).apply {
             setOnClickListener { finish() }
         }
 
         btnRow.addView(scanBtn)
         btnRow.addView(manualBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = dp(10) })
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 8) })
         btnRow.addView(closeBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = dp(10) })
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 8) })
 
         card.addView(btnRow)
         wrapper.addView(
             card,
             LinearLayout.LayoutParams(
-                dp(520),
+                UiKit.dp(this, 520),
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
@@ -195,7 +275,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             tvListContainer.removeAllViews()
 
             if (found.isEmpty()) {
-                statusText.text = "ТВ не ответил на broadcast. Убедись, что на ТВ открыт «Режим ТВ», или введи IP вручную."
+                statusText.text = "ТВ не найден. Открой «ЭКРАН ТВ» в IGRUXA на телевизоре или введи IP вручную."
                 if (!lastIp.isNullOrBlank()) {
                     addTvButton(DiscoveredTv(lastIp, "Последний ТВ ($lastIp)"))
                 }
@@ -209,14 +289,15 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     }
 
     private fun addTvButton(tv: DiscoveredTv) {
-        val btn = MaterialButton(this).apply {
-            text = if (romToSend != null) {
-                "📺 ${tv.deviceName} (${tv.hostIp}) — Отправить ROM и играть"
-            } else {
-                "📺 ${tv.deviceName} (${tv.hostIp}) — Подключить геймпад"
-            }
-            setBackgroundColor(Color.parseColor("#2563EB"))
-            setTextColor(Color.WHITE)
+        val label = if (romToSend != null) {
+            "${tv.deviceName} (${tv.hostIp}) — Отправить ROM и играть"
+        } else {
+            "${tv.deviceName} (${tv.hostIp}) — Подключить геймпад"
+        }
+        val btn = UiKit.makeHardwareButton(
+            this, label,
+            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE", padV = 11
+        ).apply {
             setOnClickListener { connectToTv(tv) }
         }
         tvListContainer.addView(
@@ -224,7 +305,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
+            ).apply { bottomMargin = UiKit.dp(this@TvRemoteControllerActivity, 8) }
         )
     }
 
@@ -236,7 +317,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             hint = "Например: 192.168.1.45"
         }
         AlertDialog.Builder(this)
-            .setTitle("IP-адрес ТВ (показан на экране ТВ)")
+            .setTitle("IP-адрес ТВ (указан на экране ТВ)")
             .setView(input)
             .setPositiveButton("Подключить") { _, _ ->
                 val ip = input.text.toString().trim()
@@ -279,7 +360,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             targetAddress = runCatching { InetAddress.getByName(tv.hostIp) }.getOrNull()
         }
         connectOverlay.visibility = View.GONE
-        gamepadView.statusBanner = "ТВ: ${tv.hostIp} · Игрок ${playerIndex + 1} · ${activeSystem.badge}"
+        gamepadView.statusBanner = "ТВ: ${tv.hostIp} · ИГРОК ${playerIndex + 1} · ${activeSystem.badge}"
         sendUdpBitmask(0)
     }
 
@@ -309,44 +390,49 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     private fun showRemoteMenu() {
         gamepadView.resetInputState()
         val options = arrayOf(
-            "▶ Вернуться к геймпаду",
-            "🕹 Раскладка: 8-Bit NES / Dendy",
-            "🕹 Раскладка: 16-Bit Sega (6 кнопок)",
-            "🕹 Раскладка: 16-Bit Sega (3 кнопки)",
-            "👤 Игрок: ${playerIndex + 1} (переключить 1/2)",
-            "📡 Сменить ТВ / переподключиться",
-            "🚪 Закрыть геймпад"
+            "Вернуться к геймпаду",
+            "Настроить расположение кнопок",
+            "Раскладка: 8-Bit Dendy / NES",
+            "Раскладка: 16-Bit Sega (6 кнопок)",
+            "Раскладка: 16-Bit Sega (3 кнопки)",
+            "Игрок: ${playerIndex + 1} (сменить 1 / 2)",
+            "Переподключиться к ТВ",
+            "Выйти в библиотеку"
         )
         AlertDialog.Builder(this)
             .setTitle("Геймпад для ТВ (${targetIp ?: "не выбран"})")
             .setItems(options) { _, which ->
                 when (which) {
                     1 -> {
+                        editToolbar.visibility = View.VISIBLE
+                        gamepadView.enterEditMode()
+                    }
+                    2 -> {
                         activeSystem = ConsoleSystem.NES
                         gamepadView.setSystem(activeSystem, false)
                     }
-                    2 -> {
+                    3 -> {
                         activeSystem = ConsoleSystem.SEGA_MD
                         sixButtonSega = true
                         gamepadView.setSystem(activeSystem, true)
                     }
-                    3 -> {
+                    4 -> {
                         activeSystem = ConsoleSystem.SEGA_MD
                         sixButtonSega = false
                         gamepadView.setSystem(activeSystem, false)
                     }
-                    4 -> {
+                    5 -> {
                         sendUdpBitmask(0)
                         playerIndex = if (playerIndex == 0) 1 else 0
                     }
-                    5 -> {
+                    6 -> {
                         connectOverlay.visibility = View.VISIBLE
                         scanForTvs()
                     }
-                    6 -> finish()
+                    7 -> finish()
                 }
                 if (targetIp != null) {
-                    gamepadView.statusBanner = "ТВ: $targetIp · Игрок ${playerIndex + 1} · ${activeSystem.badge}"
+                    gamepadView.statusBanner = "ТВ: $targetIp · ИГРОК ${playerIndex + 1} · ${activeSystem.badge}"
                 }
             }
             .setOnDismissListener {
@@ -364,6 +450,4 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         udpExecutor.shutdown()
         super.onDestroy()
     }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

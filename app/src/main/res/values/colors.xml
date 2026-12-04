@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_obsidian">#090B11</color>
-    <color name="surface_console">#121622</color>
-    <color name="surface_elevated">#1B2234</color>
-    <color name="stroke_subtle">#2A334B</color>
-    <color name="text_primary">#F8FAFC</color>
-    <color name="text_secondary">#94A3B8</color>
-    <color name="nes_crimson">#FF3D2E</color>
-    <color name="sega_blue">#2563EB</color>
+    <color name="bg_obsidian">#0B0D12</color>
+    <color name="surface_console">#131720</color>
+    <color name="surface_elevated">#1B2130</color>
+    <color name="stroke_subtle">#232A3B</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#8E99AD</color>
+    <color name="nes_crimson">#E03E2D</color>
+    <color name="sega_blue">#3B82F6</color>
     <color name="accent_amber">#F59E0B</color>
     <color name="accent_emerald">#10B981</color>
 </resources>

@@ -3,6 +3,7 @@ package com.garickbox.igruxa.ui
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
@@ -17,6 +18,9 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -26,8 +30,9 @@ import com.garickbox.igruxa.catalog.GameCatalogClient
 import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
-import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
@@ -44,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var repo: RomRepository
     private lateinit var recyclerView: RecyclerView
     private lateinit var emptyState: LinearLayout
+    private lateinit var libraryToolsBar: LinearLayout
     private lateinit var catalogBar: LinearLayout
     private lateinit var catalogStatusText: TextView
     private lateinit var searchInput: EditText
@@ -61,45 +67,76 @@ class MainActivity : AppCompatActivity() {
     private var downloadingId: String? = null
     private var downloadPercent: Int = 0
 
-    private lateinit var navMyGames: MaterialButton
-    private lateinit var navCatalog: MaterialButton
-    private lateinit var tabAll: MaterialButton
-    private lateinit var tabNes: MaterialButton
-    private lateinit var tabSega: MaterialButton
+    private lateinit var navMyGames: TextView
+    private lateinit var navCatalog: TextView
+    private lateinit var tabAll: TextView
+    private lateinit var tabNes: TextView
+    private lateinit var tabSega: TextView
 
-    private lateinit var srcFeatured: MaterialButton
-    private lateinit var srcNesFull: MaterialButton
-    private lateinit var srcSegaFull: MaterialButton
-    private lateinit var srcCustom: MaterialButton
+    private lateinit var srcFeatured: TextView
+    private lateinit var srcNesFull: TextView
+    private lateinit var srcSegaFull: TextView
+    private lateinit var srcCustom: TextView
 
-    private val pickRomLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            repo.importFromUri(uri)
-                .onSuccess { entry ->
-                    Toast.makeText(
-                        this,
-                        "Добавлено: ${entry.title} (${entry.system.badge})",
-                        Toast.LENGTH_SHORT
-                    ).show()
+    private val pickMultipleRomsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            lifecycleScope.launch {
+                val imported = withContext(Dispatchers.IO) { repo.importMultipleUris(uris) }
+                if (imported > 0) {
+                    Toast.makeText(this@MainActivity, "Добавлено игр: $imported", Toast.LENGTH_SHORT).show()
                     switchMainTab(MainTab.MY_GAMES)
                     refreshLibrary()
-                }
-                .onFailure { err ->
+                } else {
                     Toast.makeText(
-                        this,
-                        "Ошибка: ${err.message}",
+                        this@MainActivity,
+                        "Не найдено поддерживаемых ROM (.nes, .md, .bin, .zip)",
                         Toast.LENGTH_LONG
                     ).show()
                 }
+            }
+        }
+    }
+
+    private val pickFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            Toast.makeText(this, "Сканируем папку...", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val imported = withContext(Dispatchers.IO) { repo.importFolderTree(treeUri) }
+                if (imported > 0) {
+                    Toast.makeText(this@MainActivity, "Импортировано из папки: $imported", Toast.LENGTH_SHORT).show()
+                    switchMainTab(MainTab.MY_GAMES)
+                    refreshLibrary()
+                } else {
+                    Toast.makeText(this@MainActivity, "В папке нет ROM-файлов (.nes, .md, .bin, .zip)", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         repo = RomRepository(this)
-        setContentView(buildUi())
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.parseColor(UiKit.BG_CHASSIS)
+
+        val root = buildUi()
+        setContentView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(
+                bars.left + UiKit.dp(this, 14),
+                bars.top + UiKit.dp(this, 10),
+                bars.right + UiKit.dp(this, 14),
+                bars.bottom + UiKit.dp(this, 8)
+            )
+            insets
+        }
+
         refreshLibrary()
         loadCatalog(CatalogSource.FEATURED)
     }
@@ -112,149 +149,177 @@ class MainActivity : AppCompatActivity() {
     private fun buildUi(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#090B11"))
-            setPadding(dp(14), dp(12), dp(14), dp(8))
+            setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS))
         }
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(8))
-        }
-
-        header.addView(TextView(this).apply {
-            text = "IGRUXA"
-            setTextColor(Color.WHITE)
-            textSize = 24f
-            setTypeface(null, Typeface.BOLD)
-        })
-        header.addView(TextView(this).apply {
-            text = "8-Bit NES / Dendy · 16-Bit Sega · Мультитач + База GitHub + Режим ТВ"
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 12f
-            setPadding(0, dp(2), 0, dp(10))
-        })
-
-        // Top quick actions
-        val actionBar = LinearLayout(this).apply {
+        // Top hardware console header
+        val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, UiKit.dp(this@MainActivity, 10))
         }
-        val addBtn = MaterialButton(this).apply {
-            text = "+ Свой ROM"
-            setBackgroundColor(Color.parseColor("#FF3D2E"))
-            setTextColor(Color.WHITE)
-            setOnClickListener { pickRomLauncher.launch(arrayOf("*/*")) }
-        }
-        val tvPadBtn = MaterialButton(this).apply {
-            text = "🎮 Геймпад ТВ"
-            setBackgroundColor(Color.parseColor("#1E293B"))
-            setTextColor(Color.WHITE)
+
+        val brandCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brandCol.addView(TextView(this).apply {
+            text = "IGRUXA"
+            setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+            textSize = 21f
+            letterSpacing = 0.08f
+            setTypeface(null, Typeface.BOLD)
+        })
+        brandCol.addView(TextView(this).apply {
+            text = "8-BIT DENDY / 16-BIT SEGA"
+            setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+            textSize = 10f
+            letterSpacing = 0.06f
+            typeface = Typeface.MONOSPACE
+        })
+
+        val tvPadBtn = UiKit.makeHardwareButton(
+            this, "ПУЛЬТ ТВ",
+            fillHex = UiKit.SURFACE_KEY_ALT,
+            strokeHex = UiKit.BORDER_SUBTLE,
+            textHex = UiKit.TEXT_MUTED,
+            textSizeSp = 11f,
+            padH = 10,
+            padV = 7
+        ).apply {
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, TvRemoteControllerActivity::class.java))
             }
         }
-        val tvHostBtn = MaterialButton(this).apply {
-            text = "📺 Режим ТВ"
-            setBackgroundColor(Color.parseColor("#1E293B"))
-            setTextColor(Color.WHITE)
+        val tvHostBtn = UiKit.makeHardwareButton(
+            this, "ЭКРАН ТВ",
+            fillHex = UiKit.SURFACE_KEY_ALT,
+            strokeHex = UiKit.BORDER_SUBTLE,
+            textHex = UiKit.TEXT_MUTED,
+            textSizeSp = 11f,
+            padH = 10,
+            padV = 7
+        ).apply {
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, TvReceiverActivity::class.java))
             }
         }
 
-        actionBar.addView(addBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f))
-        actionBar.addView(tvPadBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-            marginStart = dp(6)
-        })
-        actionBar.addView(tvHostBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply {
-            marginStart = dp(6)
-        })
-        header.addView(actionBar)
+        topBar.addView(brandCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(tvPadBtn)
+        topBar.addView(tvHostBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@MainActivity, 6) })
+        root.addView(topBar)
 
-        // Primary Mode Tabs: Мои игры vs Каталог GitHub
+        // Primary segmented switch: БИБЛИОТЕКА | КАТАЛОГ
         val mainTabsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
+            background = UiKit.makeCardDrawable(this@MainActivity, fillHex = UiKit.SURFACE_KEY_ALT, radiusDp = 8)
+            setPadding(UiKit.dp(context, 4), UiKit.dp(context, 4), UiKit.dp(context, 4), UiKit.dp(context, 4))
         }
-        navMyGames = MaterialButton(this).apply {
-            text = "📁 Мои игры"
+        navMyGames = UiKit.makeHardwareButton(this, "МОИ ИГРЫ", textSizeSp = 12f, padV = 9).apply {
             setOnClickListener { switchMainTab(MainTab.MY_GAMES) }
         }
-        navCatalog = MaterialButton(this).apply {
-            text = "🌐 Каталог игр (GitHub)"
+        navCatalog = UiKit.makeHardwareButton(this, "КАТАЛОГ ИГР", textSizeSp = 12f, padV = 9).apply {
             setOnClickListener { switchMainTab(MainTab.GITHUB_CATALOG) }
         }
         mainTabsRow.addView(navMyGames, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        mainTabsRow.addView(navCatalog, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
-            marginStart = dp(8)
+        mainTabsRow.addView(navCatalog, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = UiKit.dp(this@MainActivity, 4)
         })
-        header.addView(mainTabsRow)
+        root.addView(mainTabsRow)
 
         // Filter row (Все / 8-Bit / 16-Bit)
         val filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, UiKit.dp(this@MainActivity, 8), 0, 0)
         }
-        tabAll = MaterialButton(this).apply {
-            text = "Все"
+        tabAll = UiKit.makeHardwareButton(this, "Все", textSizeSp = 12f, padH = 14, padV = 7).apply {
             setOnClickListener { setFilter(null) }
         }
-        tabNes = MaterialButton(this).apply {
-            text = "8-Bit NES"
+        tabNes = UiKit.makeHardwareButton(this, "8-Bit Dendy", textSizeSp = 12f, padH = 14, padV = 7).apply {
             setOnClickListener { setFilter(ConsoleSystem.NES) }
         }
-        tabSega = MaterialButton(this).apply {
-            text = "16-Bit Sega"
+        tabSega = UiKit.makeHardwareButton(this, "16-Bit Sega", textSizeSp = 12f, padH = 14, padV = 7).apply {
             setOnClickListener { setFilter(ConsoleSystem.SEGA_MD) }
         }
         filterRow.addView(tabAll)
         filterRow.addView(tabNes, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = dp(6) })
+        ).apply { marginStart = UiKit.dp(this@MainActivity, 6) })
         filterRow.addView(tabSega, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = dp(6) })
-        header.addView(filterRow)
+        ).apply { marginStart = UiKit.dp(this@MainActivity, 6) })
+        root.addView(filterRow)
 
-        // GitHub Catalog sub-controls
+        // Library import toolbar (visible on MY_GAMES)
+        libraryToolsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, UiKit.dp(this@MainActivity, 8), 0, UiKit.dp(this@MainActivity, 6))
+        }
+        val addFilesBtn = UiKit.makeHardwareButton(
+            this, "+ Выбрать ROM / ZIP",
+            fillHex = "#241416",
+            strokeHex = UiKit.NES_RED,
+            textHex = "#FCA5A5",
+            textSizeSp = 12f,
+            padV = 8
+        ).apply {
+            setOnClickListener { pickMultipleRomsLauncher.launch(arrayOf("*/*")) }
+        }
+        val addFolderBtn = UiKit.makeHardwareButton(
+            this, "+ Импорт папки",
+            fillHex = UiKit.SURFACE_KEY,
+            strokeHex = UiKit.BORDER_ACTIVE,
+            textHex = UiKit.TEXT_MAIN,
+            textSizeSp = 12f,
+            padV = 8
+        ).apply {
+            setOnClickListener { pickFolderLauncher.launch(null) }
+        }
+        libraryToolsBar.addView(addFilesBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
+        libraryToolsBar.addView(addFolderBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = UiKit.dp(this@MainActivity, 8)
+        })
+        root.addView(libraryToolsBar)
+
+        // GitHub Catalog sub-controls (visible on GITHUB_CATALOG)
         catalogBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, UiKit.dp(this@MainActivity, 8), 0, UiKit.dp(this@MainActivity, 4))
         }
 
-        val srcRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        srcFeatured = MaterialButton(this).apply {
-            text = "Топ"
+        val srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        srcFeatured = UiKit.makeHardwareButton(this, "Классика", textSizeSp = 11f, padH = 6, padV = 7).apply {
             setOnClickListener { loadCatalog(CatalogSource.FEATURED) }
         }
-        srcNesFull = MaterialButton(this).apply {
-            text = "NES (80+)"
+        srcNesFull = UiKit.makeHardwareButton(this, "NES (80+)", textSizeSp = 11f, padH = 6, padV = 7).apply {
             setOnClickListener { loadCatalog(CatalogSource.NES_FULL) }
         }
-        srcSegaFull = MaterialButton(this).apply {
-            text = "Sega (60+)"
+        srcSegaFull = UiKit.makeHardwareButton(this, "Sega (60+)", textSizeSp = 11f, padH = 6, padV = 7).apply {
             setOnClickListener { loadCatalog(CatalogSource.SEGA_FULL) }
         }
-        srcCustom = MaterialButton(this).apply {
-            text = "⚙ Свой"
+        srcCustom = UiKit.makeHardwareButton(this, "Свой репо", textSizeSp = 11f, padH = 6, padV = 7).apply {
             setOnClickListener { promptCustomRepo() }
         }
-        srcRow.addView(srcFeatured, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f))
-        srcRow.addView(srcNesFull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply { marginStart = dp(6) })
-        srcRow.addView(srcSegaFull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply { marginStart = dp(6) })
-        srcRow.addView(srcCustom, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = dp(6) })
+        srcRow.addView(srcFeatured, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        srcRow.addView(srcNesFull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply {
+            marginStart = UiKit.dp(this@MainActivity, 5)
+        })
+        srcRow.addView(srcSegaFull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.98f).apply {
+            marginStart = UiKit.dp(this@MainActivity, 5)
+        })
+        srcRow.addView(srcCustom, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.92f).apply {
+            marginStart = UiKit.dp(this@MainActivity, 5)
+        })
         catalogBar.addView(srcRow)
 
         searchInput = EditText(this).apply {
-            hint = "Поиск игры в базе (например: Cave Story, Nova, Flappy)..."
-            setHintTextColor(Color.parseColor("#64748B"))
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#121622"))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            textSize = 14f
+            hint = "Поиск: Tetris, Rick, Cave Story, Ninja, 31-in-1..."
+            setHintTextColor(Color.parseColor("#5B657A"))
+            setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+            background = UiKit.makeCardDrawable(this@MainActivity, fillHex = UiKit.SURFACE_PANEL, radiusDp = 6)
+            setPadding(UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 9), UiKit.dp(this@MainActivity, 12), UiKit.dp(this@MainActivity, 9))
+            textSize = 13f
             isSingleLine = true
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -267,52 +332,51 @@ class MainActivity : AppCompatActivity() {
         }
         catalogBar.addView(searchInput, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
+        ).apply { topMargin = UiKit.dp(this@MainActivity, 8) })
 
         catalogStatusText = TextView(this).apply {
             text = ""
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 12f
-            setPadding(0, dp(6), 0, dp(2))
+            setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+            textSize = 11f
+            setPadding(0, UiKit.dp(this@MainActivity, 5), 0, UiKit.dp(this@MainActivity, 2))
         }
         catalogBar.addView(catalogStatusText)
+        root.addView(catalogBar)
 
-        header.addView(catalogBar)
-        root.addView(header)
-
-        // Empty state for local tab
+        // Empty state card
         emptyState = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#121622"))
-            setPadding(dp(20), dp(24), dp(20), dp(24))
+            background = UiKit.makeCardDrawable(this@MainActivity, accentHex = UiKit.AMBER)
+            setPadding(UiKit.dp(this@MainActivity, 18), UiKit.dp(this@MainActivity, 18), UiKit.dp(this@MainActivity, 18), UiKit.dp(this@MainActivity, 18))
             addView(TextView(context).apply {
-                text = "У тебя пока нет локальных игр"
-                setTextColor(Color.WHITE)
-                textSize = 17f
+                text = "Библиотека пуста"
+                setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+                textSize = 16f
                 setTypeface(null, Typeface.BOLD)
             })
             addView(TextView(context).apply {
-                text = "Открой «🌐 Каталог игр (GitHub)» — там уже доступны игры для 8-битной Денди и 16-битной Sega (скачиваются в 1 тап!), либо загрузи свой ROM (.nes, .md, .bin, .zip) с телефона."
-                setTextColor(Color.parseColor("#94A3B8"))
+                text = "Выбери свои файлы (.nes, .md, .bin, .zip) кнопками выше — можно сразу целой папкой, либо перейди в «КАТАЛОГ ИГР» и скачай проверенные ретро-игры в один клик."
+                setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
                 textSize = 13f
-                setPadding(0, dp(8), 0, dp(14))
+                setPadding(0, UiKit.dp(context, 6), 0, UiKit.dp(context, 14))
             })
-            addView(MaterialButton(context).apply {
-                text = "🌐 Перейти в Каталог игр (GitHub)"
-                setBackgroundColor(Color.parseColor("#2563EB"))
-                setTextColor(Color.WHITE)
+            addView(UiKit.makeHardwareButton(
+                context, "Открыть каталог игр",
+                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE"
+            ).apply {
                 setOnClickListener { switchMainTab(MainTab.GITHUB_CATALOG) }
             })
         }
-        root.addView(emptyState)
+        root.addView(emptyState, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = UiKit.dp(this@MainActivity, 8) })
 
         localAdapter = RomAdapter(
             onPlayPhone = { rom -> launchPhone(rom) },
             onProjectToTv = { rom -> launchTv(rom) },
             onDelete = { rom ->
                 AlertDialog.Builder(this)
-                    .setTitle("Удалить ${rom.title}?")
+                    .setTitle("Удалить «${rom.title}»?")
                     .setPositiveButton("Удалить") { _, _ ->
                         repo.deleteRom(rom.id)
                         refreshLibrary()
@@ -333,6 +397,8 @@ class MainActivity : AppCompatActivity() {
         recyclerView = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = localAdapter
+            setPadding(0, UiKit.dp(this@MainActivity, 4), 0, UiKit.dp(this@MainActivity, 8))
+            clipToPadding = false
         }
         root.addView(recyclerView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -342,6 +408,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchMainTab(tab: MainTab) {
         currentTab = tab
+        libraryToolsBar.visibility = if (tab == MainTab.MY_GAMES) View.VISIBLE else View.GONE
         catalogBar.visibility = if (tab == MainTab.GITHUB_CATALOG) View.VISIBLE else View.GONE
         recyclerView.adapter = if (tab == MainTab.MY_GAMES) localAdapter else catalogAdapter
         updateNavStyles()
@@ -358,22 +425,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateNavStyles() {
-        styleTab(navMyGames, currentTab == MainTab.MY_GAMES, "#10B981", "#000000")
-        styleTab(navCatalog, currentTab == MainTab.GITHUB_CATALOG, "#2563EB", "#FFFFFF")
+        UiKit.styleHardwareButton(
+            navMyGames, currentTab == MainTab.MY_GAMES,
+            accentFill = UiKit.SURFACE_KEY, accentStroke = UiKit.BORDER_ACTIVE, accentText = UiKit.TEXT_MAIN,
+            idleFill = UiKit.SURFACE_KEY_ALT, idleStroke = UiKit.SURFACE_KEY_ALT
+        )
+        UiKit.styleHardwareButton(
+            navCatalog, currentTab == MainTab.GITHUB_CATALOG,
+            accentFill = UiKit.SURFACE_KEY, accentStroke = UiKit.SEGA_BLUE, accentText = UiKit.TEXT_MAIN,
+            idleFill = UiKit.SURFACE_KEY_ALT, idleStroke = UiKit.SURFACE_KEY_ALT
+        )
 
-        styleTab(tabAll, activeFilter == null, "#334155", "#FFFFFF")
-        styleTab(tabNes, activeFilter == ConsoleSystem.NES, "#FF3D2E", "#FFFFFF")
-        styleTab(tabSega, activeFilter == ConsoleSystem.SEGA_MD, "#2563EB", "#FFFFFF")
+        UiKit.styleHardwareButton(tabAll, activeFilter == null, "#232A3B", "#475569", UiKit.TEXT_MAIN)
+        UiKit.styleHardwareButton(tabNes, activeFilter == ConsoleSystem.NES, "#2C1416", UiKit.NES_RED, "#FCA5A5")
+        UiKit.styleHardwareButton(tabSega, activeFilter == ConsoleSystem.SEGA_MD, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
 
-        styleTab(srcFeatured, catalogSource == CatalogSource.FEATURED, "#F59E0B", "#000000")
-        styleTab(srcNesFull, catalogSource == CatalogSource.NES_FULL, "#FF3D2E", "#FFFFFF")
-        styleTab(srcSegaFull, catalogSource == CatalogSource.SEGA_FULL, "#2563EB", "#FFFFFF")
-        styleTab(srcCustom, catalogSource == CatalogSource.CUSTOM, "#8B5CF6", "#FFFFFF")
-    }
-
-    private fun styleTab(btn: MaterialButton, selected: Boolean, activeBg: String, activeFg: String) {
-        btn.setBackgroundColor(Color.parseColor(if (selected) activeBg else "#161C2C"))
-        btn.setTextColor(Color.parseColor(if (selected) activeFg else "#94A3B8"))
+        UiKit.styleHardwareButton(srcFeatured, catalogSource == CatalogSource.FEATURED, "#2A2010", UiKit.AMBER, "#FDE68A")
+        UiKit.styleHardwareButton(srcNesFull, catalogSource == CatalogSource.NES_FULL, "#2C1416", UiKit.NES_RED, "#FCA5A5")
+        UiKit.styleHardwareButton(srcSegaFull, catalogSource == CatalogSource.SEGA_FULL, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
+        UiKit.styleHardwareButton(srcCustom, catalogSource == CatalogSource.CUSTOM, "#1F1B2E", "#8B5CF6", "#DDD6FE")
     }
 
     private fun refreshLibrary() {
@@ -384,14 +454,14 @@ class MainActivity : AppCompatActivity() {
     private fun loadCatalog(source: CatalogSource) {
         catalogSource = source
         updateNavStyles()
-        catalogStatusText.text = "Загружаем список игр (${source.label})..."
+        catalogStatusText.text = "Загружаем список (${source.label})..."
         val customSpec = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_CUSTOM_REPO, null)
 
         lifecycleScope.launch {
             val res = GameCatalogClient.fetchCatalog(source, customSpec)
             res.onSuccess { list ->
                 allCatalogGames = list
-                catalogStatusText.text = "В базе игр: ${list.size} (${source.label})"
+                catalogStatusText.text = "Найдено в каталоге: ${list.size} (${source.label})"
                 renderActiveList()
             }.onFailure { err ->
                 catalogStatusText.text = "Ошибка загрузки базы: ${err.message}"
@@ -408,8 +478,8 @@ class MainActivity : AppCompatActivity() {
             hint = "owner/repo или https://.../games.json"
         }
         AlertDialog.Builder(this)
-            .setTitle("Своя база игр на GitHub")
-            .setMessage("Введи GitHub-репозиторий (например Garickbox/my-roms) или прямую ссылку на games.json:")
+            .setTitle("Свой источник ROM на GitHub")
+            .setMessage("Укажи репозиторий (например user/my-roms) или прямую ссылку на games.json:")
             .setView(input)
             .setPositiveButton("Загрузить") { _, _ ->
                 val spec = input.text.toString().trim()
@@ -485,7 +555,7 @@ class MainActivity : AppCompatActivity() {
                     .onSuccess { entry ->
                         downloadingId = null
                         refreshLibrary()
-                        catalogStatusText.text = "Скачано: ${entry.title}!"
+                        catalogStatusText.text = "Готово: ${entry.title}"
                         if (toTv) launchTv(entry) else launchPhone(entry)
                     }
                     .onFailure { err ->
@@ -517,6 +587,15 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun makeSystemTagBg(ctx: android.content.Context, sys: ConsoleSystem): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = UiKit.dp(ctx, 4).toFloat()
+            setColor(Color.parseColor(if (sys == ConsoleSystem.NES) "#2C1416" else "#132038"))
+            setStroke(UiKit.dp(ctx, 1).coerceAtLeast(1), Color.parseColor(if (sys == ConsoleSystem.NES) UiKit.NES_RED else UiKit.SEGA_BLUE))
+        }
+    }
+
     private inner class RomAdapter(
         private val onPlayPhone: (RomEntry) -> Unit,
         private val onProjectToTv: (RomEntry) -> Unit,
@@ -535,21 +614,20 @@ class MainActivity : AppCompatActivity() {
             val badge: TextView,
             val title: TextView,
             val subtitle: TextView,
-            val playBtn: MaterialButton,
-            val tvBtn: MaterialButton,
-            val delBtn: MaterialButton
+            val playBtn: TextView,
+            val tvBtn: TextView,
+            val delBtn: TextView
         ) : RecyclerView.ViewHolder(card)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val ctx = parent.context
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.parseColor("#121622"))
-                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 12), UiKit.dp(ctx, 14), UiKit.dp(ctx, 12))
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
+                ).apply { bottomMargin = UiKit.dp(ctx, 9) }
             }
 
             val topRow = LinearLayout(ctx).apply {
@@ -557,25 +635,25 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val badge = TextView(ctx).apply {
-                textSize = 11f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                setPadding(dp(8), dp(3), dp(8), dp(3))
+                textSize = 10f
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+                setPadding(UiKit.dp(ctx, 7), UiKit.dp(ctx, 3), UiKit.dp(ctx, 7), UiKit.dp(ctx, 3))
             }
             val title = TextView(ctx).apply {
-                textSize = 16f
+                textSize = 15f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                setPadding(dp(10), 0, 0, 0)
+                setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+                setPadding(UiKit.dp(ctx, 10), 0, 0, 0)
             }
             topRow.addView(badge)
             topRow.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             card.addView(topRow)
 
             val subtitle = TextView(ctx).apply {
-                textSize = 12f
-                setTextColor(Color.parseColor("#94A3B8"))
-                setPadding(0, dp(4), 0, dp(10))
+                textSize = 11f
+                setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+                setPadding(0, UiKit.dp(ctx, 4), 0, UiKit.dp(ctx, 10))
             }
             card.addView(subtitle)
 
@@ -583,28 +661,28 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val playBtn = MaterialButton(ctx).apply {
-                text = "▶ Играть"
-                setBackgroundColor(Color.parseColor("#10B981"))
-                setTextColor(Color.BLACK)
-            }
-            val tvBtn = MaterialButton(ctx).apply {
-                text = "📺 На ТВ"
-                setBackgroundColor(Color.parseColor("#2563EB"))
-                setTextColor(Color.WHITE)
-            }
-            val delBtn = MaterialButton(ctx).apply {
-                text = "✕"
-                setBackgroundColor(Color.parseColor("#1E293B"))
-                setTextColor(Color.parseColor("#94A3B8"))
-            }
+            val playBtn = UiKit.makeHardwareButton(
+                ctx, "ИГРАТЬ",
+                fillHex = "#133528", strokeHex = UiKit.EMERALD, textHex = "#D1FAE5",
+                textSizeSp = 12f, padV = 8
+            )
+            val tvBtn = UiKit.makeHardwareButton(
+                ctx, "НА ТВ",
+                fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN,
+                textSizeSp = 12f, padV = 8
+            )
+            val delBtn = UiKit.makeHardwareButton(
+                ctx, "×",
+                fillHex = UiKit.SURFACE_KEY_ALT, strokeHex = UiKit.BORDER_SUBTLE, textHex = UiKit.TEXT_MUTED,
+                textSizeSp = 14f, padH = 0, padV = 7
+            )
 
-            btnRow.addView(playBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
-            btnRow.addView(tvBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f).apply {
-                marginStart = dp(8)
+            btnRow.addView(playBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
+            btnRow.addView(tvBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                marginStart = UiKit.dp(ctx, 8)
             })
-            btnRow.addView(delBtn, LinearLayout.LayoutParams(dp(52), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(8)
+            btnRow.addView(delBtn, LinearLayout.LayoutParams(UiKit.dp(ctx, 42), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = UiKit.dp(ctx, 8)
             })
             card.addView(btnRow)
 
@@ -613,10 +691,10 @@ class MainActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val item = items[position]
+            val accent = if (item.system == ConsoleSystem.NES) UiKit.NES_RED else UiKit.SEGA_BLUE
+            holder.card.background = UiKit.makeCardDrawable(holder.card.context, accentHex = accent)
             holder.badge.text = item.system.badge
-            holder.badge.setBackgroundColor(
-                Color.parseColor(if (item.system == ConsoleSystem.NES) "#FF3D2E" else "#2563EB")
-            )
+            holder.badge.background = makeSystemTagBg(holder.badge.context, item.system)
             holder.title.text = item.title
             val kb = (item.sizeBytes / 1024L).coerceAtLeast(1L)
             holder.subtitle.text = "${item.system.displayName} · $kb КБ · ${item.fileName}"
@@ -649,20 +727,19 @@ class MainActivity : AppCompatActivity() {
             val title: TextView,
             val meta: TextView,
             val desc: TextView,
-            val actionBtn: MaterialButton,
-            val tvBtn: MaterialButton
+            val actionBtn: TextView,
+            val tvBtn: TextView
         ) : RecyclerView.ViewHolder(card)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val ctx = parent.context
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundColor(Color.parseColor("#121622"))
-                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 12), UiKit.dp(ctx, 14), UiKit.dp(ctx, 12))
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
+                ).apply { bottomMargin = UiKit.dp(ctx, 9) }
             }
 
             val topRow = LinearLayout(ctx).apply {
@@ -670,20 +747,20 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val badge = TextView(ctx).apply {
-                textSize = 11f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                setPadding(dp(8), dp(3), dp(8), dp(3))
+                textSize = 10f
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+                setPadding(UiKit.dp(ctx, 7), UiKit.dp(ctx, 3), UiKit.dp(ctx, 7), UiKit.dp(ctx, 3))
             }
             val title = TextView(ctx).apply {
-                textSize = 16f
+                textSize = 15f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                setPadding(dp(10), 0, 0, 0)
+                setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+                setPadding(UiKit.dp(ctx, 10), 0, UiKit.dp(ctx, 6), 0)
             }
             val meta = TextView(ctx).apply {
-                textSize = 11f
-                setTextColor(Color.parseColor("#F59E0B"))
+                textSize = 10f
+                setTextColor(Color.parseColor(UiKit.AMBER))
             }
             topRow.addView(badge)
             topRow.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -692,8 +769,8 @@ class MainActivity : AppCompatActivity() {
 
             val desc = TextView(ctx).apply {
                 textSize = 12f
-                setTextColor(Color.parseColor("#94A3B8"))
-                setPadding(0, dp(4), 0, dp(10))
+                setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+                setPadding(0, UiKit.dp(ctx, 4), 0, UiKit.dp(ctx, 10))
             }
             card.addView(desc)
 
@@ -701,15 +778,15 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val actionBtn = MaterialButton(ctx)
-            val tvBtn = MaterialButton(ctx).apply {
-                text = "📺 На ТВ"
-                setBackgroundColor(Color.parseColor("#2563EB"))
-                setTextColor(Color.WHITE)
-            }
+            val actionBtn = UiKit.makeHardwareButton(ctx, "СКАЧАТЬ", textSizeSp = 12f, padV = 8)
+            val tvBtn = UiKit.makeHardwareButton(
+                ctx, "НА ТВ",
+                fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN,
+                textSizeSp = 12f, padV = 8
+            )
             btnRow.addView(actionBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f))
             btnRow.addView(tvBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
-                marginStart = dp(8)
+                marginStart = UiKit.dp(ctx, 8)
             })
             card.addView(btnRow)
 
@@ -720,30 +797,27 @@ class MainActivity : AppCompatActivity() {
             val game = items[position]
             val downloaded = isDownloaded(game)
             val loading = isDownloading(game)
+            val accent = if (game.system == ConsoleSystem.NES) UiKit.NES_RED else UiKit.SEGA_BLUE
 
+            holder.card.background = UiKit.makeCardDrawable(holder.card.context, accentHex = accent)
             holder.badge.text = game.system.badge
-            holder.badge.setBackgroundColor(
-                Color.parseColor(if (game.system == ConsoleSystem.NES) "#FF3D2E" else "#2563EB")
-            )
+            holder.badge.background = makeSystemTagBg(holder.badge.context, game.system)
             holder.title.text = game.title
-            holder.meta.text = if (game.sizeKb > 0) "${game.genre} · ${game.sizeKb} КБ" else game.genre
-            holder.desc.text = game.description
+            holder.meta.text = if (game.sizeKb > 0) "${game.sizeKb} КБ" else game.genre
+            holder.desc.text = "${game.genre} · ${game.description}"
 
             when {
                 loading -> {
-                    holder.actionBtn.text = "Загрузка ${getProgress()}%..."
-                    holder.actionBtn.setBackgroundColor(Color.parseColor("#F59E0B"))
-                    holder.actionBtn.setTextColor(Color.BLACK)
+                    holder.actionBtn.text = "ЗАГРУЗКА ${getProgress()}%"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#2A2010", UiKit.AMBER, "#FDE68A")
                 }
                 downloaded -> {
-                    holder.actionBtn.text = "▶ Скачано — Играть"
-                    holder.actionBtn.setBackgroundColor(Color.parseColor("#10B981"))
-                    holder.actionBtn.setTextColor(Color.BLACK)
+                    holder.actionBtn.text = "ИГРАТЬ"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#133528", UiKit.EMERALD, "#D1FAE5")
                 }
                 else -> {
-                    holder.actionBtn.text = "⬇ Скачать и играть"
-                    holder.actionBtn.setBackgroundColor(Color.parseColor("#334155"))
-                    holder.actionBtn.setTextColor(Color.WHITE)
+                    holder.actionBtn.text = "СКАЧАТЬ И ИГРАТЬ"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, UiKit.SURFACE_KEY, UiKit.BORDER_ACTIVE, UiKit.TEXT_MAIN)
                 }
             }
 
@@ -753,6 +827,4 @@ class MainActivity : AppCompatActivity() {
 
         override fun getItemCount(): Int = items.size
     }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

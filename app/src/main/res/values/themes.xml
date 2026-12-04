@@ -7,4 +7,13 @@
         <item name="android:statusBarColor">@color/bg_obsidian</item>
         <item name="android:navigationBarColor">@color/bg_obsidian</item>
     </style>
+
+    <style name="Theme.IGRUXA.Game" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/nes_crimson</item>
+        <item name="colorSecondary">@color/sega_blue</item>
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

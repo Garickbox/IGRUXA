@@ -42,21 +42,24 @@
 
         <activity
             android:name=".ui.EmulationActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="false"
             android:launchMode="singleTop"
-            android:screenOrientation="fullSensor" />
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.IGRUXA.Game" />
 
         <activity
             android:name=".ui.TvRemoteControllerActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false"
-            android:screenOrientation="sensorLandscape" />
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.IGRUXA.Game" />
 
         <activity
             android:name=".ui.TvReceiverActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false"
-            android:screenOrientation="sensorLandscape" />
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.IGRUXA.Game" />
     </application>
 </manifest>

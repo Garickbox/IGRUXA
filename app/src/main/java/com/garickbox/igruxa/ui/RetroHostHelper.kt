@@ -1,15 +1,17 @@
 package com.garickbox.igruxa.ui
 
+import android.app.Activity
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.View
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.app.Activity
-import android.os.Build
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.rom.RomEntry
@@ -24,9 +26,9 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 enum class ShaderPreset(val id: String, val label: String) {
-    SHARP("sharp", "Чёткий пиксель (Sharp)"),
-    CRT("crt", "ЭЛТ-телевизор (CRT)"),
-    DEFAULT("default", "Сглаживание (Default)");
+    SHARP("sharp", "Чёткий пиксель"),
+    CRT("crt", "ЭЛТ (CRT)"),
+    DEFAULT("default", "Сглаживание");
 
     fun toConfig(): ShaderConfig = when (this) {
         SHARP -> ShaderConfig.Sharp
@@ -91,41 +93,54 @@ object RetroHostHelper {
         return retroView
     }
 
+    /**
+     * MUST only be called BEFORE super.onPause() / before GL thread stops or core is destroyed.
+     */
     fun persistSramSafe(retroView: GLRetroView?, repo: RomRepository, romId: String) {
-        if (retroView == null) return
+        val rv = retroView ?: return
+        if (!rv.isAttachedToWindow) return
         runCatching {
-            val bytes = retroView.serializeSRAM()
+            val bytes = rv.serializeSRAM()
             if (bytes.isNotEmpty()) {
                 repo.getSramFile(romId).writeBytes(bytes)
             }
         }
     }
 
-    fun enableImmersiveFullscreen(activity: Activity) {
+    fun prepareCutoutFullscreen(activity: Activity) {
         val win = activity.window ?: return
-        win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val decor = win.decorView
-        decor.post {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    win.insetsController?.let { controller ->
-                        controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                        controller.systemBarsBehavior =
-                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        runCatching {
+            win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            win.statusBarColor = Color.TRANSPARENT
+            win.navigationBarColor = Color.TRANSPARENT
+            win.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            WindowCompat.setDecorFitsSystemWindows(win, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                win.attributes = win.attributes.apply {
+                    layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
-                } else {
-                    @Suppress("DEPRECATION")
-                    decor.systemUiVisibility = (
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                            or View.SYSTEM_UI_FLAG_FULLSCREEN
-                            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        )
                 }
             }
         }
+    }
+
+    fun enableImmersiveFullscreen(activity: Activity) {
+        val win = activity.window ?: return
+        prepareCutoutFullscreen(activity)
+        val decor = win.decorView
+        val hideAction = {
+            runCatching {
+                val controller = WindowCompat.getInsetsController(win, decor)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+        decor.post { hideAction() }
+        decor.postDelayed({ hideAction() }, 180L)
     }
 
     fun handleHardwareKey(retroView: GLRetroView?, event: KeyEvent): Boolean {
