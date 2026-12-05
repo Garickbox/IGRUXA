@@ -42,10 +42,8 @@ class EmulationActivity : AppCompatActivity() {
         private const val KEY_HAPTICS_LVL = "haptics_level"
         private const val KEY_ALPHA = "pad_alpha"
         private const val KEY_LOCK_LANDSCAPE = "lock_landscape"
-        private const val KEY_TOUCH_MODE = "touch_visibility_mode_v2" // 0=always show (default), 1=auto-hide on gamepad press, 2=hidden
-        private const val TOUCH_ALWAYS = 0
-        private const val TOUCH_AUTO_HIDE = 1
-        private const val TOUCH_HIDDEN = 2
+        private const val KEY_USE_EXTERNAL_PAD = "use_external_pad_v1"
+        private const val KEY_HIDE_TOUCH_WITH_PAD = "hide_touch_with_pad_v1"
     }
 
     private lateinit var repo: RomRepository
@@ -76,8 +74,8 @@ class EmulationActivity : AppCompatActivity() {
     private var hapticsLevel = 2
     private var padAlpha = 0.78f
     private var lockLandscape = true
-    private var touchMode = TOUCH_ALWAYS
-    private var hardwarePadActive = false
+    private var useExternalPad = false
+    private var hideTouchWithPad = false
     private var fastForward = false
     private var menuVisible = false
     private var sramSavedThisPause = false
@@ -109,8 +107,8 @@ class EmulationActivity : AppCompatActivity() {
         hapticsLevel = prefs.getInt(KEY_HAPTICS_LVL, 2).coerceIn(0, 3)
         padAlpha = prefs.getFloat(KEY_ALPHA, 0.78f)
         lockLandscape = prefs.getBoolean(KEY_LOCK_LANDSCAPE, true)
-        touchMode = prefs.getInt(KEY_TOUCH_MODE, TOUCH_ALWAYS).coerceIn(0, 2)
-        hardwarePadActive = false
+        useExternalPad = prefs.getBoolean(KEY_USE_EXTERNAL_PAD, false)
+        hideTouchWithPad = prefs.getBoolean(KEY_HIDE_TOUCH_WITH_PAD, false)
 
         requestedOrientation = if (lockLandscape) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -167,8 +165,9 @@ class EmulationActivity : AppCompatActivity() {
             onMenuRequested = { showPauseMenu() }
             onEditRequested = { startEditMode() }
             onHiddenScreenTapped = {
-                if (touchMode == TOUCH_AUTO_HIDE && hardwarePadActive) {
-                    hardwarePadActive = false
+                if (hideTouchWithPad) {
+                    hideTouchWithPad = false
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_HIDE_TOUCH_WITH_PAD, false).apply()
                     syncTouchControlsVisibility()
                 }
             }
@@ -591,20 +590,22 @@ class EmulationActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        // Customize touch buttons + Hardware PS5 Controller row
+        // Customize touch buttons + Optional external gamepad toggle
         val ctrlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val editBtn = UiKit.makeHardwareButton(
             this, "Макет кнопок (свапом)",
             fillHex = "#1E2536", strokeHex = UiKit.AMBER, textHex = "#FDE68A"
         ).apply { setOnClickListener { startEditMode() } }
         val hwPadBtn = UiKit.makeHardwareButton(
-            this, "Джойстик PS5 / BT",
-            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE"
+            this,
+            "Геймпад BT: ${if (useExternalPad) "Вкл" else "Выкл"}",
+            fillHex = if (useExternalPad) "#133528" else UiKit.SURFACE_KEY,
+            strokeHex = if (useExternalPad) UiKit.EMERALD else UiKit.BORDER_SUBTLE,
+            textHex = if (useExternalPad) "#D1FAE5" else UiKit.TEXT_MAIN
         ).apply {
             setOnClickListener {
-                ControllerRemapDialog.show(this@EmulationActivity, activeRom.system) {
-                    RetroHostHelper.enableImmersiveFullscreen(this@EmulationActivity)
-                }
+                toggleExternalPad()
+                rebuildPauseButtons(activeRom)
             }
         }
         ctrlRow.addView(editBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -615,30 +616,42 @@ class EmulationActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        // Vibrator & Touch visibility row
-        val padRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val vibBtn = UiKit.makeHardwareButton(this, "Вибро: ${hapticsLabel(hapticsLevel)}").apply {
+        // Optional remap & screen visibility row (only shown when External Gamepad is enabled)
+        if (useExternalPad) {
+            val extRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val remapBtn = UiKit.makeHardwareButton(this, "Назначить кнопки BT").apply {
+                setOnClickListener {
+                    ControllerRemapDialog.show(this@EmulationActivity, activeRom.system) {
+                        RetroHostHelper.enableImmersiveFullscreen(this@EmulationActivity)
+                    }
+                }
+            }
+            val hideTouchBtn = UiKit.makeHardwareButton(
+                this,
+                if (hideTouchWithPad) "Сенсор: Скрыт" else "Сенсор: Показан"
+            ).apply {
+                setOnClickListener {
+                    toggleHideTouchWithPad()
+                    rebuildPauseButtons(activeRom)
+                }
+            }
+            extRow.addView(remapBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            extRow.addView(hideTouchBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = gap
+            })
+            pauseButtonsContainer.addView(extRow, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
+        }
+
+        // Vibrator row
+        val vibBtn = UiKit.makeHardwareButton(this, "Виброотклик: ${hapticsLabel(hapticsLevel)}").apply {
             setOnClickListener {
                 cycleHaptics()
                 rebuildPauseButtons(activeRom)
             }
         }
-        val touchModeLabel = when (touchMode) {
-            TOUCH_ALWAYS -> "Экран: Вкл (и PS5)"
-            TOUCH_AUTO_HIDE -> "Экран: Авто при PS5"
-            else -> "Экран: Скрыт (PS5)"
-        }
-        val touchVisBtn = UiKit.makeHardwareButton(this, touchModeLabel).apply {
-            setOnClickListener {
-                cycleTouchMode()
-                rebuildPauseButtons(activeRom)
-            }
-        }
-        padRow.addView(vibBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        padRow.addView(touchVisBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = gap
-        })
-        pauseButtonsContainer.addView(padRow, LinearLayout.LayoutParams(
+        pauseButtonsContainer.addView(vibBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
@@ -768,53 +781,48 @@ class EmulationActivity : AppCompatActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val activeRom = rom
-        if (activeRom != null && !menuVisible && !gamepadView.editMode) {
+        if (useExternalPad && activeRom != null && !menuVisible && !gamepadView.editMode) {
             val handled = RetroHostHelper.handleHardwareKey(this, retroView, activeRom.system, event) {
                 showPauseMenu()
             }
-            if (handled) {
-                if (touchMode == TOUCH_AUTO_HIDE && !hardwarePadActive && event.action == KeyEvent.ACTION_DOWN) {
-                    hardwarePadActive = true
-                    syncTouchControlsVisibility()
-                }
-                return true
-            }
+            if (handled) return true
         }
         return super.dispatchKeyEvent(event)
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (!menuVisible && !gamepadView.editMode && RetroHostHelper.handleHardwareMotion(retroView, event)) {
-            if (touchMode == TOUCH_AUTO_HIDE && !hardwarePadActive) {
-                hardwarePadActive = true
-                syncTouchControlsVisibility()
-            }
+        if (useExternalPad && !menuVisible && !gamepadView.editMode &&
+            RetroHostHelper.handleHardwareMotion(retroView, event)
+        ) {
             return true
         }
         return super.onGenericMotionEvent(event)
     }
 
     private fun syncTouchControlsVisibility() {
-        gamepadView.hideTouchControls = when (touchMode) {
-            TOUCH_ALWAYS -> false
-            TOUCH_HIDDEN -> true
-            else -> hardwarePadActive
-        }
+        gamepadView.hideTouchControls = useExternalPad && hideTouchWithPad
     }
 
-    private fun cycleTouchMode() {
-        touchMode = (touchMode + 1) % 3
-        if (touchMode != TOUCH_AUTO_HIDE) {
-            hardwarePadActive = false
+    private fun toggleExternalPad() {
+        useExternalPad = !useExternalPad
+        if (!useExternalPad) {
+            hideTouchWithPad = false
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(KEY_USE_EXTERNAL_PAD, false)
+                .putBoolean(KEY_HIDE_TOUCH_WITH_PAD, false)
+                .apply()
+        } else {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(KEY_USE_EXTERNAL_PAD, true)
+                .apply()
         }
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(KEY_TOUCH_MODE, touchMode).apply()
         syncTouchControlsVisibility()
-        val msg = when (touchMode) {
-            TOUCH_ALWAYS -> "Экранные кнопки включены (работают вместе с PS5)"
-            TOUCH_AUTO_HIDE -> "Авто-скрытие: кнопки прячутся при нажатии PS5 и возвращаются по тапу"
-            else -> "Экранные кнопки скрыты (режим только PS5/геймпада)"
-        }
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleHideTouchWithPad() {
+        hideTouchWithPad = !hideTouchWithPad
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_HIDE_TOUCH_WITH_PAD, hideTouchWithPad).apply()
+        syncTouchControlsVisibility()
     }
 
     private fun showShaderPicker(activeRom: RomEntry) {

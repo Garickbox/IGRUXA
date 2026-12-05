@@ -189,7 +189,7 @@ class TvReceiverActivity : AppCompatActivity() {
 
             addView(TextView(context).apply {
                 text = "1. Открой IGRUXA на телефоне в этой же Wi-Fi сети\n" +
-                    "2. Нажми «НА ТВ» у игры (или «ПУЛЬТ ТВ» — поддерживает сенсор и PS5 на телефоне)\n" +
+                    "2. Нажми «НА ТВ» у игры или «ПУЛЬТ ТВ»\n" +
                     "3. Если роутер режет поиск, введи IP $ipText вручную"
                 setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
                 textSize = 14f
@@ -421,7 +421,7 @@ class TvReceiverActivity : AppCompatActivity() {
         val items = arrayOf(
             "Продолжить игру",
             "Фильтр ТВ-экрана: ${shaderPreset.label}",
-            "Настроить геймпад PS5 / Bluetooth",
+            "Настроить кнопки геймпада (BT / USB)",
             "Сохранить (Слот 1)",
             "Загрузить (Слот 1)",
             "Перезагрузить",

@@ -192,12 +192,9 @@ object RetroHostHelper {
         onPauseCombo: (() -> Unit)? = null
     ): Boolean {
         if (retroView == null) return false
-        val src = event.source
-        val isController = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-            (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
-            (src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
+        val isRealPad = HardwareControllerConfig.isRealControllerDevice(event.device) ||
             KeyEvent.isGamepadButton(event.keyCode)
-        if (!isController) return false
+        if (!isRealPad) return false
 
         val actionTarget = HardwareControllerConfig.resolveKey(context, system, event.keyCode)
             ?: return false
@@ -209,7 +206,7 @@ object RetroHostHelper {
             return true
         }
 
-        val port = ((event.device?.controllerNumber ?: 1) - 1).coerceIn(0, 1)
+        val port = HardwareControllerConfig.resolvePlayerPort(event.device)
         retroView.sendKeyEvent(event.action, actionTarget, port)
         return true
     }
@@ -222,7 +219,7 @@ object RetroHostHelper {
         ) {
             return false
         }
-        val port = ((event.device?.controllerNumber ?: 1) - 1).coerceIn(0, 1)
+        val port = HardwareControllerConfig.resolvePlayerPort(event.device)
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
         val stickX = event.getAxisValue(MotionEvent.AXIS_X)

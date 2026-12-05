@@ -81,12 +81,11 @@ object HardwareControllerConfig {
                 return slot.targetRetroKey
             }
         }
-        // Helpful extras for DualSense PS / L2 / R2 / Center when unmapped
+        // Helpful extras for triggers/mode button when unmapped (never hijack TV remote DPAD_CENTER / ENTER)
         return when (physicalKeyCode) {
             KeyEvent.KEYCODE_BUTTON_L2 -> KeyEvent.KEYCODE_BUTTON_SELECT
             KeyEvent.KEYCODE_BUTTON_R2 -> KeyEvent.KEYCODE_BUTTON_START
             KeyEvent.KEYCODE_BUTTON_MODE -> KEY_MENU_ACTION
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> KeyEvent.KEYCODE_BUTTON_A
             else -> null
         }
     }
@@ -109,6 +108,16 @@ object HardwareControllerConfig {
         if (hasGamepad) return true
         return dev.keyboardType == InputDevice.KEYBOARD_TYPE_NONE &&
             dev.motionRanges.any { it.axis == android.view.MotionEvent.AXIS_X || it.axis == android.view.MotionEvent.AXIS_HAT_X }
+    }
+
+    fun resolvePlayerPort(dev: InputDevice?): Int {
+        if (dev == null) return 0
+        val padIds = InputDevice.getDeviceIds().filter { id ->
+            isRealControllerDevice(InputDevice.getDevice(id))
+        }
+        if (padIds.size <= 1) return 0
+        val idx = padIds.indexOf(dev.id)
+        return if (idx >= 0) idx.coerceIn(0, 1) else ((dev.controllerNumber - 1).coerceIn(0, 1))
     }
 
     fun getConnectedControllers(): List<String> {

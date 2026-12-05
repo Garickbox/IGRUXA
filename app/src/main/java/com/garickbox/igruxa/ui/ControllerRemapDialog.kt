@@ -36,20 +36,20 @@ object ControllerRemapDialog {
 
         val connected = HardwareControllerConfig.getConnectedControllers()
         val connText = if (connected.isEmpty()) {
-            "Подключённые контроллеры: не найдены"
+            "Внешний геймпад не обнаружен (подключи по Bluetooth или USB)"
         } else {
             "Подключён: ${connected.joinToString(", ")}"
         }
 
         container.addView(TextView(context).apply {
-            text = "Геймпад PS5 DualSense / Bluetooth"
+            text = "Настройка геймпада (Bluetooth / USB)"
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
         })
 
         container.addView(TextView(context).apply {
-            text = "$connText\nПодключение PS5: зажми Create + PS на 3 сек до мигания, затем выбери DualSense в Bluetooth телефона (или кабель USB-C)."
+            text = connText
             textSize = 11f
             setTextColor(Color.parseColor(if (connected.isEmpty()) UiKit.TEXT_MUTED else UiKit.EMERALD))
             setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 10))

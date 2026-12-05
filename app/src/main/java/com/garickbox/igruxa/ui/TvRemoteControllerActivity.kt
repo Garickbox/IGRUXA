@@ -5,7 +5,6 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
-import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -67,6 +66,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     private var playerIndex: Int = 0
     private var activeSystem: ConsoleSystem = ConsoleSystem.NES
     private var sixButtonSega: Boolean = true
+    private var usePhoneExternalPad: Boolean = false
     private var hideTouchPad: Boolean = false
     private var heartbeatJob: Job? = null
 
@@ -221,27 +221,20 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             setPadding(UiKit.dp(context, 20), UiKit.dp(context, 16), UiKit.dp(context, 20), UiKit.dp(context, 16))
         }
 
-        val pads = HardwareControllerConfig.getConnectedControllers()
-        val padNote = if (pads.isNotEmpty()) {
-            " · PS5/БТ на телефоне готов (${pads.first()})"
-        } else {
-            ""
-        }
-
         val title = TextView(this).apply {
             text = if (romToSend != null) {
                 "Отправка на ТВ: ${romToSend!!.title}"
             } else {
-                "Беспроводной геймпад / мост PS5 для ТВ"
+                "Беспроводной геймпад для ТВ"
             }
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
-            textSize = 16f
+            textSize = 17f
             setTypeface(null, Typeface.BOLD)
         }
         card.addView(title)
 
         statusText = TextView(this).apply {
-            text = "Ищем ТВ по Wi-Fi (UDP + mDNS + скан подсети)...$padNote"
+            text = "Ищем ТВ по Wi-Fi (UDP + mDNS + скан подсети)..."
             setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
             textSize = 12f
             setPadding(0, UiKit.dp(context, 6), 0, UiKit.dp(context, 12))
@@ -258,26 +251,15 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             setPadding(0, UiKit.dp(context, 12), 0, 0)
         }
 
-        val scanBtn = UiKit.makeHardwareButton(this, "Обновить", padH = 10).apply {
+        val scanBtn = UiKit.makeHardwareButton(this, "Обновить").apply {
             setOnClickListener { scanForTvs() }
         }
-        val manualBtn = UiKit.makeHardwareButton(this, "Ввести IP", padH = 10).apply {
+        val manualBtn = UiKit.makeHardwareButton(this, "Ввести IP вручную").apply {
             setOnClickListener { promptManualIp() }
-        }
-        val ps5Btn = UiKit.makeHardwareButton(
-            this,
-            if (pads.isNotEmpty()) "PS5 ●" else "PS5 / БТ",
-            fillHex = if (pads.isNotEmpty()) "#133528" else UiKit.SURFACE_KEY,
-            strokeHex = if (pads.isNotEmpty()) UiKit.EMERALD else UiKit.BORDER_SUBTLE,
-            padH = 10
-        ).apply {
-            setOnClickListener {
-                ControllerRemapDialog.show(this@TvRemoteControllerActivity, activeSystem)
-            }
         }
         val closeBtn = UiKit.makeHardwareButton(
             this, "Назад",
-            fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED, padH = 10
+            fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED
         ).apply {
             setOnClickListener { finish() }
         }
@@ -285,19 +267,16 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         btnRow.addView(scanBtn)
         btnRow.addView(manualBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
-        btnRow.addView(ps5Btn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 8) })
         btnRow.addView(closeBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 8) })
 
         card.addView(btnRow)
         wrapper.addView(
             card,
             LinearLayout.LayoutParams(
-                UiKit.dp(this, 560),
+                UiKit.dp(this, 520),
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
@@ -336,7 +315,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         val label = if (romToSend != null) {
             "${tv.deviceName} (${tv.hostIp}) — Отправить ROM и играть"
         } else {
-            "${tv.deviceName} (${tv.hostIp}) — Подключить геймпад / PS5"
+            "${tv.deviceName} (${tv.hostIp}) — Подключить геймпад"
         }
         val btn = UiKit.makeHardwareButton(
             this, label,
@@ -430,23 +409,19 @@ class TvRemoteControllerActivity : AppCompatActivity() {
 
     private fun refreshStatusBanner() {
         val ip = targetIp ?: return
-        val hasPs5 = HardwareControllerConfig.getConnectedControllers().isNotEmpty()
-        val padLabel = if (hasPs5) "PS5+Сенсор" else "Сенсор"
-        gamepadView.statusBanner = "ТВ: $ip · $padLabel · ИГРОК ${playerIndex + 1} · ${activeSystem.badge}"
+        gamepadView.statusBanner = "ТВ: $ip · ИГРОК ${playerIndex + 1} · ${activeSystem.badge}"
     }
 
-    private fun currentCombinedMask(): Int = touchMask or hwKeyMask or hwAxisMask
+    private fun currentCombinedMask(): Int =
+        if (usePhoneExternalPad) (touchMask or hwKeyMask or hwAxisMask) else touchMask
 
     private fun sendCombinedBitmask() {
         sendUdpBitmask(currentCombinedMask())
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (connectOverlay.visibility != View.VISIBLE && !gamepadView.editMode) {
-            val src = event.source
-            val isCtrl = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
-                (src and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD ||
+        if (usePhoneExternalPad && connectOverlay.visibility != View.VISIBLE && !gamepadView.editMode) {
+            val isCtrl = HardwareControllerConfig.isRealControllerDevice(event.device) ||
                 KeyEvent.isGamepadButton(event.keyCode)
             if (isCtrl) {
                 val retroKey = HardwareControllerConfig.resolveKey(this, activeSystem, event.keyCode)
@@ -476,7 +451,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (connectOverlay.visibility != View.VISIBLE && !gamepadView.editMode &&
+        if (usePhoneExternalPad && connectOverlay.visibility != View.VISIBLE && !gamepadView.editMode &&
             HardwareControllerConfig.isRealControllerDevice(event.device)
         ) {
             val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
@@ -541,8 +516,8 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         val options = arrayOf(
             "Вернуться к геймпаду",
             "Настроить расположение кнопок (свапом)",
-            "Настроить PS5 / Bluetooth геймпад",
-            if (hideTouchPad) "Сенсор пульта: Скрыт (показать)" else "Сенсор пульта: Показан (скрыть под PS5)",
+            "Внешний геймпад с телефона: ${if (usePhoneExternalPad) "Вкл" else "Выкл"}",
+            if (usePhoneExternalPad) "Назначить кнопки геймпада (BT/USB)" else "Сенсор пульта: Показан",
             "Раскладка: 8-Bit Dendy / NES",
             "Раскладка: 16-Bit Sega (6 кнопок)",
             "Раскладка: 16-Bit Sega (3 кнопки)",
@@ -551,20 +526,29 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             "Выйти в библиотеку"
         )
         AlertDialog.Builder(this)
-            .setTitle("Пульт ТВ (${targetIp ?: "не выбран"})")
+            .setTitle("Геймпад для ТВ (${targetIp ?: "не выбран"})")
             .setItems(options) { _, which ->
                 when (which) {
                     1 -> {
                         editToolbar.visibility = View.VISIBLE
                         gamepadView.enterEditMode()
                     }
-                    2 -> ControllerRemapDialog.show(this, activeSystem) {
-                        refreshStatusBanner()
-                        RetroHostHelper.enableImmersiveFullscreen(this)
+                    2 -> {
+                        usePhoneExternalPad = !usePhoneExternalPad
+                        if (!usePhoneExternalPad) {
+                            hideTouchPad = false
+                            gamepadView.hideTouchControls = false
+                        }
                     }
                     3 -> {
-                        hideTouchPad = !hideTouchPad
-                        gamepadView.hideTouchControls = hideTouchPad
+                        if (usePhoneExternalPad) {
+                            ControllerRemapDialog.show(this, activeSystem) {
+                                RetroHostHelper.enableImmersiveFullscreen(this)
+                            }
+                        } else {
+                            hideTouchPad = false
+                            gamepadView.hideTouchControls = false
+                        }
                     }
                     4 -> {
                         activeSystem = ConsoleSystem.NES
