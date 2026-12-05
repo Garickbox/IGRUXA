@@ -25,7 +25,31 @@ object ControllerRemapDialog {
         onClosed: (() -> Unit)? = null
     ) {
         var currentSys = initialSystem
-        val dialog = Dialog(context)
+        var liveDiagTextView: TextView? = null
+
+        val dialog = object : Dialog(context) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    val isCtrl = HardwareControllerConfig.isRealControllerDevice(event.device) ||
+                        KeyEvent.isGamepadButton(event.keyCode)
+                    if (isCtrl) {
+                        val tok = HardwareControllerConfig.eventToBindToken(event.keyCode, event.scanCode)
+                        val mapped = HardwareControllerConfig.resolveKey(context, currentSys, event.keyCode, event.scanCode)
+                        val mappedLabel = when (mapped) {
+                            null -> "не назначена"
+                            HardwareControllerConfig.KEY_MENU_ACTION -> "ПАУЗА / МЕНЮ"
+                            else -> HardwareControllerConfig.formatKeyName(mapped)
+                        }
+                        val port = HardwareControllerConfig.resolvePlayerPort(event.device) + 1
+                        val devName = event.device?.name ?: "USB/BT"
+                        liveDiagTextView?.text =
+                            "Сигнал: ${HardwareControllerConfig.formatKeyName(tok)} " +
+                            "(code=${event.keyCode}, scan=${event.scanCode}) -> $mappedLabel · Игрок $port [$devName]"
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
 
@@ -59,8 +83,21 @@ object ControllerRemapDialog {
             text = "$connText\nВыбери действие и нажми «Назначить», затем любую кнопку геймпада."
             textSize = 11f
             setTextColor(Color.parseColor(if (connected.isEmpty()) UiKit.TEXT_MUTED else UiKit.EMERALD))
-            setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 10))
+            setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 6))
         })
+
+        val liveDiag = TextView(context).apply {
+            text = "Тест кнопок: нажми любую кнопку на геймпаде, чтобы увидеть её код"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor(UiKit.AMBER))
+            background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_KEY_ALT, radiusDp = 6)
+            setPadding(UiKit.dp(context, 10), UiKit.dp(context, 6), UiKit.dp(context, 10), UiKit.dp(context, 6))
+        }
+        liveDiagTextView = liveDiag
+        container.addView(liveDiag, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = UiKit.dp(context, 8) })
 
         val sysRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val nesTab = UiKit.makeHardwareButton(context, "8-Bit Dendy", textSizeSp = 12f, padV = 7)
@@ -117,7 +154,10 @@ object ControllerRemapDialog {
                     textSizeSp = 11f, padH = 10, padV = 7
                 ).apply {
                     setOnClickListener {
-                        promptKeyCapture(context, currentSys, slot) { refreshList(idx) }
+                        promptKeyCapture(context, currentSys, slot) { captured ->
+                            liveDiag.text = "Назначено: ${slot.title} -> ${HardwareControllerConfig.formatKeyName(captured)}"
+                            refreshList(idx)
+                        }
                     }
                 }
                 if (idx == focusSlotIndex) {
@@ -184,7 +224,7 @@ object ControllerRemapDialog {
         context: Context,
         system: ConsoleSystem,
         slot: GamepadSlot,
-        onBound: () -> Unit
+        onBound: (capturedToken: Int) -> Unit
     ) {
         var boundHandled = false
         val captureDialog = object : Dialog(context) {
@@ -206,16 +246,20 @@ object ControllerRemapDialog {
                         dismiss()
                         return true
                     }
+                    val token = HardwareControllerConfig.eventToBindToken(code, event.scanCode)
+                    if (token == 0) {
+                        return true
+                    }
                     if (!boundHandled) {
                         boundHandled = true
-                        HardwareControllerConfig.setBinding(context, system, slot.id, code)
+                        HardwareControllerConfig.setBinding(context, system, slot.id, token)
                         Toast.makeText(
                             context,
-                            "${slot.title} -> ${HardwareControllerConfig.formatKeyName(code)}",
+                            "${slot.title} -> ${HardwareControllerConfig.formatKeyName(token)}",
                             Toast.LENGTH_SHORT
                         ).show()
                         dismiss()
-                        onBound()
+                        onBound(token)
                     }
                     return true
                 }

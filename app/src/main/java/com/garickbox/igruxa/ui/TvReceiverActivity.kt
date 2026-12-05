@@ -365,6 +365,7 @@ class TvReceiverActivity : AppCompatActivity() {
         repo.markPlayed(rom.id)
         waitingLayout.visibility = View.GONE
 
+        com.garickbox.igruxa.core.HardwareControllerConfig.resetActivePorts()
         val newView = RetroHostHelper.createRetroView(
             context = this,
             repo = repo,
@@ -404,7 +405,8 @@ class TvReceiverActivity : AppCompatActivity() {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (currentRom != null && !menuVisible && RetroHostHelper.handleHardwareMotion(retroView, event)) {
+        val rom = currentRom
+        if (rom != null && !menuVisible && RetroHostHelper.handleHardwareMotion(this, retroView, rom.system, event) { showTvPauseMenu() }) {
             return true
         }
         return super.onGenericMotionEvent(event)

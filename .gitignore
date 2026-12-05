@@ -10,3 +10,7 @@
 .cxx
 /app/src/main/jniLibs/
 IGRUXA.apk
+*.jks
+*.p12
+*.keystore
+keystore.env

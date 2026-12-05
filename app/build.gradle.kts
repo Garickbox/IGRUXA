@@ -3,6 +3,20 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val releaseKeystorePath: String? = System.getenv("IGRUXA_KEYSTORE_PATH")
+val releaseKeystorePass: String? = System.getenv("IGRUXA_KEYSTORE_PASS")
+val releaseKeyAlias: String? = System.getenv("IGRUXA_KEY_ALIAS")
+val releaseKeyPass: String? = System.getenv("IGRUXA_KEY_PASS")
+val hasReleaseSigning: Boolean =
+    !releaseKeystorePath.isNullOrBlank() &&
+        file(releaseKeystorePath).exists() &&
+        !releaseKeystorePass.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPass.isNullOrBlank()
+
+val propVersionCode: Int = (findProperty("versionCode") as? String)?.toIntOrNull() ?: 5
+val propVersionName: String = (findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.5.0"
+
 android {
     namespace = "com.garickbox.igruxa"
     compileSdk = 34
@@ -11,17 +25,32 @@ android {
         applicationId = "com.garickbox.igruxa"
         minSdk = 23
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = propVersionCode
+        versionName = propVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            isShrinkResources = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

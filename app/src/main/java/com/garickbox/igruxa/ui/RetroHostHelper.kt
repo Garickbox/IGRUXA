@@ -192,6 +192,9 @@ object RetroHostHelper {
         decor.postDelayed({ hideAction() }, 180L)
     }
 
+    private val triggerL2Pressed = BooleanArray(2)
+    private val triggerR2Pressed = BooleanArray(2)
+
     fun handleHardwareKey(
         context: Context,
         retroView: GLRetroView?,
@@ -200,26 +203,39 @@ object RetroHostHelper {
         onPauseCombo: (() -> Unit)? = null
     ): Boolean {
         if (retroView == null) return false
+        val action = event.action
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
+
         val isRealPad = HardwareControllerConfig.isRealControllerDevice(event.device) ||
             KeyEvent.isGamepadButton(event.keyCode)
         if (!isRealPad) return false
 
-        val actionTarget = HardwareControllerConfig.resolveKey(context, system, event.keyCode)
-            ?: return false
+        val actionTarget = HardwareControllerConfig.resolveKey(
+            context = context,
+            system = system,
+            physicalKeyCode = event.keyCode,
+            scanCode = event.scanCode
+        ) ?: return false
 
         if (actionTarget == HardwareControllerConfig.KEY_MENU_ACTION) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 onPauseCombo?.invoke()
             }
             return true
         }
 
         val port = HardwareControllerConfig.resolvePlayerPort(event.device)
-        retroView.sendKeyEvent(event.action, actionTarget, port)
+        retroView.sendKeyEvent(action, actionTarget, port)
         return true
     }
 
-    fun handleHardwareMotion(retroView: GLRetroView?, event: MotionEvent): Boolean {
+    fun handleHardwareMotion(
+        context: Context,
+        retroView: GLRetroView?,
+        system: ConsoleSystem,
+        event: MotionEvent,
+        onPauseCombo: (() -> Unit)? = null
+    ): Boolean {
         if (retroView == null) return false
         if (!HardwareControllerConfig.isRealControllerDevice(event.device)) return false
         if ((event.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK &&
@@ -233,18 +249,63 @@ object RetroHostHelper {
         val stickX = event.getAxisValue(MotionEvent.AXIS_X)
         val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
 
-        val finalX = when {
+        val fx = when {
             abs(hatX) > 0.35f -> hatX
             abs(stickX) > 0.35f -> stickX
             else -> 0f
         }
-        val finalY = when {
+        val fy = when {
             abs(hatY) > 0.35f -> hatY
             abs(stickY) > 0.35f -> stickY
             else -> 0f
         }
+        val finalX = when {
+            fx < -0.35f -> -1f
+            fx > 0.35f -> 1f
+            else -> 0f
+        }
+        val finalY = when {
+            fy < -0.35f -> -1f
+            fy > 0.35f -> 1f
+            else -> 0f
+        }
         retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, finalX, finalY, port)
-        return abs(finalX) > 0.35f || abs(finalY) > 0.35f
+
+        // DualSense L2 / R2 analog triggers on Android TV
+        val l2Val = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_BRAKE)
+        )
+        val r2Val = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_GAS)
+        )
+        syncAnalogTrigger(context, retroView, system, port, triggerL2Pressed, l2Val > 0.45f, KeyEvent.KEYCODE_BUTTON_L2, onPauseCombo)
+        syncAnalogTrigger(context, retroView, system, port, triggerR2Pressed, r2Val > 0.45f, KeyEvent.KEYCODE_BUTTON_R2, onPauseCombo)
+
+        return finalX != 0f || finalY != 0f || l2Val > 0.45f || r2Val > 0.45f
+    }
+
+    private fun syncAnalogTrigger(
+        context: Context,
+        retroView: GLRetroView,
+        system: ConsoleSystem,
+        port: Int,
+        stateArr: BooleanArray,
+        nowPressed: Boolean,
+        androidKeyCode: Int,
+        onPauseCombo: (() -> Unit)?
+    ) {
+        if (port !in 0..1) return
+        val wasPressed = stateArr[port]
+        if (nowPressed == wasPressed) return
+        stateArr[port] = nowPressed
+        val resolved = HardwareControllerConfig.resolveKey(context, system, androidKeyCode, 0) ?: return
+        if (resolved == HardwareControllerConfig.KEY_MENU_ACTION) {
+            if (nowPressed) onPauseCombo?.invoke()
+            return
+        }
+        retroView.sendKeyEvent(if (nowPressed) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP, resolved, port)
     }
 
     data class DarkMenuOption(

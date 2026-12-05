@@ -43,6 +43,7 @@ class EmulationActivity : AppCompatActivity() {
         private const val KEY_ALPHA = "pad_alpha"
         private const val KEY_LOCK_LANDSCAPE = "lock_landscape"
         private const val KEY_USE_EXTERNAL_PAD = "use_external_pad_v1"
+        private const val KEY_USE_EXTERNAL_PAD_TV = "tv_use_external_pad_v2"
         private const val KEY_HIDE_TOUCH_WITH_PAD = "hide_touch_with_pad_v1"
     }
 
@@ -102,6 +103,7 @@ class EmulationActivity : AppCompatActivity() {
         }
         repo.markPlayed(activeRom.id)
 
+        HardwareControllerConfig.resetActivePorts()
         isTvDevice = RetroHostHelper.isTelevisionDevice(this)
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -111,7 +113,11 @@ class EmulationActivity : AppCompatActivity() {
         hapticsLevel = prefs.getInt(KEY_HAPTICS_LVL, 2).coerceIn(0, 3)
         padAlpha = prefs.getFloat(KEY_ALPHA, 0.78f)
         lockLandscape = prefs.getBoolean(KEY_LOCK_LANDSCAPE, true)
-        useExternalPad = prefs.getBoolean(KEY_USE_EXTERNAL_PAD, isTvDevice)
+        useExternalPad = if (isTvDevice) {
+            prefs.getBoolean(KEY_USE_EXTERNAL_PAD_TV, true)
+        } else {
+            prefs.getBoolean(KEY_USE_EXTERNAL_PAD, false)
+        }
         hideTouchWithPad = prefs.getBoolean(KEY_HIDE_TOUCH_WITH_PAD, false)
 
         if (!isTvDevice) {
@@ -905,8 +911,11 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (useExternalPad && !menuVisible && !gamepadView.editMode &&
-            RetroHostHelper.handleHardwareMotion(retroView, event)
+        val activeRom = rom
+        if (useExternalPad && activeRom != null && !menuVisible && !gamepadView.editMode &&
+            RetroHostHelper.handleHardwareMotion(this, retroView, activeRom.system, event) {
+                showPauseMenu()
+            }
         ) {
             return true
         }
@@ -925,15 +934,16 @@ class EmulationActivity : AppCompatActivity() {
 
     private fun toggleExternalPad() {
         useExternalPad = !useExternalPad
+        val padKey = if (isTvDevice) KEY_USE_EXTERNAL_PAD_TV else KEY_USE_EXTERNAL_PAD
         if (!useExternalPad) {
             hideTouchWithPad = false
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                .putBoolean(KEY_USE_EXTERNAL_PAD, false)
+                .putBoolean(padKey, false)
                 .putBoolean(KEY_HIDE_TOUCH_WITH_PAD, false)
                 .apply()
         } else {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                .putBoolean(KEY_USE_EXTERNAL_PAD, true)
+                .putBoolean(padKey, true)
                 .apply()
         }
         syncTouchControlsVisibility()

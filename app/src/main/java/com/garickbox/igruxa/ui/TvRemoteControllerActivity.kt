@@ -444,7 +444,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             val isCtrl = HardwareControllerConfig.isRealControllerDevice(event.device) ||
                 KeyEvent.isGamepadButton(event.keyCode)
             if (isCtrl) {
-                val retroKey = HardwareControllerConfig.resolveKey(this, activeSystem, event.keyCode)
+                val retroKey = HardwareControllerConfig.resolveKey(this, activeSystem, event.keyCode, event.scanCode)
                 if (retroKey != null) {
                     if (retroKey == HardwareControllerConfig.KEY_MENU_ACTION) {
                         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
