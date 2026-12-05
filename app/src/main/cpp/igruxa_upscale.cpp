@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -501,7 +500,6 @@ struct ProxyState {
 
     enum retro_pixel_format srcPixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
     bool upscale3x = true;
-    int frameCounter = 0;
 
     std::vector<uint16_t> pad565;
     std::vector<uint16_t> out565;

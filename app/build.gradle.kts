@@ -20,6 +20,7 @@ val propVersionName: String = (findProperty("versionName") as? String)?.takeIf {
 android {
     namespace = "com.garickbox.igruxa"
     compileSdk = 34
+    ndkVersion = "26.3.11579264"
 
     defaultConfig {
         applicationId = "com.garickbox.igruxa"
@@ -30,6 +31,12 @@ android {
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments("-DANDROID_STL=c++_static")
+            }
         }
     }
 
