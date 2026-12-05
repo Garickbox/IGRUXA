@@ -79,10 +79,18 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Ensure Android CMake & NDK
+        run: |
+          SDKM=$(command -v sdkmanager || find "$ANDROID_HOME" -name sdkmanager | head -n1)
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+            "$SDKM" "cmake;3.22.1" "ndk;26.3.11579264" >/dev/null
+          fi
+
       - name: Build Signed Release APK
         run: |
           VC=$((10 + ${{ github.run_number }}))
-          VN="1.5.${{ github.run_number }}"
+          VN="1.7.${{ github.run_number }}"
           gradle assembleRelease -PversionCode="$VC" -PversionName="$VN" --no-daemon --stacktrace
 
       - name: Verify Signature and Prepare IGRUXA.apk
@@ -104,11 +112,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.5.${{ github.run_number }}
-          name: IGRUXA v1.5.${{ github.run_number }} (Signed Release)
+          tag_name: v1.7.${{ github.run_number }}
+          name: IGRUXA v1.7.${{ github.run_number }} (Signed Release)
           files: IGRUXA.apk
           body: |
             Подписанная Release-сборка IGRUXA (8-Bit NES/Dendy + 16-Bit Sega Mega Drive).
-            - Нативный подхват PS5 DualSense и BT/USB геймпадов на Android TV (включая скан-коды Generic.kl, триггеры L2/R2 и привязку Port 0 для Player 1)
-            - Живой тестер сигналов и переназначение кнопок под ТВ-пульт
-            - Облегчённый фильтр по умолчанию на ТВ и CUT3 на телефоне
+            - Королевский HD-апскейл xBR 3× для ТВ: 4-поточная обработка на ядрах CPU (libigruxa_upscale.so) + лёгкий Sharp-вывод на GPU (60 FPS даже на старом ТВ)
+            - Упрощённый список из 5 фильтров без лишней путаницы; на телефоне сохранён CUT3
+            - Нативный подхват PS5 DualSense и BT/USB геймпадов на Android TV (скан-коды Generic.kl, L2/R2, Port 0)

@@ -30,116 +30,81 @@ import kotlin.math.abs
 
 enum class ShaderPreset(
     val id: String,
+    val useCpuXbr3: Boolean,
     val label: String,
     val description: String
 ) {
-    SHARP(
-        id = "sharp",
-        label = "Чёткий пиксель (Sharp)",
-        description = "Резкие пиксели 1:1 — идеально для экрана телефона"
+    XBR3(
+        id = "xbr3",
+        useCpuXbr3 = true,
+        label = "Королевский HD (xBR 3× · ТВ)",
+        description = "Плавный 3× апскейл на ядрах CPU + лёгкий вывод на экран — 60 FPS даже на слабом ТВ"
     ),
     CUT3(
         id = "cut3",
+        useCpuXbr3 = false,
         label = "HD Апскейл Ultra (CUT3 · Телефон)",
-        description = "Максимум качества: сглаживает «лесенку» пикселей без мыла (тяжёлый для ТВ)"
+        description = "Мощный GPU-шейдер для смартфонов (сглаживает лесенку без мыла)"
     ),
-    CUT3_TV(
-        id = "cut3_tv",
-        label = "HD Апскейл Lite (CUT3-TV · для ТВ)",
-        description = "Облегчённый CUT3 (без динамик-бленда и короче поиск граней) — лучше в 720p/540p"
-    ),
-    CUT2(
-        id = "cut2",
-        label = "HD Апскейл (CUT2)",
-        description = "Двухпроходный апскейл 60 FPS — средний по нагрузке на GPU"
-    ),
-    CUT_TV(
-        id = "cut_tv",
-        label = "Апскейл Быстрый (CUT-TV · для ТВ)",
-        description = "Быстрый однопроходный апскейл без тяжёлых вычислений — 60 FPS даже на слабом ТВ"
-    ),
-    CUT1(
-        id = "cut1",
-        label = "Апскейл Базовый (CUT1)",
-        description = "Классический 1-проходный CUT с динамическим сглаживанием"
+    SHARP(
+        id = "sharp",
+        useCpuXbr3 = false,
+        label = "Чёткий пиксель (Sharp)",
+        description = "Классические резкие пиксели 1:1 с минимальной нагрузкой"
     ),
     CRT(
         id = "crt",
+        useCpuXbr3 = false,
         label = "Кинескоп 90-х (CRT)",
-        description = "Тёплые сканлайны старого телевизора — отлично скрывает крупные пиксели на ТВ"
-    ),
-    LCD(
-        id = "lcd",
-        label = "Экран консоли (LCD)",
-        description = "Тонкая пиксельная сетка в стиле портативных консолей"
+        description = "Тёплые линии старого телевизора"
     ),
     DEFAULT(
         id = "default",
+        useCpuXbr3 = false,
         label = "Мягкое сглаживание",
-        description = "Классическая линейная фильтрация изображения (почти 0% нагрузки на GPU)"
+        description = "Лёгкая классическая фильтрация (почти 0% нагрузки на GPU)"
     );
 
     fun toConfig(): ShaderConfig = when (this) {
-        SHARP -> ShaderConfig.Sharp
+        XBR3 -> ShaderConfig.Sharp
         CUT3 -> ShaderConfig.CUT3()
-        CUT3_TV -> ShaderConfig.CUT3(
-            useDynamicBlend = false,
-            staticSharpness = 0.72f,
-            edgeUseFastLuma = true,
-            softEdgesSharpening = false,
-            hardEdgesSearchMaxDistance = 2
-        )
-        CUT2 -> ShaderConfig.CUT2()
-        CUT_TV -> ShaderConfig.CUT(
-            useDynamicBlend = false,
-            staticSharpness = 0.80f,
-            edgeUseFastLuma = true,
-            edgeMinValue = 0.04f,
-            edgeMinContrast = 1.85f
-        )
-        CUT1 -> ShaderConfig.CUT()
+        SHARP -> ShaderConfig.Sharp
         CRT -> ShaderConfig.CRT
-        LCD -> ShaderConfig.LCD
         DEFAULT -> ShaderConfig.Default
     }
 
     companion object {
-        fun fromId(id: String?, fallback: ShaderPreset = SHARP): ShaderPreset =
-            entries.firstOrNull { it.id == id } ?: fallback
+        fun fromId(id: String?, fallback: ShaderPreset = SHARP): ShaderPreset {
+            entries.firstOrNull { it.id == id }?.let { return it }
+            return when (id) {
+                "cut3_tv", "cut_tv", "cut2", "cut1" -> XBR3
+                "lcd" -> CRT
+                else -> fallback
+            }
+        }
     }
 }
 
 enum class TvRenderScale(
     val id: String,
     val maxHeight: Int,
-    val shortLabel: String,
-    val label: String,
-    val description: String
+    val shortLabel: String
 ) {
-    P720(
-        id = "720p",
-        maxHeight = 720,
-        shortLabel = "720p (Турбо)",
-        label = "720p · Турбо-режим для ТВ (рекомендуется)",
-        description = "Шейдер рисуется в 1280×720, ТВ сам тянет на 1080p/4K — видеочип разгружен в 2–9 раз"
-    ),
-    P540(
-        id = "540p",
-        maxHeight = 540,
-        shortLabel = "540p (Макс. FPS)",
-        label = "540p · Максимум FPS (тянет CUT3-TV на ТВ)",
-        description = "Буфер ~960×540 (всё ещё в 2.4× чётче 224p игры) — минимум нагрузки на слабый GPU"
-    ),
     NATIVE(
         id = "native",
         maxHeight = 0,
-        shortLabel = "Авто (1080p/4K)",
-        label = "Полное разрешение ТВ (1080p / 4K)",
-        description = "Без уменьшения буфера — чёткая сетка CRT/LCD, но тяжёлые шейдеры будут тормозить"
+        shortLabel = "Авто (Полный)"
+    ),
+    P720(
+        id = "720p",
+        maxHeight = 720,
+        shortLabel = "720p (Для 4K ТВ)"
     );
 
+    fun next(): TvRenderScale = if (this == NATIVE) P720 else NATIVE
+
     companion object {
-        fun fromId(id: String?, fallback: TvRenderScale = P720): TvRenderScale =
+        fun fromId(id: String?, fallback: TvRenderScale = NATIVE): TvRenderScale =
             entries.firstOrNull { it.id == id } ?: fallback
     }
 }
@@ -163,18 +128,25 @@ object RetroHostHelper {
         val sramFile = repo.getSramFile(rom.id)
         val savedSram = if (sramFile.exists()) runCatching { sramFile.readBytes() }.getOrNull() else null
 
+        val realCorePath = "${context.applicationInfo.nativeLibraryDir}/${rom.system.coreSoName}"
+        val upscaleMode = if (shaderPreset.useCpuXbr3) "3x" else "off"
+
         val variables = when (rom.system) {
             ConsoleSystem.NES -> arrayOf(
+                Variable("igruxa_real_core", realCorePath),
+                Variable("igruxa_upscale", upscaleMode),
                 Variable("fceumm_nospritelimit", "enabled"),
                 Variable("fceumm_overclocking", "disabled")
             )
             ConsoleSystem.SEGA_MD -> arrayOf(
+                Variable("igruxa_real_core", realCorePath),
+                Variable("igruxa_upscale", upscaleMode),
                 Variable("genesis_plus_gx_pad_type", if (sixButtonSega) "6button" else "3button")
             )
         }
 
         val data = GLRetroViewData(context).apply {
-            coreFilePath = rom.system.coreSoName
+            coreFilePath = "libigruxa_upscale.so"
             gameFilePath = rom.filePath
             systemDirectory = repo.getSystemDirectory().absolutePath
             savesDirectory = repo.getSavesDirectory().absolutePath
@@ -199,6 +171,14 @@ object RetroHostHelper {
             }
         }
         return retroView
+    }
+
+    fun applyShaderPreset(retroView: GLRetroView?, preset: ShaderPreset) {
+        val rv = retroView ?: return
+        runCatching {
+            rv.updateVariables(Variable("igruxa_upscale", if (preset.useCpuXbr3) "3x" else "off"))
+        }
+        rv.shader = preset.toConfig()
     }
 
     private val appliedSurfaceSizes = java.util.WeakHashMap<GLRetroView, Pair<Int, Int>>()
@@ -571,35 +551,8 @@ object RetroHostHelper {
         showDarkActionDialog(
             context = context,
             title = title,
-            subtitle = "Для ТВ лучше всего: CUT-TV или CUT3-TV + рендер 720p/540p · Для телефона — CUT3",
+            subtitle = "Для ТВ топ: «Королевский HD (xBR 3×)» · Для телефона — CUT3",
             accentHex = UiKit.AMBER,
-            options = opts,
-            initialFocusIndex = currentIdx,
-            onDismiss = onDismiss
-        )
-    }
-
-    fun showTvScalePickerDialog(
-        context: Context,
-        current: TvRenderScale,
-        onChosen: (TvRenderScale) -> Unit,
-        onDismiss: (() -> Unit)? = null
-    ) {
-        val all = TvRenderScale.entries
-        val currentIdx = all.indexOf(current).coerceAtLeast(0)
-        val opts = all.map { scale ->
-            DarkMenuOption(
-                label = scale.label,
-                subtitle = scale.description,
-                selected = scale == current,
-                onClick = { onChosen(scale) }
-            )
-        }
-        showDarkActionDialog(
-            context = context,
-            title = "Разрешение рендера на ТВ",
-            subtitle = "Уменьшение буфера до 720p/540p резко снижает нагрузку на видеочип ТВ почти без потери чёткости",
-            accentHex = UiKit.EMERALD,
             options = opts,
             initialFocusIndex = currentIdx,
             onDismiss = onDismiss
