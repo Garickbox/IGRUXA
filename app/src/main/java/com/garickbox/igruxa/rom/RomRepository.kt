@@ -167,7 +167,11 @@ class RomRepository(private val context: Context) {
         return count
     }
 
-    fun importFromFile(fileName: String, file: File): Result<List<RomEntry>> = runCatching {
+    fun importFromFile(
+        fileName: String,
+        file: File,
+        preferredTitle: String? = null
+    ): Result<List<RomEntry>> = runCatching {
         if (!file.exists() || file.length() == 0L) error("Пустой файл")
         val ext = fileName.substringAfterLast('.', "").lowercase()
         if (ext == "zip") {
@@ -175,7 +179,7 @@ class RomRepository(private val context: Context) {
         } else {
             val system = ConsoleSystem.fromExtension(ext)
                 ?: error("Неизвестное расширение ROM: .$ext")
-            persistBatch(listOf(Triple(fileName, file.readBytes(), system)))
+            persistBatch(listOf(Triple(fileName, file.readBytes(), system)), preferredTitle = preferredTitle)
         }
     }
 
@@ -192,7 +196,7 @@ class RomRepository(private val context: Context) {
     }
 
     private fun extractAllSupportedRomsFromZipFile(zipFile: File): List<RomEntry> {
-        // Use ISO_8859_1 on API 24+ so CP866 Russian folder/txt names inside gameroms.ru ZIPs never crash ZipFile
+        // Use ISO_8859_1 on API 24+ so CP866 Russian folder/txt names inside ZIPs never crash ZipFile
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val batch = mutableListOf<Triple<String, ByteArray, ConsoleSystem>>()
             ZipFile(zipFile, Charsets.ISO_8859_1).use { zf ->
@@ -231,7 +235,6 @@ class RomRepository(private val context: Context) {
                 val entry = try {
                     stream.nextEntry
                 } catch (_: IllegalArgumentException) {
-                    // Non-UTF8 entry (e.g. CP866 readme.txt on API 23) after ROMs: stop safely if we already got ROMs
                     if (batch.isNotEmpty()) break else error("Неподдерживаемая кодировка имён внутри ZIP")
                 } ?: break
 
@@ -262,7 +265,10 @@ class RomRepository(private val context: Context) {
     }
 
     @Synchronized
-    private fun persistBatch(items: List<Triple<String, ByteArray, ConsoleSystem>>): List<RomEntry> {
+    private fun persistBatch(
+        items: List<Triple<String, ByteArray, ConsoleSystem>>,
+        preferredTitle: String? = null
+    ): List<RomEntry> {
         val now = System.currentTimeMillis()
         val imported = mutableListOf<RomEntry>()
         val current = listRoms().toMutableList()
@@ -278,7 +284,8 @@ class RomRepository(private val context: Context) {
                 outFile.writeBytes(bytes)
             }
 
-            val cleanTitle = resolveCleanTitle(safeName, bytes, system)
+            val cleanTitle = preferredTitle?.takeIf { it.isNotBlank() }
+                ?: resolveCleanTitle(safeName, bytes, system)
             val stamp = now - idx // keep stable archive order
             val entry = RomEntry(
                 id = id,

@@ -60,7 +60,7 @@ class MainActivity : AppCompatActivity() {
 
     private var currentTab = MainTab.MY_GAMES
     private var activeFilter: ConsoleSystem? = null
-    private var catalogSource = CatalogSource.FEATURED
+    private var catalogSource = CatalogSource.GITHUB_CATALOG
     private var searchQuery = ""
 
     private var allLocalRoms: List<RomEntry> = emptyList()
@@ -74,9 +74,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabNes: TextView
     private lateinit var tabSega: TextView
 
-    private lateinit var srcFeatured: TextView
-    private lateinit var srcNesFull: TextView
-    private lateinit var srcSegaFull: TextView
+    private lateinit var srcGithubCatalog: TextView
     private lateinit var srcCustom: TextView
 
     private val pickMultipleRomsLauncher = registerForActivityResult(
@@ -139,7 +137,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshLibrary()
-        loadCatalog(CatalogSource.FEATURED)
+        loadCatalog(CatalogSource.GITHUB_CATALOG)
         if (RetroHostHelper.isTelevisionDevice(this)) {
             navMyGames.post { navMyGames.requestFocus() }
         }
@@ -293,32 +291,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         val srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        srcFeatured = UiKit.makeHardwareButton(this, "Сборники / Хиты", textSizeSp = 11f, padH = 6, padV = 7).apply {
-            setOnClickListener { loadCatalog(CatalogSource.FEATURED) }
+        srcGithubCatalog = UiKit.makeHardwareButton(this, "Каталог игр (174)", textSizeSp = 11f, padH = 10, padV = 7).apply {
+            setOnClickListener { loadCatalog(CatalogSource.GITHUB_CATALOG) }
         }
-        srcNesFull = UiKit.makeHardwareButton(this, "NES (150+)", textSizeSp = 11f, padH = 6, padV = 7).apply {
-            setOnClickListener { loadCatalog(CatalogSource.NES_FULL) }
-        }
-        srcSegaFull = UiKit.makeHardwareButton(this, "Sega (160+)", textSizeSp = 11f, padH = 6, padV = 7).apply {
-            setOnClickListener { loadCatalog(CatalogSource.SEGA_FULL) }
-        }
-        srcCustom = UiKit.makeHardwareButton(this, "Свой репо", textSizeSp = 11f, padH = 6, padV = 7).apply {
+        srcCustom = UiKit.makeHardwareButton(this, "Свой репо", textSizeSp = 11f, padH = 10, padV = 7).apply {
             setOnClickListener { promptCustomRepo() }
         }
-        srcRow.addView(srcFeatured, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        srcRow.addView(srcNesFull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 5)
-        })
-        srcRow.addView(srcSegaFull, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.98f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 5)
-        })
-        srcRow.addView(srcCustom, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.92f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 5)
+        srcRow.addView(srcGithubCatalog, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f))
+        srcRow.addView(srcCustom, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
+            marginStart = UiKit.dp(this@MainActivity, 6)
         })
         catalogBar.addView(srcRow)
 
         searchInput = EditText(this).apply {
-            hint = "Поиск: Tetris, Rick, Cave Story, Ninja, 31-in-1..."
+            hint = "Поиск: Contra, Mortal Kombat, Battle City, Mario, Sonic..."
             setHintTextColor(Color.parseColor("#5B657A"))
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
             background = UiKit.makeCardDrawable(this@MainActivity, fillHex = UiKit.SURFACE_PANEL, radiusDp = 6)
@@ -391,13 +377,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         catalogAdapter = CatalogAdapter(
-            isDownloaded = { game ->
-                if (game.isPack) {
-                    getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("pack_${game.id}", false)
-                } else {
-                    findDownloadedMatch(game) != null
-                }
-            },
+            isDownloaded = { game -> findDownloadedMatch(game) != null },
             isDownloading = { game -> downloadingId == game.id },
             getProgress = { downloadPercent },
             onDownloadOrPlay = { game -> handleCatalogAction(game, toTv = false) },
@@ -450,9 +430,7 @@ class MainActivity : AppCompatActivity() {
         UiKit.styleHardwareButton(tabNes, activeFilter == ConsoleSystem.NES, "#2C1416", UiKit.NES_RED, "#FCA5A5")
         UiKit.styleHardwareButton(tabSega, activeFilter == ConsoleSystem.SEGA_MD, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
 
-        UiKit.styleHardwareButton(srcFeatured, catalogSource == CatalogSource.FEATURED, "#2A2010", UiKit.AMBER, "#FDE68A")
-        UiKit.styleHardwareButton(srcNesFull, catalogSource == CatalogSource.NES_FULL, "#2C1416", UiKit.NES_RED, "#FCA5A5")
-        UiKit.styleHardwareButton(srcSegaFull, catalogSource == CatalogSource.SEGA_FULL, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
+        UiKit.styleHardwareButton(srcGithubCatalog, catalogSource == CatalogSource.GITHUB_CATALOG, "#2A2010", UiKit.AMBER, "#FDE68A")
         UiKit.styleHardwareButton(srcCustom, catalogSource == CatalogSource.CUSTOM, "#1F1B2E", "#8B5CF6", "#DDD6FE")
     }
 
@@ -468,10 +446,10 @@ class MainActivity : AppCompatActivity() {
         val customSpec = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_CUSTOM_REPO, null)
 
         lifecycleScope.launch {
-            val res = GameCatalogClient.fetchCatalog(source, customSpec)
+            val res = GameCatalogClient.fetchCatalog(this@MainActivity, source, customSpec)
             res.onSuccess { list ->
                 allCatalogGames = list
-                catalogStatusText.text = "Найдено в каталоге: ${list.size} (${source.label})"
+                catalogStatusText.text = "В каталоге игр: ${list.size} (выбери, скачай и играй)"
                 renderActiveList()
             }.onFailure { err ->
                 catalogStatusText.text = "Ошибка загрузки базы: ${err.message}"
@@ -539,12 +517,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleCatalogAction(game: CatalogGame, toTv: Boolean) {
-        if (!game.isPack) {
-            val existing = findDownloadedMatch(game)
-            if (existing != null) {
-                if (toTv) launchTv(existing) else launchPhone(existing)
-                return
-            }
+        val existing = findDownloadedMatch(game)
+        if (existing != null) {
+            if (toTv) launchTv(existing) else launchPhone(existing)
+            return
         }
         if (downloadingId != null) {
             Toast.makeText(this, "Дождись окончания текущей загрузки", Toast.LENGTH_SHORT).show()
@@ -554,17 +530,12 @@ class MainActivity : AppCompatActivity() {
         downloadingId = game.id
         downloadPercent = 0
         catalogAdapter.notifyDataSetChanged()
-        catalogStatusText.text = if (game.isPack) {
-            "Скачиваем сборник «${game.title}»..."
-        } else {
-            "Скачиваем ${game.title}..."
-        }
+        catalogStatusText.text = "Скачиваем «${game.title}»..."
 
         lifecycleScope.launch {
             val tmpFile = File(cacheDir, "dl_${game.id}_${System.currentTimeMillis()}.tmp")
             val dlRes = GameCatalogClient.downloadToFile(
-                primaryUrl = game.downloadUrl,
-                fallbackUrl = game.fallbackUrl,
+                url = game.downloadUrl,
                 destFile = tmpFile
             ) { pct ->
                 runOnUiThread {
@@ -575,40 +546,23 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             dlRes.onSuccess { downloadedFile ->
-                if (game.isPack) {
-                    runOnUiThread { catalogStatusText.text = "Распаковываем игры из архива..." }
-                }
                 val importRes = withContext(Dispatchers.IO) {
                     try {
-                        repo.importFromFile(game.fileName, downloadedFile)
+                        repo.importFromFile(game.fileName, downloadedFile, preferredTitle = game.title)
                     } finally {
                         downloadedFile.delete()
                     }
                 }
                 importRes.onSuccess { entries ->
                     downloadingId = null
-                    if (game.isPack) {
-                        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("pack_${game.id}", true).apply()
-                    }
                     refreshLibrary()
-                    if (game.isPack || entries.size > 1) {
-                        catalogStatusText.text = "Готово! Добавлено игр: ${entries.size}"
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Сборник установлен: добавлено ${entries.size} игр!",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        switchMainTab(MainTab.MY_GAMES)
-                        setFilter(game.system)
-                    } else {
-                        val entry = entries.first()
-                        catalogStatusText.text = "Готово: ${entry.title}"
-                        if (toTv) launchTv(entry) else launchPhone(entry)
-                    }
+                    val entry = entries.first()
+                    catalogStatusText.text = "Готово: ${entry.title}"
+                    if (toTv) launchTv(entry) else launchPhone(entry)
                 }.onFailure { err ->
                     downloadingId = null
                     catalogAdapter.notifyDataSetChanged()
-                    catalogStatusText.text = "Ошибка распаковки: ${err.message}"
+                    catalogStatusText.text = "Ошибка импорта: ${err.message}"
                     Toast.makeText(this@MainActivity, "Ошибка ROM: ${err.message}", Toast.LENGTH_LONG).show()
                 }
             }.onFailure { err ->
@@ -856,21 +810,13 @@ class MainActivity : AppCompatActivity() {
                 game.sizeKb > 0 -> "${game.sizeKb} КБ"
                 else -> game.genre
             }
-            holder.desc.text = "${game.genre} · ${game.description}"
-            holder.tvBtn.visibility = if (game.isPack) View.GONE else View.VISIBLE
+            holder.desc.text = "${game.genre} · Прямое скачивание с GitHub"
+            holder.tvBtn.visibility = View.VISIBLE
 
             when {
                 loading -> {
                     holder.actionBtn.text = "ЗАГРУЗКА ${getProgress()}%"
                     UiKit.styleHardwareButton(holder.actionBtn, true, "#2A2010", UiKit.AMBER, "#FDE68A")
-                }
-                game.isPack && downloaded -> {
-                    holder.actionBtn.text = "УСТАНОВЛЕН · ОБНОВИТЬ"
-                    UiKit.styleHardwareButton(holder.actionBtn, true, "#133528", UiKit.EMERALD, "#D1FAE5")
-                }
-                game.isPack -> {
-                    holder.actionBtn.text = "СКАЧАТЬ СБОРНИК В БИБЛИОТЕКУ"
-                    UiKit.styleHardwareButton(holder.actionBtn, true, "#1E2536", UiKit.AMBER, "#FDE68A")
                 }
                 downloaded -> {
                     holder.actionBtn.text = "ИГРАТЬ"

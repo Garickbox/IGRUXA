@@ -1,4 +1,4 @@
-name: Mirror Catalog Packs to GitHub Release
+name: Publish 174 Individual ROMs to GitHub Release
 
 on:
   push:
@@ -15,130 +15,100 @@ jobs:
   sync-packs:
     runs-on: ubuntu-latest
     steps:
-      - name: Check if catalog-packs release already exists
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view catalog-packs -R "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Download, clean, and mirror ROM packs & individual ROMs to GitHub Release
-        if: steps.check.outputs.exists != 'true' || github.event_name == 'workflow_dispatch'
+      - name: Sync all 174 catalog ROMs to GitHub Release (catalog-packs)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p /tmp/packs /tmp/assets
-          curl -fSL -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Dendy_Games_71.zip" -o /tmp/packs/Dendy_Games_71.zip
-          curl -fSL -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Sega_Games_107.zip" -o /tmp/packs/Sega_Games_107.zip
-
-          python3 - <<'PY'
-          import json, os, re, zipfile
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          base_url = f"https://github.com/{repo}/releases/download/catalog-packs"
-          out_dir = "/tmp/assets"
-          games = []
-
-          def read_sega_hdr(data):
-              if len(data) < 0x180:
-                  return None
-              for start, end in ((0x150, 0x180), (0x120, 0x150)):
-                  raw = "".join(chr(b) if 32 <= b <= 126 else " " for b in data[start:end])
-                  raw = re.sub(r"\s{2,}", " ", raw).strip()
-                  if sum(c.isalpha() for c in raw) >= 4:
-                      words = []
-                      for w in raw.lower().split():
-                          if w in ("ii", "iii", "iv", "3d"):
-                              words.append(w.upper())
-                          else:
-                              words.append(w.capitalize())
-                      return " ".join(words)
-              return None
-
-          def clean_title(stem, data, sys_id):
-              if sys_id == "md" and stem.isdigit():
-                  hdr = read_sega_hdr(data)
-                  if hdr:
-                      return hdr
-              t = re.sub(r"^(?:\d{1,12}_)+", "", stem)
-              t = re.sub(r"_?onlain-igrok\.rf_?", " ", t, flags=re.I)
-              t = re.sub(r"_?playes\.ru_?", " ", t, flags=re.I)
-              t = t.replace("_", " ").replace("-", " ")
-              t = re.sub(r"\s{2,}", " ", t).strip()
-              if t.isdigit() and sys_id == "md":
-                  hdr = read_sega_hdr(data)
-                  if hdr:
-                      return hdr
-              if not t or t.isdigit():
-                  return f"Retro Game ({stem})"
-              return t[0].upper() + t[1:]
-
-          def safe_asset_name(sys_id, title, ext):
-              slug = re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("_.")
-              if not slug:
-                  slug = "game"
-              return f"{sys_id}__{slug}.{ext}"
-
-          packs = [
-              ("nes", "/tmp/packs/Dendy_Games_71.zip", "Dendy_Games_71.zip", ("nes",)),
-              ("md",  "/tmp/packs/Sega_Games_107.zip", "Sega_Games_107.zip", ("gen", "bin", "md", "smd")),
-          ]
-
-          seen_assets = set()
-          for sys_id, zip_path, clean_zip_name, exts in packs:
-              clean_zip_out = os.path.join(out_dir, clean_zip_name)
-              with zipfile.ZipFile(zip_path, "r") as zin, zipfile.ZipFile(clean_zip_out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-                  for info in zin.infolist():
-                      if info.is_dir() or "__MACOSX" in info.filename:
-                          continue
-                      base = info.filename.rsplit("/", 1)[-1]
-                      if "." not in base:
-                          continue
-                      stem, ext = base.rsplit(".", 1)
-                      ext_l = ext.lower()
-                      if ext_l not in exts:
-                          continue
-                      data = zin.read(info.filename)
-                      if not data:
-                          continue
-                      title = clean_title(stem, data, sys_id)
-                      asset = safe_asset_name(sys_id, title, ext_l)
-                      idx = 2
-                      while asset.lower() in seen_assets:
-                          asset = safe_asset_name(sys_id, f"{title}_{idx}", ext_l)
-                          idx += 1
-                      seen_assets.add(asset.lower())
-
-                      # Write clean UTF-8 entry in repacked ZIP AND standalone asset for 1-click download
-                      zout.writestr(f"{title}.{ext_l}", data)
-                      with open(os.path.join(out_dir, asset), "wb") as f:
-                          f.write(data)
-
-                      games.append({
-                          "id": f"pack_{sys_id}_{len(games)}",
-                          "title": title,
-                          "system": sys_id,
-                          "genre": "Сборник Денди (GitHub)" if sys_id == "nes" else "Сборник Sega (GitHub)",
-                          "sizeKb": max(1, len(data) // 1024),
-                          "description": f"{title} · прямое скачивание с GitHub ({repo})",
-                          "fileName": asset,
-                          "url": f"{base_url}/{asset}"
-                      })
-
-          with open(os.path.join(out_dir, "pack_games.json"), "w", encoding="utf-8") as f:
-              json.dump({"version": 1, "games": games}, f, ensure_ascii=False, indent=2)
-          print(f"Prepared {len(games)} individual ROMs + 2 clean ZIP packs.")
-          PY
-
           if ! gh release view catalog-packs -R "${{ github.repository }}" >/dev/null 2>&1; then
             gh release create catalog-packs \
               -R "${{ github.repository }}" \
-              --title "IGRUXA Catalog ROM Packs (69 NES + 105 Sega)" \
-              --notes "Зеркало сборников Dendy (69 игр) и Sega Mega Drive (105 игр) для встроенного каталога IGRUXA."
+              --title "IGRUXA Catalog ROMs (69 Dendy + 105 Sega)" \
+              --notes "Все 174 отдельные игры (69 NES/Dendy + 105 Sega Mega Drive) для встроенного каталога IGRUXA."
           fi
-          gh release upload catalog-packs /tmp/assets/* -R "${{ github.repository }}" --clobber
+
+          RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases/tags/catalog-packs" --jq '.id')
+          gh api --paginate "repos/${{ github.repository }}/releases/${RELEASE_ID}/assets?per_page=100" --jq '.[].name' > /tmp/existing_assets.txt || true
+
+          python3 - <<'PY'
+          import json
+
+          with open("catalog/games.json", "r", encoding="utf-8") as f:
+              expected = {g["fileName"] for g in json.load(f)["games"]}
+          with open("/tmp/existing_assets.txt", "r", encoding="utf-8") as f:
+              existing = {line.strip() for line in f if line.strip()}
+
+          missing = sorted(expected - existing)
+          print(f"Expected={len(expected)}, Existing={len(existing)}, Missing={len(missing)}")
+          with open("/tmp/missing.txt", "w", encoding="utf-8") as f:
+              f.write("\n".join(missing))
+          PY
+
+          if [ ! -s /tmp/missing.txt ]; then
+            echo "All 174 ROM files already hosted on GitHub Release catalog-packs!"
+            exit 0
+          fi
+
+          mkdir -p /tmp/packs /tmp/assets
+          curl -fSL --retry 3 --retry-delay 3 -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Dendy_Games_71.zip" -o /tmp/packs/Dendy_Games_71.zip
+          curl -fSL --retry 3 --retry-delay 3 -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Sega_Games_107.zip" -o /tmp/packs/Sega_Games_107.zip
+
+          python3 - <<'PY'
+          import hashlib, json, os, zipfile
+
+          with open("/tmp/missing.txt", "r", encoding="utf-8") as f:
+              missing = {line.strip() for line in f if line.strip()}
+          with open("catalog/games.json", "r", encoding="utf-8") as f:
+              catalog = json.load(f)["games"]
+
+          sha_to_bytes = {}
+          for zp in ("/tmp/packs/Dendy_Games_71.zip", "/tmp/packs/Sega_Games_107.zip"):
+              with zipfile.ZipFile(zp, "r") as z:
+                  for info in z.infolist():
+                      if info.is_dir():
+                          continue
+                      data = z.read(info.filename)
+                      sha = hashlib.sha1(data).hexdigest()[:12]
+                      sha_to_bytes[sha] = data
+
+          written = 0
+          for g in catalog:
+              fn = g["fileName"]
+              if fn not in missing:
+                  continue
+              data = sha_to_bytes.get(g["sha1"])
+              if data is None:
+                  raise RuntimeError(f"Missing sha1 {g['sha1']} for {fn}")
+              with open(os.path.join("/tmp/assets", fn), "wb") as out:
+                  out.write(data)
+              written += 1
+
+          print(f"Extracted {written} missing ROM files ready to upload.")
+          PY
+
+          # Upload in reliable chunks of 25 files
+          mapfile -t FILES < <(find /tmp/assets -maxdepth 1 -type f | sort)
+          TOTAL=${#FILES[@]}
+          IDX=0
+          while [ "$IDX" -lt "$TOTAL" ]; do
+            BATCH=("${FILES[@]:$IDX:25}")
+            echo "Uploading batch $((IDX + 1))..$((IDX + ${#BATCH[@]})) of $TOTAL..."
+            UPLOADED=0
+            for ATTEMPT in 1 2 3; do
+              if gh release upload catalog-packs "${BATCH[@]}" -R "${{ github.repository }}" --clobber; then
+                UPLOADED=1
+                break
+              fi
+              echo "Retry $ATTEMPT..."
+              sleep 3
+            done
+            if [ "$UPLOADED" -ne 1 ]; then
+              echo "Failed to upload batch starting at $IDX"
+              exit 1
+            fi
+            IDX=$((IDX + 25))
+          done
+          echo "Done syncing all 174 individual ROMs to GitHub!"

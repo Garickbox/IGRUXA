@@ -5,11 +5,10 @@
 - **16-Bit Sega Mega Drive / Genesis / Master System / Game Gear** (`genesis_plus_gx_libretro_android.so`)
 
 ## Ключевые особенности
-1. **Встроенный Каталог игр с GitHub («Зашёл — выбрал — скачал и играешь»):**
-   - Вкладка **«Каталог игр (GitHub)»** прямо в приложении:
-     - **Избранное (`catalog/games.json`)**: проверенные игры для 8-бит NES и 16-бит Sega.
-     - **Полные базы GitHub (`retrobrews/nes-games` 80+ игр и `retrobrews/md-games` 60+ игр)**.
-     - **Своя база GitHub (`⚙ Свой`)**: можно указать любой свой репозиторий `owner/repo` или прямую ссылку на `games.json`.
+1. **Встроенный Каталог игр на GitHub («Выбрал — скачал — играешь»):**
+   - Вкладка **«КАТАЛОГ ИГР»** прямо в приложении:
+     - **Каталог из 174 отдельных игр (`catalog/games.json`)**: 69 игр 8-Bit Dendy + 105 игр 16-Bit Sega Mega Drive, скачиваются поштучно напрямую с GitHub без архивов.
+     - **Свой источник (`Свой репо`)**: можно указать любой свой репозиторий `owner/repo` или прямую ссылку на `games.json`.
 2. **Честный аппаратный мультитач без залипаний** (`MultiTouchGamepadView`):
    - Прямая обработка `MotionEvent` по всем активным `pointerId` одновременно (`ACTION_DOWN`, `ACTION_POINTER_DOWN`, `ACTION_MOVE`, `ACTION_POINTER_UP`, `ACTION_CANCEL`).
    - Независимая 8-позиционная крестовина + одновременное нажатие `B`, `A`, комбо `A+B`, турбо `TA`/`TB` (Dendy) и 6 кнопок `A/B/C/X/Y/Z` (Sega).
