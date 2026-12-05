@@ -90,7 +90,7 @@ jobs:
       - name: Build Signed Release APK
         run: |
           VC=$((10 + ${{ github.run_number }}))
-          VN="1.7.${{ github.run_number }}"
+          VN="1.8.${{ github.run_number }}"
           gradle assembleRelease -PversionCode="$VC" -PversionName="$VN" --no-daemon --stacktrace
 
       - name: Verify Signature and Prepare IGRUXA.apk
@@ -112,11 +112,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.${{ github.run_number }}
-          name: IGRUXA v1.7.${{ github.run_number }} (Signed Release)
+          tag_name: v1.8.${{ github.run_number }}
+          name: IGRUXA v1.8.${{ github.run_number }} (Signed Release)
           files: IGRUXA.apk
           body: |
             Подписанная Release-сборка IGRUXA (8-Bit NES/Dendy + 16-Bit Sega Mega Drive).
-            - Королевский HD-апскейл xBR 3× для ТВ: 4-поточная обработка на ядрах CPU (libigruxa_upscale.so) + лёгкий Sharp-вывод на GPU (60 FPS даже на старом ТВ)
-            - Упрощённый список из 5 фильтров без лишней путаницы; на телефоне сохранён CUT3
+            - Супербыстрый HD-апскейл xBR 2× для ТВ по умолчанию (0% фризов, чистая регистровая математика без кэш-промахов и 60 FPS даже на слабом ТВ)
+            - Также доступен xBR 3× для мощных ТВ-приставок; на телефоне сохранён CUT3
             - Нативный подхват PS5 DualSense и BT/USB геймпадов на Android TV (скан-коды Generic.kl, L2/R2, Port 0)

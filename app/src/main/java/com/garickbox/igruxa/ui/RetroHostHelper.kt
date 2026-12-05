@@ -30,42 +30,49 @@ import kotlin.math.abs
 
 enum class ShaderPreset(
     val id: String,
-    val useCpuXbr3: Boolean,
+    val cpuUpscaleVar: String,
     val label: String,
     val description: String
 ) {
+    XBR2(
+        id = "xbr2",
+        cpuUpscaleVar = "2x",
+        label = "Королевский HD (xBR 2× · 60 FPS)",
+        description = "Плавный 2× апскейл без микрофризов + чёткий вывод — 60 FPS даже на слабом ТВ"
+    ),
     XBR3(
         id = "xbr3",
-        useCpuXbr3 = true,
-        label = "Королевский HD (xBR 3× · ТВ)",
-        description = "Плавный 3× апскейл на ядрах CPU + лёгкий вывод на экран — 60 FPS даже на слабом ТВ"
+        cpuUpscaleVar = "3x",
+        label = "Королевский HD+ (xBR 3× · ТВ+)",
+        description = "Максимальное сглаживание 3× (требует мощный процессор ТВ-приставки)"
     ),
     CUT3(
         id = "cut3",
-        useCpuXbr3 = false,
+        cpuUpscaleVar = "off",
         label = "HD Апскейл Ultra (CUT3 · Телефон)",
         description = "Мощный GPU-шейдер для смартфонов (сглаживает лесенку без мыла)"
     ),
     SHARP(
         id = "sharp",
-        useCpuXbr3 = false,
+        cpuUpscaleVar = "off",
         label = "Чёткий пиксель (Sharp)",
         description = "Классические резкие пиксели 1:1 с минимальной нагрузкой"
     ),
     CRT(
         id = "crt",
-        useCpuXbr3 = false,
+        cpuUpscaleVar = "off",
         label = "Кинескоп 90-х (CRT)",
         description = "Тёплые линии старого телевизора"
     ),
     DEFAULT(
         id = "default",
-        useCpuXbr3 = false,
+        cpuUpscaleVar = "off",
         label = "Мягкое сглаживание",
         description = "Лёгкая классическая фильтрация (почти 0% нагрузки на GPU)"
     );
 
     fun toConfig(): ShaderConfig = when (this) {
+        XBR2 -> ShaderConfig.Sharp
         XBR3 -> ShaderConfig.Sharp
         CUT3 -> ShaderConfig.CUT3()
         SHARP -> ShaderConfig.Sharp
@@ -74,10 +81,16 @@ enum class ShaderPreset(
     }
 
     companion object {
+        fun forDevice(isTv: Boolean): List<ShaderPreset> = if (isTv) {
+            listOf(XBR2, XBR3, SHARP, CRT, DEFAULT)
+        } else {
+            entries
+        }
+
         fun fromId(id: String?, fallback: ShaderPreset = SHARP): ShaderPreset {
             entries.firstOrNull { it.id == id }?.let { return it }
             return when (id) {
-                "cut3_tv", "cut_tv", "cut2", "cut1" -> XBR3
+                "cut3_tv", "cut_tv", "cut2", "cut1" -> XBR2
                 "lcd" -> CRT
                 else -> fallback
             }
@@ -129,7 +142,7 @@ object RetroHostHelper {
         val savedSram = if (sramFile.exists()) runCatching { sramFile.readBytes() }.getOrNull() else null
 
         val realCorePath = "${context.applicationInfo.nativeLibraryDir}/${rom.system.coreSoName}"
-        val upscaleMode = if (shaderPreset.useCpuXbr3) "3x" else "off"
+        val upscaleMode = shaderPreset.cpuUpscaleVar
 
         val variables = when (rom.system) {
             ConsoleSystem.NES -> arrayOf(
@@ -176,7 +189,7 @@ object RetroHostHelper {
     fun applyShaderPreset(retroView: GLRetroView?, preset: ShaderPreset) {
         val rv = retroView ?: return
         runCatching {
-            rv.updateVariables(Variable("igruxa_upscale", if (preset.useCpuXbr3) "3x" else "off"))
+            rv.updateVariables(Variable("igruxa_upscale", preset.cpuUpscaleVar))
         }
         rv.shader = preset.toConfig()
     }
@@ -535,10 +548,11 @@ object RetroHostHelper {
         context: Context,
         title: String,
         current: ShaderPreset,
+        isTv: Boolean = false,
         onChosen: (ShaderPreset) -> Unit,
         onDismiss: (() -> Unit)? = null
     ) {
-        val all = ShaderPreset.entries
+        val all = ShaderPreset.forDevice(isTv)
         val currentIdx = all.indexOf(current).coerceAtLeast(0)
         val opts = all.map { preset ->
             DarkMenuOption(
@@ -551,7 +565,11 @@ object RetroHostHelper {
         showDarkActionDialog(
             context = context,
             title = title,
-            subtitle = "Для ТВ топ: «Королевский HD (xBR 3×)» · Для телефона — CUT3",
+            subtitle = if (isTv) {
+                "По умолчанию для ТВ: «xBR 2×» (ровно и 60 FPS без фризов)"
+            } else {
+                "Для телефона — CUT3 · Для ТВ — xBR 2×"
+            },
             accentHex = UiKit.AMBER,
             options = opts,
             initialFocusIndex = currentIdx,

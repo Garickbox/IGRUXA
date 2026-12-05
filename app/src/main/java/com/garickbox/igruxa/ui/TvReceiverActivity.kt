@@ -38,7 +38,7 @@ class TvReceiverActivity : AppCompatActivity() {
 
     private var retroView: GLRetroView? = null
     private var currentRom: RomEntry? = null
-    private var shaderPreset = ShaderPreset.XBR3
+    private var shaderPreset = ShaderPreset.XBR2
     private var tvRenderScale = TvRenderScale.NATIVE
     private var multicastLock: WifiManager.MulticastLock? = null
 
@@ -72,8 +72,8 @@ class TvReceiverActivity : AppCompatActivity() {
         repo = RomRepository(this)
         val prefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
         shaderPreset = ShaderPreset.fromId(
-            prefs.getString("tv_shader_preset_v3", ShaderPreset.XBR3.id),
-            ShaderPreset.XBR3
+            prefs.getString("tv_shader_preset_v4", ShaderPreset.XBR2.id),
+            ShaderPreset.XBR2
         )
         tvRenderScale = TvRenderScale.fromId(
             prefs.getString("tv_render_scale_v2", TvRenderScale.NATIVE.id),
@@ -534,11 +534,12 @@ class TvReceiverActivity : AppCompatActivity() {
             context = this,
             title = "Фильтр для большого ТВ",
             current = shaderPreset,
+            isTv = true,
             onChosen = { chosen ->
                 shaderPreset = chosen
                 getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
                     .edit()
-                    .putString("tv_shader_preset_v3", chosen.id)
+                    .putString("tv_shader_preset_v4", chosen.id)
                     .apply()
                 RetroHostHelper.applyShaderPreset(retroView, chosen)
             },

@@ -37,7 +37,7 @@ class EmulationActivity : AppCompatActivity() {
         const val EXTRA_ROM_ID = "extra_rom_id"
         private const val PREFS = "igruxa_prefs"
         private const val KEY_SHADER = "phone_shader_preset_v2"
-        private const val KEY_TV_SHADER = "tv_shader_preset_v3"
+        private const val KEY_TV_SHADER = "tv_shader_preset_v4"
         private const val KEY_TV_RENDER_SCALE = "tv_render_scale_v2"
         private const val KEY_SEGA_6BTN = "sega_6btn"
         private const val KEY_HAPTICS_LVL = "haptics_level"
@@ -73,7 +73,7 @@ class EmulationActivity : AppCompatActivity() {
     private var isTvDevice = false
     private var editToolbarAtTop = false
     private var shaderPreset = ShaderPreset.CUT3
-    private var tvShaderPreset = ShaderPreset.XBR3
+    private var tvShaderPreset = ShaderPreset.XBR2
     private var tvRenderScale = TvRenderScale.NATIVE
     private var sixButtonSega = true
     private var hapticsLevel = 2
@@ -110,7 +110,7 @@ class EmulationActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         shaderPreset = ShaderPreset.fromId(prefs.getString(KEY_SHADER, ShaderPreset.CUT3.id), ShaderPreset.CUT3)
-        tvShaderPreset = ShaderPreset.fromId(prefs.getString(KEY_TV_SHADER, ShaderPreset.XBR3.id), ShaderPreset.XBR3)
+        tvShaderPreset = ShaderPreset.fromId(prefs.getString(KEY_TV_SHADER, ShaderPreset.XBR2.id), ShaderPreset.XBR2)
         tvRenderScale = TvRenderScale.fromId(prefs.getString(KEY_TV_RENDER_SCALE, TvRenderScale.NATIVE.id), TvRenderScale.NATIVE)
         sixButtonSega = prefs.getBoolean(KEY_SEGA_6BTN, true)
         hapticsLevel = prefs.getInt(KEY_HAPTICS_LVL, 2).coerceIn(0, 3)
@@ -987,6 +987,7 @@ class EmulationActivity : AppCompatActivity() {
             context = this,
             title = if (useTv) "Фильтр для ТВ-экрана" else "Фильтр изображения",
             current = current,
+            isTv = useTv,
             onChosen = { chosen ->
                 if (useTv) {
                     tvShaderPreset = chosen

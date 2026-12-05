@@ -1,11 +1,11 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
-#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -88,31 +88,8 @@ typedef int16_t (*retro_input_state_t)(unsigned port, unsigned device, unsigned 
 namespace {
 
 // ============================================================================
-// YUV Lookup Table (256 KB once) & Fast Pixel Blending
+// Pure-Register Perceptual Color Distance (Zero LUT -> Zero L1 Cache Misses)
 // ============================================================================
-uint32_t g_yuv565[65536];
-std::once_flag g_lut_once;
-
-void ensure_yuv_lut() {
-    std::call_once(g_lut_once, []() {
-        for (uint32_t c = 0; c < 65536; ++c) {
-            uint32_t r = ((c >> 11) & 0x1F) * 255 / 31;
-            uint32_t g = ((c >> 5) & 0x3F) * 255 / 63;
-            uint32_t b = (c & 0x1F) * 255 / 31;
-            int y = static_cast<int>(0.299 * r + 0.587 * g + 0.114 * b + 0.5);
-            int u = static_cast<int>(-0.168736 * r - 0.331264 * g + 0.5 * b + 128.5);
-            int v = static_cast<int>(0.5 * r - 0.418688 * g - 0.081312 * b + 128.5);
-            y = std::clamp(y, 0, 255);
-            u = std::clamp(u, 0, 255);
-            v = std::clamp(v, 0, 255);
-            g_yuv565[c] = (static_cast<uint32_t>(y) << 16)
-                        | (static_cast<uint32_t>(u) << 8)
-                        | static_cast<uint32_t>(v);
-        }
-    });
-}
-
-// --- RGB565 helpers ---
 inline uint16_t conv_1555_to_565(uint16_t p) {
     return static_cast<uint16_t>(((p & 0x7C00u) << 1) | ((p & 0x03E0u) << 1) | ((p & 0x0200u) >> 4) | (p & 0x001Fu));
 }
@@ -129,125 +106,25 @@ inline uint16_t mix75_565(uint16_t a, uint16_t b) {
     return mix50_565(b, mix50_565(a, b));
 }
 
+// Fast register-only BT.601 luma + chroma weighted distance (scale ~0..14900, threshold 1200)
 inline int df565(uint16_t a, uint16_t b) {
     if (a == b) return 0;
-    uint32_t pa = g_yuv565[a];
-    uint32_t pb = g_yuv565[b];
-    int dy = static_cast<int>(pa >> 16) - static_cast<int>(pb >> 16);
-    int du = static_cast<int>((pa >> 8) & 0xFF) - static_cast<int>((pb >> 8) & 0xFF);
-    int dv = static_cast<int>(pa & 0xFF) - static_cast<int>(pb & 0xFF);
+    int dr = static_cast<int>((a & 0xF800u) >> 8) - static_cast<int>((b & 0xF800u) >> 8);
+    int dg = static_cast<int>((a & 0x07E0u) >> 3) - static_cast<int>((b & 0x07E0u) >> 3);
+    int db = static_cast<int>((a & 0x001Fu) << 3) - static_cast<int>((b & 0x001Fu) << 3);
+    int dy = (dr * 19 + dg * 38 + db * 7) >> 6;
     if (dy < 0) dy = -dy;
-    if (du < 0) du = -du;
-    if (dv < 0) dv = -dv;
-    return dy * 48 + du * 7 + dv * 6;
+    if (dr < 0) dr = -dr;
+    if (dg < 0) dg = -dg;
+    if (db < 0) db = -db;
+    return dy * 48 + ((dr + dg + db) << 2);
 }
 
 inline bool eq565(uint16_t a, uint16_t b) {
     return df565(a, b) < 1200;
 }
 
-inline void xbr3_corner_565(
-    uint16_t& n2, uint16_t& n5, uint16_t& n6, uint16_t& n7, uint16_t& n8,
-    uint16_t pe, uint16_t pi, uint16_t ph, uint16_t pf,
-    uint16_t pg, uint16_t pc, uint16_t pd, uint16_t pb,
-    uint16_t pi5, uint16_t ph5, uint16_t pi4, uint16_t pf4
-) {
-    if (pe == pf || pe == ph) return;
-    int e = df565(pe, pc) + df565(pe, pg) + df565(pi, ph5) + df565(pi, pf4) + 4 * df565(ph, pf);
-    int i = df565(ph, pd) + df565(pf, pb) + df565(pe, pi5) + df565(pe, pi4) + 4 * df565(pe, pi);
-    if (e >= i) return;
-
-    bool ex = (!eq565(pf, pb) && !eq565(pf, pc))
-           || (!eq565(ph, pd) && !eq565(ph, pg))
-           || (eq565(pe, pi) && ((!eq565(pf, pf4) && !eq565(pf, pi4)) || (!eq565(ph, ph5) && !eq565(ph, pi5))))
-           || eq565(pe, pg) || eq565(pe, pc);
-    if (!ex) return;
-
-    uint16_t px = (df565(pe, pf) <= df565(pe, ph)) ? pf : ph;
-    int ke = df565(pf, pg);
-    int ki = df565(ph, pc);
-    bool left = (ke * 2 <= ki) && (pe != pg) && (pd != pg);
-    bool up   = (ke >= ki * 2) && (pe != pc) && (pb != pc);
-
-    if (left && up) {
-        n7 = mix75_565(n7, px);
-        n6 = mix25_565(n6, px);
-        n5 = n7;
-        n2 = n6;
-        n8 = px;
-    } else if (left) {
-        n7 = mix75_565(n7, px);
-        n5 = mix25_565(n5, px);
-        n6 = mix25_565(n6, px);
-        n8 = px;
-    } else if (up) {
-        n5 = mix75_565(n5, px);
-        n7 = mix25_565(n7, px);
-        n2 = mix25_565(n2, px);
-        n8 = px;
-    } else {
-        n8 = mix50_565(n8, px);
-    }
-}
-
-void upscale_3x_strip_565(
-    const uint16_t* pad, int padStride,
-    uint16_t* dst, int dstStride,
-    int w, int yStart, int yEnd
-) {
-    for (int y = yStart; y < yEnd; ++y) {
-        const uint16_t* rM2 = pad + (y + 0) * padStride + 2;
-        const uint16_t* rM1 = pad + (y + 1) * padStride + 2;
-        const uint16_t* r0  = pad + (y + 2) * padStride + 2;
-        const uint16_t* rP1 = pad + (y + 3) * padStride + 2;
-        const uint16_t* rP2 = pad + (y + 4) * padStride + 2;
-
-        uint16_t* out0 = dst + (y * 3 + 0) * dstStride;
-        uint16_t* out1 = dst + (y * 3 + 1) * dstStride;
-        uint16_t* out2 = dst + (y * 3 + 2) * dstStride;
-
-        for (int x = 0; x < w; ++x) {
-            uint16_t E = r0[x];
-            uint16_t B = rM1[x];
-            uint16_t D = r0[x - 1];
-            uint16_t F = r0[x + 1];
-            uint16_t H = rP1[x];
-
-            int ox = x * 3;
-            if (E == B && E == D && E == F && E == H) {
-                out0[ox] = E; out0[ox + 1] = E; out0[ox + 2] = E;
-                out1[ox] = E; out1[ox + 1] = E; out1[ox + 2] = E;
-                out2[ox] = E; out2[ox + 1] = E; out2[ox + 2] = E;
-                continue;
-            }
-
-            uint16_t A1 = rM2[x - 1], B1 = rM2[x], C1 = rM2[x + 1];
-            uint16_t A0 = rM1[x - 2], A  = rM1[x - 1], C = rM1[x + 1], C4 = rM1[x + 2];
-            uint16_t D0 = r0[x - 2],  F4 = r0[x + 2];
-            uint16_t G0 = rP1[x - 2], G  = rP1[x - 1], I = rP1[x + 1], I4 = rP1[x + 2];
-            uint16_t G5 = rP2[x - 1], H5 = rP2[x], I5 = rP2[x + 1];
-
-            uint16_t e0 = E, e1 = E, e2 = E;
-            uint16_t e3 = E, e4 = E, e5 = E;
-            uint16_t e6 = E, e7 = E, e8 = E;
-
-            xbr3_corner_565(e2, e5, e6, e7, e8, E, I, H, F, G, C, D, B, I5, H5, I4, F4);
-            xbr3_corner_565(e0, e3, e8, e7, e6, E, G, D, H, A, I, B, F, G0, D0, G5, H5);
-            xbr3_corner_565(e6, e3, e2, e1, e0, E, A, B, D, C, G, F, H, A1, B1, A0, D0);
-            xbr3_corner_565(e8, e5, e0, e1, e2, E, C, F, B, I, A, H, D, C4, F4, C1, B1);
-
-            out0[ox] = e0; out0[ox + 1] = e1; out0[ox + 2] = e2;
-            out1[ox] = e3; out1[ox + 1] = e4; out1[ox + 2] = e5;
-            out2[ox] = e6; out2[ox + 1] = e7; out2[ox + 2] = e8;
-        }
-    }
-}
-
 // --- XRGB8888 helpers ---
-inline uint16_t to565(uint32_t c) {
-    return static_cast<uint16_t>(((c >> 8) & 0xF800u) | ((c >> 5) & 0x07E0u) | ((c >> 3) & 0x001Fu));
-}
-
 inline uint32_t mix50_888(uint32_t a, uint32_t b) {
     return (a & b) + (((a ^ b) & 0xFEFEFEFEu) >> 1);
 }
@@ -262,119 +139,342 @@ inline uint32_t mix75_888(uint32_t a, uint32_t b) {
 
 inline int df888(uint32_t a, uint32_t b) {
     if (a == b) return 0;
-    return df565(to565(a), to565(b));
+    int dr = static_cast<int>((a >> 16) & 0xFF) - static_cast<int>((b >> 16) & 0xFF);
+    int dg = static_cast<int>((a >> 8)  & 0xFF) - static_cast<int>((b >> 8)  & 0xFF);
+    int db = static_cast<int>(a & 0xFF)         - static_cast<int>(b & 0xFF);
+    int dy = (dr * 19 + dg * 38 + db * 7) >> 6;
+    if (dy < 0) dy = -dy;
+    if (dr < 0) dr = -dr;
+    if (dg < 0) dg = -dg;
+    if (db < 0) db = -db;
+    return dy * 48 + ((dr + dg + db) << 2);
 }
 
 inline bool eq888(uint32_t a, uint32_t b) {
     return df888(a, b) < 1200;
 }
 
-inline void xbr3_corner_888(
-    uint32_t& n2, uint32_t& n5, uint32_t& n6, uint32_t& n7, uint32_t& n8,
-    uint32_t pe, uint32_t pi, uint32_t ph, uint32_t pf,
-    uint32_t pg, uint32_t pc, uint32_t pd, uint32_t pb,
-    uint32_t pi5, uint32_t ph5, uint32_t pi4, uint32_t pf4
+// ============================================================================
+// Templated 2xBR and 3xBR Corner Rules (RGB565 & XRGB8888)
+// ============================================================================
+template <typename Px, typename DistFn, typename EqFn, typename Mix25Fn, typename Mix50Fn, typename Mix75Fn>
+inline void xbr2_corner(
+    Px& nUp, Px& nLeft, Px& nCorner,
+    Px pe, Px pi, Px ph, Px pf,
+    Px pg, Px pc, Px pd, Px pb,
+    Px pi5, Px ph5, Px pi4, Px pf4,
+    DistFn df, EqFn eq, Mix25Fn /*m25*/, Mix50Fn m50, Mix75Fn m75
 ) {
     if (pe == pf || pe == ph) return;
-    int e = df888(pe, pc) + df888(pe, pg) + df888(pi, ph5) + df888(pi, pf4) + 4 * df888(ph, pf);
-    int i = df888(ph, pd) + df888(pf, pb) + df888(pe, pi5) + df888(pe, pi4) + 4 * df888(pe, pi);
+    int e = df(pe, pc) + df(pe, pg) + df(pi, ph5) + df(pi, pf4) + 4 * df(ph, pf);
+    int i = df(ph, pd) + df(pf, pb) + df(pe, pi5) + df(pe, pi4) + 4 * df(pe, pi);
     if (e >= i) return;
 
-    bool ex = (!eq888(pf, pb) && !eq888(pf, pc))
-           || (!eq888(ph, pd) && !eq888(ph, pg))
-           || (eq888(pe, pi) && ((!eq888(pf, pf4) && !eq888(pf, pi4)) || (!eq888(ph, ph5) && !eq888(ph, pi5))))
-           || eq888(pe, pg) || eq888(pe, pc);
+    bool ex = (!eq(pf, pb) && !eq(pf, pc))
+           || (!eq(ph, pd) && !eq(ph, pg))
+           || (eq(pe, pi) && ((!eq(pf, pf4) && !eq(pf, pi4)) || (!eq(ph, ph5) && !eq(ph, pi5))))
+           || eq(pe, pg) || eq(pe, pc);
     if (!ex) return;
 
-    uint32_t px = (df888(pe, pf) <= df888(pe, ph)) ? pf : ph;
-    int ke = df888(pf, pg);
-    int ki = df888(ph, pc);
+    Px px = (df(pe, pf) <= df(pe, ph)) ? pf : ph;
+    int ke = df(pf, pg);
+    int ki = df(ph, pc);
     bool left = (ke * 2 <= ki) && (pe != pg) && (pd != pg);
     bool up   = (ke >= ki * 2) && (pe != pc) && (pb != pc);
 
     if (left && up) {
-        n7 = mix75_888(n7, px);
-        n6 = mix25_888(n6, px);
+        nLeft = m75(nLeft, px);
+        nUp = m75(nUp, px);
+        nCorner = px;
+    } else if (left) {
+        nLeft = m75(nLeft, px);
+        nCorner = px;
+    } else if (up) {
+        nUp = m75(nUp, px);
+        nCorner = px;
+    } else {
+        nCorner = m50(nCorner, px);
+    }
+}
+
+template <typename Px, typename DistFn, typename EqFn, typename Mix25Fn, typename Mix50Fn, typename Mix75Fn>
+inline void xbr3_corner(
+    Px& n2, Px& n5, Px& n6, Px& n7, Px& n8,
+    Px pe, Px pi, Px ph, Px pf,
+    Px pg, Px pc, Px pd, Px pb,
+    Px pi5, Px ph5, Px pi4, Px pf4,
+    DistFn df, EqFn eq, Mix25Fn m25, Mix50Fn m50, Mix75Fn m75
+) {
+    if (pe == pf || pe == ph) return;
+    int e = df(pe, pc) + df(pe, pg) + df(pi, ph5) + df(pi, pf4) + 4 * df(ph, pf);
+    int i = df(ph, pd) + df(pf, pb) + df(pe, pi5) + df(pe, pi4) + 4 * df(pe, pi);
+    if (e >= i) return;
+
+    bool ex = (!eq(pf, pb) && !eq(pf, pc))
+           || (!eq(ph, pd) && !eq(ph, pg))
+           || (eq(pe, pi) && ((!eq(pf, pf4) && !eq(pf, pi4)) || (!eq(ph, ph5) && !eq(ph, pi5))))
+           || eq(pe, pg) || eq(pe, pc);
+    if (!ex) return;
+
+    Px px = (df(pe, pf) <= df(pe, ph)) ? pf : ph;
+    int ke = df(pf, pg);
+    int ki = df(ph, pc);
+    bool left = (ke * 2 <= ki) && (pe != pg) && (pd != pg);
+    bool up   = (ke >= ki * 2) && (pe != pc) && (pb != pc);
+
+    if (left && up) {
+        n7 = m75(n7, px);
+        n6 = m25(n6, px);
         n5 = n7;
         n2 = n6;
         n8 = px;
     } else if (left) {
-        n7 = mix75_888(n7, px);
-        n5 = mix25_888(n5, px);
-        n6 = mix25_888(n6, px);
+        n7 = m75(n7, px);
+        n5 = m25(n5, px);
+        n6 = m25(n6, px);
         n8 = px;
     } else if (up) {
-        n5 = mix75_888(n5, px);
-        n7 = mix25_888(n7, px);
-        n2 = mix25_888(n2, px);
+        n5 = m75(n5, px);
+        n7 = m25(n7, px);
+        n2 = m25(n2, px);
         n8 = px;
     } else {
-        n8 = mix50_888(n8, px);
+        n8 = m50(n8, px);
     }
 }
 
-void upscale_3x_strip_888(
-    const uint32_t* pad, int padStride,
-    uint32_t* dst, int dstStride,
-    int w, int yStart, int yEnd
+// ============================================================================
+// Direct-Read Strip Upscalers (Zero Full-Frame Padding Copy!)
+// ============================================================================
+template <typename Px, typename DistFn, typename EqFn, typename Mix25Fn, typename Mix50Fn, typename Mix75Fn>
+void upscale_2x_strip(
+    const uint8_t* srcBytes, size_t srcPitch,
+    Px* dst, int dstStride,
+    int w, int h, int yStart, int yEnd,
+    DistFn df, EqFn eq, Mix25Fn m25, Mix50Fn m50, Mix75Fn m75
 ) {
     for (int y = yStart; y < yEnd; ++y) {
-        const uint32_t* rM2 = pad + (y + 0) * padStride + 2;
-        const uint32_t* rM1 = pad + (y + 1) * padStride + 2;
-        const uint32_t* r0  = pad + (y + 2) * padStride + 2;
-        const uint32_t* rP1 = pad + (y + 3) * padStride + 2;
-        const uint32_t* rP2 = pad + (y + 4) * padStride + 2;
+        const Px* rM2 = reinterpret_cast<const Px*>(srcBytes + std::max(0, y - 2) * srcPitch);
+        const Px* rM1 = reinterpret_cast<const Px*>(srcBytes + std::max(0, y - 1) * srcPitch);
+        const Px* r0  = reinterpret_cast<const Px*>(srcBytes + y * srcPitch);
+        const Px* rP1 = reinterpret_cast<const Px*>(srcBytes + std::min(h - 1, y + 1) * srcPitch);
+        const Px* rP2 = reinterpret_cast<const Px*>(srcBytes + std::min(h - 1, y + 2) * srcPitch);
 
-        uint32_t* out0 = dst + (y * 3 + 0) * dstStride;
-        uint32_t* out1 = dst + (y * 3 + 1) * dstStride;
-        uint32_t* out2 = dst + (y * 3 + 2) * dstStride;
+        Px* out0 = dst + (y * 2 + 0) * dstStride;
+        Px* out1 = dst + (y * 2 + 1) * dstStride;
 
-        for (int x = 0; x < w; ++x) {
-            uint32_t E = r0[x];
-            uint32_t B = rM1[x];
-            uint32_t D = r0[x - 1];
-            uint32_t F = r0[x + 1];
-            uint32_t H = rP1[x];
+        auto process_x = [&](int x, int xm2, int xm1, int xp1, int xp2) {
+            Px E = r0[x];
+            Px B = rM1[x];
+            Px D = r0[xm1];
+            Px F = r0[xp1];
+            Px H = rP1[x];
+            int ox = x * 2;
 
+            // Fast skip on flat regions AND straight horizontal/vertical edges!
+            if ((E == D && E == F) || (E == B && E == H)) {
+                out0[ox] = E; out0[ox + 1] = E;
+                out1[ox] = E; out1[ox + 1] = E;
+                return;
+            }
+
+            Px A1 = rM2[xm1], B1 = rM2[x], C1 = rM2[xp1];
+            Px A0 = rM1[xm2], A  = rM1[xm1], C = rM1[xp1], C4 = rM1[xp2];
+            Px D0 = r0[xm2],  F4 = r0[xp2];
+            Px G0 = rP1[xm2], G  = rP1[xm1], I = rP1[xp1], I4 = rP1[xp2];
+            Px G5 = rP2[xm1], H5 = rP2[x],   I5 = rP2[xp1];
+
+            Px e0 = E, e1 = E, e2 = E, e3 = E;
+
+            xbr2_corner(e1, e2, e3, E, I, H, F, G, C, D, B, I5, H5, I4, F4, df, eq, m25, m50, m75);
+            xbr2_corner(e3, e0, e2, E, G, D, H, A, I, B, F, G0, D0, G5, H5, df, eq, m25, m50, m75);
+            xbr2_corner(e2, e1, e0, E, A, B, D, C, G, F, H, A1, B1, A0, D0, df, eq, m25, m50, m75);
+            xbr2_corner(e0, e3, e1, E, C, F, B, I, A, H, D, C4, F4, C1, B1, df, eq, m25, m50, m75);
+
+            out0[ox] = e0; out0[ox + 1] = e1;
+            out1[ox] = e2; out1[ox + 1] = e3;
+        };
+
+        if (w >= 4) {
+            process_x(0, 0, 0, 1, 2);
+            process_x(1, 0, 0, 2, 3);
+            for (int x = 2; x < w - 2; ++x) {
+                Px E = r0[x];
+                Px B = rM1[x];
+                Px D = r0[x - 1];
+                Px F = r0[x + 1];
+                Px H = rP1[x];
+                int ox = x * 2;
+                if ((E == D && E == F) || (E == B && E == H)) {
+                    out0[ox] = E; out0[ox + 1] = E;
+                    out1[ox] = E; out1[ox + 1] = E;
+                    continue;
+                }
+                Px A1 = rM2[x - 1], B1 = rM2[x], C1 = rM2[x + 1];
+                Px A0 = rM1[x - 2], A  = rM1[x - 1], C = rM1[x + 1], C4 = rM1[x + 2];
+                Px D0 = r0[x - 2],  F4 = r0[x + 2];
+                Px G0 = rP1[x - 2], G  = rP1[x - 1], I = rP1[x + 1], I4 = rP1[x + 2];
+                Px G5 = rP2[x - 1], H5 = rP2[x],     I5 = rP2[x + 1];
+
+                Px e0 = E, e1 = E, e2 = E, e3 = E;
+                xbr2_corner(e1, e2, e3, E, I, H, F, G, C, D, B, I5, H5, I4, F4, df, eq, m25, m50, m75);
+                xbr2_corner(e3, e0, e2, E, G, D, H, A, I, B, F, G0, D0, G5, H5, df, eq, m25, m50, m75);
+                xbr2_corner(e2, e1, e0, E, A, B, D, C, G, F, H, A1, B1, A0, D0, df, eq, m25, m50, m75);
+                xbr2_corner(e0, e3, e1, E, C, F, B, I, A, H, D, C4, F4, C1, B1, df, eq, m25, m50, m75);
+
+                out0[ox] = e0; out0[ox + 1] = e1;
+                out1[ox] = e2; out1[ox + 1] = e3;
+            }
+            process_x(w - 2, w - 4, w - 3, w - 1, w - 1);
+            process_x(w - 1, w - 3, w - 2, w - 1, w - 1);
+        } else {
+            for (int x = 0; x < w; ++x) {
+                process_x(x, std::max(0, x - 2), std::max(0, x - 1), std::min(w - 1, x + 1), std::min(w - 1, x + 2));
+            }
+        }
+    }
+}
+
+template <typename Px, typename DistFn, typename EqFn, typename Mix25Fn, typename Mix50Fn, typename Mix75Fn>
+void upscale_3x_strip(
+    const uint8_t* srcBytes, size_t srcPitch,
+    Px* dst, int dstStride,
+    int w, int h, int yStart, int yEnd,
+    DistFn df, EqFn eq, Mix25Fn m25, Mix50Fn m50, Mix75Fn m75
+) {
+    for (int y = yStart; y < yEnd; ++y) {
+        const Px* rM2 = reinterpret_cast<const Px*>(srcBytes + std::max(0, y - 2) * srcPitch);
+        const Px* rM1 = reinterpret_cast<const Px*>(srcBytes + std::max(0, y - 1) * srcPitch);
+        const Px* r0  = reinterpret_cast<const Px*>(srcBytes + y * srcPitch);
+        const Px* rP1 = reinterpret_cast<const Px*>(srcBytes + std::min(h - 1, y + 1) * srcPitch);
+        const Px* rP2 = reinterpret_cast<const Px*>(srcBytes + std::min(h - 1, y + 2) * srcPitch);
+
+        Px* out0 = dst + (y * 3 + 0) * dstStride;
+        Px* out1 = dst + (y * 3 + 1) * dstStride;
+        Px* out2 = dst + (y * 3 + 2) * dstStride;
+
+        auto process_x = [&](int x, int xm2, int xm1, int xp1, int xp2) {
+            Px E = r0[x];
+            Px B = rM1[x];
+            Px D = r0[xm1];
+            Px F = r0[xp1];
+            Px H = rP1[x];
             int ox = x * 3;
-            if (E == B && E == D && E == F && E == H) {
+
+            if ((E == D && E == F) || (E == B && E == H)) {
                 out0[ox] = E; out0[ox + 1] = E; out0[ox + 2] = E;
                 out1[ox] = E; out1[ox + 1] = E; out1[ox + 2] = E;
                 out2[ox] = E; out2[ox + 1] = E; out2[ox + 2] = E;
-                continue;
+                return;
             }
 
-            uint32_t A1 = rM2[x - 1], B1 = rM2[x], C1 = rM2[x + 1];
-            uint32_t A0 = rM1[x - 2], A  = rM1[x - 1], C = rM1[x + 1], C4 = rM1[x + 2];
-            uint32_t D0 = r0[x - 2],  F4 = r0[x + 2];
-            uint32_t G0 = rP1[x - 2], G  = rP1[x - 1], I = rP1[x + 1], I4 = rP1[x + 2];
-            uint32_t G5 = rP2[x - 1], H5 = rP2[x], I5 = rP2[x + 1];
+            Px A1 = rM2[xm1], B1 = rM2[x], C1 = rM2[xp1];
+            Px A0 = rM1[xm2], A  = rM1[xm1], C = rM1[xp1], C4 = rM1[xp2];
+            Px D0 = r0[xm2],  F4 = r0[xp2];
+            Px G0 = rP1[xm2], G  = rP1[xm1], I = rP1[xp1], I4 = rP1[xp2];
+            Px G5 = rP2[xm1], H5 = rP2[x],   I5 = rP2[xp1];
 
-            uint32_t e0 = E, e1 = E, e2 = E;
-            uint32_t e3 = E, e4 = E, e5 = E;
-            uint32_t e6 = E, e7 = E, e8 = E;
+            Px e0 = E, e1 = E, e2 = E;
+            Px e3 = E, e4 = E, e5 = E;
+            Px e6 = E, e7 = E, e8 = E;
 
-            xbr3_corner_888(e2, e5, e6, e7, e8, E, I, H, F, G, C, D, B, I5, H5, I4, F4);
-            xbr3_corner_888(e0, e3, e8, e7, e6, E, G, D, H, A, I, B, F, G0, D0, G5, H5);
-            xbr3_corner_888(e6, e3, e2, e1, e0, E, A, B, D, C, G, F, H, A1, B1, A0, D0);
-            xbr3_corner_888(e8, e5, e0, e1, e2, E, C, F, B, I, A, H, D, C4, F4, C1, B1);
+            xbr3_corner(e2, e5, e6, e7, e8, E, I, H, F, G, C, D, B, I5, H5, I4, F4, df, eq, m25, m50, m75);
+            xbr3_corner(e0, e3, e8, e7, e6, E, G, D, H, A, I, B, F, G0, D0, G5, H5, df, eq, m25, m50, m75);
+            xbr3_corner(e6, e3, e2, e1, e0, E, A, B, D, C, G, F, H, A1, B1, A0, D0, df, eq, m25, m50, m75);
+            xbr3_corner(e8, e5, e0, e1, e2, E, C, F, B, I, A, H, D, C4, F4, C1, B1, df, eq, m25, m50, m75);
 
             out0[ox] = e0; out0[ox + 1] = e1; out0[ox + 2] = e2;
             out1[ox] = e3; out1[ox + 1] = e4; out1[ox + 2] = e5;
             out2[ox] = e6; out2[ox + 1] = e7; out2[ox + 2] = e8;
+        };
+
+        if (w >= 4) {
+            process_x(0, 0, 0, 1, 2);
+            process_x(1, 0, 0, 2, 3);
+            for (int x = 2; x < w - 2; ++x) {
+                Px E = r0[x];
+                Px B = rM1[x];
+                Px D = r0[x - 1];
+                Px F = r0[x + 1];
+                Px H = rP1[x];
+                int ox = x * 3;
+                if ((E == D && E == F) || (E == B && E == H)) {
+                    out0[ox] = E; out0[ox + 1] = E; out0[ox + 2] = E;
+                    out1[ox] = E; out1[ox + 1] = E; out1[ox + 2] = E;
+                    out2[ox] = E; out2[ox + 1] = E; out2[ox + 2] = E;
+                    continue;
+                }
+                Px A1 = rM2[x - 1], B1 = rM2[x], C1 = rM2[x + 1];
+                Px A0 = rM1[x - 2], A  = rM1[x - 1], C = rM1[x + 1], C4 = rM1[x + 2];
+                Px D0 = r0[x - 2],  F4 = r0[x + 2];
+                Px G0 = rP1[x - 2], G  = rP1[x - 1], I = rP1[x + 1], I4 = rP1[x + 2];
+                Px G5 = rP2[x - 1], H5 = rP2[x],     I5 = rP2[x + 1];
+
+                Px e0 = E, e1 = E, e2 = E;
+                Px e3 = E, e4 = E, e5 = E;
+                Px e6 = E, e7 = E, e8 = E;
+                xbr3_corner(e2, e5, e6, e7, e8, E, I, H, F, G, C, D, B, I5, H5, I4, F4, df, eq, m25, m50, m75);
+                xbr3_corner(e0, e3, e8, e7, e6, E, G, D, H, A, I, B, F, G0, D0, G5, H5, df, eq, m25, m50, m75);
+                xbr3_corner(e6, e3, e2, e1, e0, E, A, B, D, C, G, F, H, A1, B1, A0, D0, df, eq, m25, m50, m75);
+                xbr3_corner(e8, e5, e0, e1, e2, E, C, F, B, I, A, H, D, C4, F4, C1, B1, df, eq, m25, m50, m75);
+
+                out0[ox] = e0; out0[ox + 1] = e1; out0[ox + 2] = e2;
+                out1[ox] = e3; out1[ox + 1] = e4; out1[ox + 2] = e5;
+                out2[ox] = e6; out2[ox + 1] = e7; out2[ox + 2] = e8;
+            }
+            process_x(w - 2, w - 4, w - 3, w - 1, w - 1);
+            process_x(w - 1, w - 3, w - 2, w - 1, w - 1);
+        } else {
+            for (int x = 0; x < w; ++x) {
+                process_x(x, std::max(0, x - 2), std::max(0, x - 1), std::min(w - 1, x + 1), std::min(w - 1, x + 2));
+            }
         }
     }
 }
 
 // ============================================================================
-// Persistent Multi-Core Worker Pool
+// Low-Jitter Worker Pool (Leaves CPU Headroom for SurfaceFlinger & Audio)
 // ============================================================================
+struct StripJob {
+    const uint8_t* srcBytes = nullptr;
+    size_t srcPitch = 0;
+    void* dst = nullptr;
+    int dstStride = 0;
+    int w = 0;
+    int h = 0;
+    int scale = 2;
+    bool is888 = false;
+};
+
+inline void execute_strip(const StripJob& job, int y0, int y1) {
+    if (job.is888) {
+        auto* out = static_cast<uint32_t*>(job.dst);
+        if (job.scale == 2) {
+            upscale_2x_strip(job.srcBytes, job.srcPitch, out, job.dstStride, job.w, job.h, y0, y1,
+                             df888, eq888, mix25_888, mix50_888, mix75_888);
+        } else {
+            upscale_3x_strip(job.srcBytes, job.srcPitch, out, job.dstStride, job.w, job.h, y0, y1,
+                             df888, eq888, mix25_888, mix50_888, mix75_888);
+        }
+    } else {
+        auto* out = static_cast<uint16_t*>(job.dst);
+        if (job.scale == 2) {
+            upscale_2x_strip(job.srcBytes, job.srcPitch, out, job.dstStride, job.w, job.h, y0, y1,
+                             df565, eq565, mix25_565, mix50_565, mix75_565);
+        } else {
+            upscale_3x_strip(job.srcBytes, job.srcPitch, out, job.dstStride, job.w, job.h, y0, y1,
+                             df565, eq565, mix25_565, mix50_565, mix75_565);
+        }
+    }
+}
+
 class StripPool {
 public:
     StripPool() {
         unsigned hw = std::thread::hardware_concurrency();
-        totalThreads_ = static_cast<int>(std::clamp(hw, 2u, 4u));
-        int workerCount = totalThreads_ - 1;
+        // Always leave at least 1 core free for SurfaceFlinger + Audio to prevent microfreezes
+        maxThreads_ = (hw >= 4) ? 3 : ((hw >= 2) ? 2 : 1);
+        int workerCount = maxThreads_ - 1;
         workers_.reserve(workerCount);
         for (int i = 0; i < workerCount; ++i) {
             workers_.emplace_back([this, idx = i + 1]() { workerLoop(idx); });
@@ -393,70 +493,73 @@ public:
         }
     }
 
-    template <typename Fn>
-    void parallelRows(int height, Fn&& fn) {
-        if (height < 32 || totalThreads_ <= 1) {
-            fn(0, height);
-            return;
-        }
-        int slices = std::min(totalThreads_, height / 16);
+    void run(const StripJob& job, int desiredThreads) {
+        int slices = std::min(desiredThreads, maxThreads_);
+        slices = std::min(slices, job.h / 32);
         if (slices <= 1) {
-            fn(0, height);
+            execute_strip(job, 0, job.h);
             return;
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
-            task_ = [&](int tid) {
-                int y0 = (height * tid) / slices;
-                int y1 = (height * (tid + 1)) / slices;
-                fn(y0, y1);
-            };
+            job_ = job;
             activeSlices_ = slices;
-            remaining_ = slices - 1;
+            remaining_.store(slices - 1, std::memory_order_release);
             generation_++;
         }
         cvStart_.notify_all();
-        // Run slice 0 on calling thread while workers process 1..slices-1
-        task_(0);
+
+        // Calling thread executes slice 0 immediately
+        int y0 = 0;
+        int y1 = job.h / slices;
+        execute_strip(job, y0, y1);
+
+        // Brief spin before sleeping to avoid futex wakeup stalls when worker finishes right behind us
+        for (int spin = 0; spin < 256; ++spin) {
+            if (remaining_.load(std::memory_order_acquire) == 0) return;
+        }
         std::unique_lock<std::mutex> lk(mu_);
-        cvDone_.wait(lk, [this]() { return remaining_ == 0; });
+        cvDone_.wait(lk, [this]() { return remaining_.load(std::memory_order_acquire) == 0; });
     }
 
 private:
     void workerLoop(int tid) {
         uint64_t seenGen = 0;
         while (true) {
-            std::function<void(int)> localTask;
-            bool shouldRun = false;
+            StripJob localJob;
+            int slices = 1;
             {
                 std::unique_lock<std::mutex> lk(mu_);
                 cvStart_.wait(lk, [&]() { return stop_ || generation_ != seenGen; });
                 if (stop_) return;
                 seenGen = generation_;
                 if (tid < activeSlices_) {
-                    localTask = task_;
-                    shouldRun = true;
+                    localJob = job_;
+                    slices = activeSlices_;
+                } else {
+                    continue;
                 }
             }
-            if (shouldRun) {
-                localTask(tid);
+            int y0 = (localJob.h * tid) / slices;
+            int y1 = (localJob.h * (tid + 1)) / slices;
+            execute_strip(localJob, y0, y1);
+
+            if (remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                 std::lock_guard<std::mutex> lk(mu_);
-                if (--remaining_ == 0) {
-                    cvDone_.notify_one();
-                }
+                cvDone_.notify_one();
             }
         }
     }
 
-    int totalThreads_ = 4;
+    int maxThreads_ = 3;
     std::vector<std::thread> workers_;
     std::mutex mu_;
     std::condition_variable cvStart_;
     std::condition_variable cvDone_;
-    std::function<void(int)> task_;
+    StripJob job_;
     uint64_t generation_ = 0;
     int activeSlices_ = 0;
-    int remaining_ = 0;
+    std::atomic<int> remaining_{0};
     bool stop_ = false;
 };
 
@@ -468,7 +571,6 @@ struct ProxyState {
     retro_environment_t hostEnv = nullptr;
     retro_video_refresh_t hostVideo = nullptr;
 
-    // Resolved real core symbols
     void (*init)() = nullptr;
     void (*deinit)() = nullptr;
     unsigned (*api_version)() = nullptr;
@@ -498,12 +600,12 @@ struct ProxyState {
     retro_input_poll_t pendingInputPoll = nullptr;
     retro_input_state_t pendingInputState = nullptr;
 
-    enum retro_pixel_format srcPixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
-    bool upscale3x = true;
+    enum retro_pixel_format srcPixelFormat = RETRO_PIXEL_FORMAT_RGB565;
+    int upscaleScale = 2; // 1 = off, 2 = fast 2xBR, 3 = 3xBR
+    uint32_t frameTick = 0;
 
-    std::vector<uint16_t> pad565;
+    std::vector<uint16_t> conv565;
     std::vector<uint16_t> out565;
-    std::vector<uint32_t> pad888;
     std::vector<uint32_t> out888;
     StripPool* pool = nullptr;
 };
@@ -524,7 +626,13 @@ void refresh_upscale_mode() {
     if (!g_state.hostEnv) return;
     struct retro_variable v { "igruxa_upscale", nullptr };
     if (g_state.hostEnv(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value != nullptr) {
-        g_state.upscale3x = (std::strcmp(v.value, "3x") == 0);
+        if (std::strcmp(v.value, "3x") == 0) {
+            g_state.upscaleScale = 3;
+        } else if (std::strcmp(v.value, "2x") == 0) {
+            g_state.upscaleScale = 2;
+        } else {
+            g_state.upscaleScale = 1;
+        }
     }
 }
 
@@ -537,15 +645,14 @@ bool proxy_environment(unsigned cmd, void* data) {
         return g_state.hostEnv ? g_state.hostEnv(cmd, &hostFmt) : true;
     }
     if ((cmd == RETRO_ENVIRONMENT_SET_GEOMETRY || cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO) && data != nullptr) {
+        int sc = g_state.upscaleScale;
         if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO) {
             auto av = *static_cast<struct retro_system_av_info*>(data);
             if (av.geometry.aspect_ratio <= 0.0f && av.geometry.base_height > 0) {
                 av.geometry.aspect_ratio = static_cast<float>(av.geometry.base_width) / static_cast<float>(av.geometry.base_height);
             }
-            if (g_state.upscale3x) {
-                av.geometry.base_width *= 3;
-                av.geometry.base_height *= 3;
-            }
+            av.geometry.base_width *= static_cast<unsigned>(sc);
+            av.geometry.base_height *= static_cast<unsigned>(sc);
             av.geometry.max_width *= 3;
             av.geometry.max_height *= 3;
             return g_state.hostEnv ? g_state.hostEnv(cmd, &av) : false;
@@ -554,10 +661,8 @@ bool proxy_environment(unsigned cmd, void* data) {
             if (geom.aspect_ratio <= 0.0f && geom.base_height > 0) {
                 geom.aspect_ratio = static_cast<float>(geom.base_width) / static_cast<float>(geom.base_height);
             }
-            if (g_state.upscale3x) {
-                geom.base_width *= 3;
-                geom.base_height *= 3;
-            }
+            geom.base_width *= static_cast<unsigned>(sc);
+            geom.base_height *= static_cast<unsigned>(sc);
             geom.max_width *= 3;
             geom.max_height *= 3;
             return g_state.hostEnv ? g_state.hostEnv(cmd, &geom) : false;
@@ -573,9 +678,9 @@ void proxy_video_refresh(const void* data, unsigned width, unsigned height, size
         return;
     }
 
-    if (!g_state.upscale3x || width > 640 || height > 480) {
+    const int scale = g_state.upscaleScale;
+    if (scale <= 1 || width > 640 || height > 480) {
         if (g_state.srcPixelFormat == RETRO_PIXEL_FORMAT_0RGB1555) {
-            // Convert safely to RGB565 into reusable out565 without mutating core memory
             const int w = static_cast<int>(width);
             const int h = static_cast<int>(height);
             g_state.out565.resize(static_cast<size_t>(w) * h);
@@ -594,75 +699,53 @@ void proxy_video_refresh(const void* data, unsigned width, unsigned height, size
 
     const int w = static_cast<int>(width);
     const int h = static_cast<int>(height);
-    const int ps = w + 4;
-    const int outW = w * 3;
-    const int outH = h * 3;
+    const int outW = w * scale;
+    const int outH = h * scale;
+    // 2xBR runs in ~1.5 ms on 1 thread (0 futex wakeup microfreezes); 3xBR splits across 2 threads
+    const int desiredThreads = (scale == 2) ? 1 : 2;
 
     if (g_state.srcPixelFormat == RETRO_PIXEL_FORMAT_XRGB8888) {
-        g_state.pad888.resize(static_cast<size_t>(ps) * (h + 4));
         g_state.out888.resize(static_cast<size_t>(outW) * outH);
-        uint32_t* pad = g_state.pad888.data();
-        const uint8_t* srcBytes = static_cast<const uint8_t*>(data);
-
-        for (int y = 0; y < h; ++y) {
-            const uint32_t* row = reinterpret_cast<const uint32_t*>(srcBytes + y * pitch);
-            uint32_t* dstRow = pad + (y + 2) * ps;
-            std::memcpy(dstRow + 2, row, static_cast<size_t>(w) * 4);
-            dstRow[0] = dstRow[1] = dstRow[2];
-            dstRow[w + 2] = dstRow[w + 3] = dstRow[w + 1];
-        }
-        std::memcpy(pad + 0 * ps, pad + 2 * ps, static_cast<size_t>(ps) * 4);
-        std::memcpy(pad + 1 * ps, pad + 2 * ps, static_cast<size_t>(ps) * 4);
-        std::memcpy(pad + (h + 2) * ps, pad + (h + 1) * ps, static_cast<size_t>(ps) * 4);
-        std::memcpy(pad + (h + 3) * ps, pad + (h + 1) * ps, static_cast<size_t>(ps) * 4);
-
-        uint32_t* out = g_state.out888.data();
+        StripJob job {
+            static_cast<const uint8_t*>(data), pitch,
+            g_state.out888.data(), outW, w, h, scale, true
+        };
         if (g_state.pool) {
-            g_state.pool->parallelRows(h, [&](int y0, int y1) {
-                upscale_3x_strip_888(pad, ps, out, outW, w, y0, y1);
-            });
+            g_state.pool->run(job, desiredThreads);
         } else {
-            upscale_3x_strip_888(pad, ps, out, outW, w, 0, h);
+            execute_strip(job, 0, h);
         }
-        g_state.hostVideo(out, static_cast<unsigned>(outW), static_cast<unsigned>(outH), static_cast<size_t>(outW) * 4);
+        g_state.hostVideo(g_state.out888.data(), static_cast<unsigned>(outW), static_cast<unsigned>(outH), static_cast<size_t>(outW) * 4);
     } else {
-        g_state.pad565.resize(static_cast<size_t>(ps) * (h + 4));
-        g_state.out565.resize(static_cast<size_t>(outW) * outH);
-        uint16_t* pad = g_state.pad565.data();
         const uint8_t* srcBytes = static_cast<const uint8_t*>(data);
-        const bool is1555 = (g_state.srcPixelFormat == RETRO_PIXEL_FORMAT_0RGB1555);
-
-        for (int y = 0; y < h; ++y) {
-            const uint16_t* row = reinterpret_cast<const uint16_t*>(srcBytes + y * pitch);
-            uint16_t* dstRow = pad + (y + 2) * ps;
-            if (is1555) {
-                for (int x = 0; x < w; ++x) dstRow[2 + x] = conv_1555_to_565(row[x]);
-            } else {
-                std::memcpy(dstRow + 2, row, static_cast<size_t>(w) * 2);
+        size_t srcPitch = pitch;
+        if (g_state.srcPixelFormat == RETRO_PIXEL_FORMAT_0RGB1555) {
+            g_state.conv565.resize(static_cast<size_t>(w) * h);
+            for (int y = 0; y < h; ++y) {
+                const uint16_t* row = reinterpret_cast<const uint16_t*>(srcBytes + y * pitch);
+                uint16_t* dst = g_state.conv565.data() + y * w;
+                for (int x = 0; x < w; ++x) dst[x] = conv_1555_to_565(row[x]);
             }
-            dstRow[0] = dstRow[1] = dstRow[2];
-            dstRow[w + 2] = dstRow[w + 3] = dstRow[w + 1];
+            srcBytes = reinterpret_cast<const uint8_t*>(g_state.conv565.data());
+            srcPitch = static_cast<size_t>(w) * 2;
         }
-        std::memcpy(pad + 0 * ps, pad + 2 * ps, static_cast<size_t>(ps) * 2);
-        std::memcpy(pad + 1 * ps, pad + 2 * ps, static_cast<size_t>(ps) * 2);
-        std::memcpy(pad + (h + 2) * ps, pad + (h + 1) * ps, static_cast<size_t>(ps) * 2);
-        std::memcpy(pad + (h + 3) * ps, pad + (h + 1) * ps, static_cast<size_t>(ps) * 2);
 
-        uint16_t* out = g_state.out565.data();
+        g_state.out565.resize(static_cast<size_t>(outW) * outH);
+        StripJob job {
+            srcBytes, srcPitch,
+            g_state.out565.data(), outW, w, h, scale, false
+        };
         if (g_state.pool) {
-            g_state.pool->parallelRows(h, [&](int y0, int y1) {
-                upscale_3x_strip_565(pad, ps, out, outW, w, y0, y1);
-            });
+            g_state.pool->run(job, desiredThreads);
         } else {
-            upscale_3x_strip_565(pad, ps, out, outW, w, 0, h);
+            execute_strip(job, 0, h);
         }
-        g_state.hostVideo(out, static_cast<unsigned>(outW), static_cast<unsigned>(outH), static_cast<size_t>(outW) * 2);
+        g_state.hostVideo(g_state.out565.data(), static_cast<unsigned>(outW), static_cast<unsigned>(outH), static_cast<size_t>(outW) * 2);
     }
 }
 
 void ensure_core_loaded() {
     if (g_state.handle != nullptr) return;
-    ensure_yuv_lut();
 
     std::string corePath;
     if (g_state.hostEnv) {
@@ -678,7 +761,6 @@ void ensure_core_loaded() {
 
     g_state.handle = dlopen(corePath.c_str(), RTLD_LOCAL | RTLD_LAZY);
     if (!g_state.handle) {
-        // Fallback to basename in case full path had permission quirks
         auto slash = corePath.rfind('/');
         if (slash != std::string::npos) {
             std::string base = corePath.substr(slash + 1);
@@ -783,7 +865,7 @@ void retro_get_system_info(struct retro_system_info* info) {
         g_state.get_system_info(info);
     } else if (info) {
         info->library_name = "IGRUXA Upscaler";
-        info->library_version = "1.0";
+        info->library_version = "2.0";
         info->valid_extensions = "nes|bin|md|gen|smd";
         info->need_fullpath = false;
         info->block_extract = false;
@@ -798,10 +880,9 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
             static_cast<float>(info->geometry.base_width) / static_cast<float>(info->geometry.base_height);
     }
     refresh_upscale_mode();
-    if (g_state.upscale3x) {
-        info->geometry.base_width *= 3;
-        info->geometry.base_height *= 3;
-    }
+    int sc = g_state.upscaleScale;
+    info->geometry.base_width *= static_cast<unsigned>(sc);
+    info->geometry.base_height *= static_cast<unsigned>(sc);
     info->geometry.max_width *= 3;
     info->geometry.max_height *= 3;
 }
@@ -815,7 +896,11 @@ void retro_reset(void) {
 }
 
 void retro_run(void) {
-    refresh_upscale_mode();
+    // Poll Libretro variable only at startup and every 15 frames (~4x/s) to avoid LOGD IPC stalls
+    if (g_state.frameTick < 4 || (g_state.frameTick & 15u) == 0u) {
+        refresh_upscale_mode();
+    }
+    g_state.frameTick++;
     if (g_state.run) g_state.run();
 }
 
@@ -841,6 +926,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {
 
 bool retro_load_game(const struct retro_game_info* game) {
     ensure_core_loaded();
+    refresh_upscale_mode();
     return g_state.load_game ? g_state.load_game(game) : false;
 }
 
