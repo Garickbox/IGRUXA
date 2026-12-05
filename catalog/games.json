@@ -1,7 +1,29 @@
 {
-  "version": 2,
+  "version": 3,
   "title": "IGRUXA RU Classic & Homebrew Catalog",
   "games": [
+    {
+      "id": "pack_dendy_71",
+      "title": "Сборник Денди: 69 хитов (NES)",
+      "system": "nes",
+      "genre": "Сборник · 69 игр (ZIP)",
+      "sizeKb": 8832,
+      "description": "Полная коллекция классики 8-Bit: Battle City, Tank 1990, Contra, Super Contra, Battletoads, Chip & Dale 1-2, Mario 1-3, TMNT, Mega Man 1-6, DuckTales 2, Felix.",
+      "fileName": "Dendy_Games_71.zip",
+      "url": "https://gameroms.ru/images/GAMES-Sborniki/Dendy_Games_71.zip",
+      "fallbackUrl": "https://github.com/Garickbox/IGRUXA/releases/download/catalog-packs/Dendy_Games_71.zip"
+    },
+    {
+      "id": "pack_sega_107",
+      "title": "Сборник Sega Mega Drive: 105 хитов",
+      "system": "md",
+      "genre": "Сборник · 105 игр (ZIP)",
+      "sizeKb": 101325,
+      "description": "Полная коллекция 16-Bit: Mortal Kombat 1-3 / II Unlimited, Streets of Rage 1-3, Comix Zone, Dune RUS, Aladdin, Lion King, Sonic 1-3, Earthworm Jim, Contra Hard Corps.",
+      "fileName": "Sega_Games_107.zip",
+      "url": "https://gameroms.ru/images/GAMES-Sborniki/Sega_Games_107.zip",
+      "fallbackUrl": "https://github.com/Garickbox/IGRUXA/releases/download/catalog-packs/Sega_Games_107.zip"
+    },
     {
       "id": "md_ultimate_tetris",
       "title": "Ultimate Tetris (Sega)",

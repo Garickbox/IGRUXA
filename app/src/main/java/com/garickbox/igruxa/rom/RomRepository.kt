@@ -2,15 +2,19 @@ package com.garickbox.igruxa.rom
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.garickbox.igruxa.core.ConsoleSystem
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 data class RomEntry(
@@ -102,13 +106,13 @@ class RomRepository(private val context: Context) {
 
         return input.use { stream ->
             if (ext == "zip") {
-                extractAllSupportedRomsFromZip(stream)
+                extractAllSupportedRomsFromZipStream(stream)
             } else {
                 val system = ConsoleSystem.fromExtension(ext)
                     ?: error("Неподдерживаемый формат .$ext")
                 val bytes = stream.readBytes()
                 if (bytes.isEmpty()) error("Файл пуст")
-                listOf(persistRomBytes(displayName, bytes, system))
+                persistBatch(listOf(Triple(displayName, bytes, system)))
             }
         }
     }
@@ -163,23 +167,74 @@ class RomRepository(private val context: Context) {
         return count
     }
 
+    fun importFromFile(fileName: String, file: File): Result<List<RomEntry>> = runCatching {
+        if (!file.exists() || file.length() == 0L) error("Пустой файл")
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext == "zip") {
+            extractAllSupportedRomsFromZipFile(file)
+        } else {
+            val system = ConsoleSystem.fromExtension(ext)
+                ?: error("Неизвестное расширение ROM: .$ext")
+            persistBatch(listOf(Triple(fileName, file.readBytes(), system)))
+        }
+    }
+
     fun importBytes(fileName: String, bytes: ByteArray): Result<RomEntry> = runCatching {
         if (bytes.isEmpty()) error("Пустой ROM")
         val ext = fileName.substringAfterLast('.', "").lowercase()
         if (ext == "zip") {
-            extractAllSupportedRomsFromZip(bytes.inputStream()).first()
+            extractAllSupportedRomsFromZipStream(bytes.inputStream()).first()
         } else {
             val system = ConsoleSystem.fromExtension(ext)
                 ?: error("Неизвестное расширение ROM: .$ext")
-            persistRomBytes(fileName, bytes, system)
+            persistBatch(listOf(Triple(fileName, bytes, system))).first()
         }
     }
 
-    private fun extractAllSupportedRomsFromZip(rawStream: InputStream): List<RomEntry> {
-        val imported = mutableListOf<RomEntry>()
-        ZipInputStream(rawStream).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
+    private fun extractAllSupportedRomsFromZipFile(zipFile: File): List<RomEntry> {
+        // Use ISO_8859_1 on API 24+ so CP866 Russian folder/txt names inside gameroms.ru ZIPs never crash ZipFile
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val batch = mutableListOf<Triple<String, ByteArray, ConsoleSystem>>()
+            ZipFile(zipFile, Charsets.ISO_8859_1).use { zf ->
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory || entry.name.startsWith("__MACOSX")) continue
+                    val baseName = entry.name.substringAfterLast('/')
+                    val entryExt = baseName.substringAfterLast('.', "").lowercase()
+                    val system = ConsoleSystem.fromExtension(entryExt) ?: continue
+                    val romBytes = zf.getInputStream(entry).use { it.readBytes() }
+                    if (romBytes.isNotEmpty()) {
+                        batch += Triple(baseName, romBytes, system)
+                    }
+                }
+            }
+            if (batch.isEmpty()) {
+                error("В архиве .zip не найдено ROM-файлов (.nes, .md, .gen, .bin, .sms, .gg)")
+            }
+            return persistBatch(batch)
+        }
+        return BufferedInputStream(FileInputStream(zipFile), 64 * 1024).use {
+            extractAllSupportedRomsFromZipStream(it)
+        }
+    }
+
+    private fun extractAllSupportedRomsFromZipStream(rawStream: InputStream): List<RomEntry> {
+        val batch = mutableListOf<Triple<String, ByteArray, ConsoleSystem>>()
+        val zis = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            ZipInputStream(BufferedInputStream(rawStream, 64 * 1024), Charsets.ISO_8859_1)
+        } else {
+            ZipInputStream(BufferedInputStream(rawStream, 64 * 1024))
+        }
+        zis.use { stream ->
+            while (true) {
+                val entry = try {
+                    stream.nextEntry
+                } catch (_: IllegalArgumentException) {
+                    // Non-UTF8 entry (e.g. CP866 readme.txt on API 23) after ROMs: stop safely if we already got ROMs
+                    if (batch.isNotEmpty()) break else error("Неподдерживаемая кодировка имён внутри ZIP")
+                } ?: break
+
                 if (!entry.isDirectory && !entry.name.startsWith("__MACOSX")) {
                     val baseName = entry.name.substringAfterLast('/')
                     val entryExt = baseName.substringAfterLast('.', "").lowercase()
@@ -188,57 +243,105 @@ class RomRepository(private val context: Context) {
                         val buffer = ByteArrayOutputStream()
                         val chunk = ByteArray(16 * 1024)
                         var read: Int
-                        while (zis.read(chunk).also { read = it } != -1) {
+                        while (stream.read(chunk).also { read = it } != -1) {
                             buffer.write(chunk, 0, read)
                         }
                         val romBytes = buffer.toByteArray()
                         if (romBytes.isNotEmpty()) {
-                            imported += persistRomBytes(baseName, romBytes, system)
+                            batch += Triple(baseName, romBytes, system)
                         }
                     }
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
+                stream.closeEntry()
             }
         }
-        if (imported.isEmpty()) {
+        if (batch.isEmpty()) {
             error("В архиве .zip не найдено ROM-файлов (.nes, .md, .gen, .bin, .sms, .gg)")
         }
-        return imported
+        return persistBatch(batch)
     }
 
     @Synchronized
-    private fun persistRomBytes(
-        originalName: String,
-        bytes: ByteArray,
-        system: ConsoleSystem
-    ): RomEntry {
-        val safeName = originalName.replace(Regex("[^a-zA-Z0-9._()\\- \\[\\]а-яА-ЯёЁ]"), "_")
-        val hash = sha1Short(bytes)
-        val id = "${system.id}_$hash"
-        val ext = safeName.substringAfterLast('.', system.id)
-        val outFile = File(romsDir, "$id.$ext")
-        if (!outFile.exists() || outFile.length() != bytes.size.toLong()) {
-            outFile.writeBytes(bytes)
+    private fun persistBatch(items: List<Triple<String, ByteArray, ConsoleSystem>>): List<RomEntry> {
+        val now = System.currentTimeMillis()
+        val imported = mutableListOf<RomEntry>()
+        val current = listRoms().toMutableList()
+
+        for ((idx, item) in items.withIndex()) {
+            val (originalName, bytes, system) = item
+            val safeName = originalName.replace(Regex("[^a-zA-Z0-9._()\\- \\[\\]а-яА-ЯёЁ]"), "_")
+            val hash = sha1Short(bytes)
+            val id = "${system.id}_$hash"
+            val ext = safeName.substringAfterLast('.', system.id)
+            val outFile = File(romsDir, "$id.$ext")
+            if (!outFile.exists() || outFile.length() != bytes.size.toLong()) {
+                outFile.writeBytes(bytes)
+            }
+
+            val cleanTitle = resolveCleanTitle(safeName, bytes, system)
+            val stamp = now - idx // keep stable archive order
+            val entry = RomEntry(
+                id = id,
+                title = cleanTitle,
+                fileName = safeName,
+                filePath = outFile.absolutePath,
+                system = system,
+                sizeBytes = bytes.size.toLong(),
+                lastPlayedAt = if (items.size == 1) now else 0L,
+                addedAt = stamp
+            )
+            current.removeAll { it.id == id }
+            imported += entry
         }
 
-        val cleanTitle = safeName.substringBeforeLast('.').ifBlank { "Retro Game" }
-        val now = System.currentTimeMillis()
-        val entry = RomEntry(
-            id = id,
-            title = cleanTitle,
-            fileName = safeName,
-            filePath = outFile.absolutePath,
-            system = system,
-            sizeBytes = bytes.size.toLong(),
-            lastPlayedAt = now,
-            addedAt = now
-        )
+        // Put newly imported games at the top of recently added
+        val merged = imported + current
+        saveIndex(merged)
+        return imported
+    }
 
-        val list = listRoms().filterNot { it.id == id }.toMutableList()
-        list.add(0, entry)
-        saveIndex(list)
-        return entry
+    private fun resolveCleanTitle(safeName: String, bytes: ByteArray, system: ConsoleSystem): String {
+        val rawStem = safeName.substringBeforeLast('.').trim()
+        // Numeric Sega files like 24308.gen / 63.gen -> read official ROM header title
+        if (system == ConsoleSystem.SEGA_MD && rawStem.all { it.isDigit() } && bytes.size >= 0x180) {
+            val headerTitle = readSegaHeaderTitle(bytes)
+            if (headerTitle != null) return headerTitle
+        }
+
+        var title = rawStem
+            .replace(Regex("^(?:\\d{1,12}_)+"), "")
+            .replace(Regex("_?onlain-igrok\\.rf_?", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("_?playes\\.ru_?", RegexOption.IGNORE_CASE), " ")
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+
+        if (title.all { it.isDigit() } && system == ConsoleSystem.SEGA_MD && bytes.size >= 0x180) {
+            readSegaHeaderTitle(bytes)?.let { return it }
+        }
+        if (title.all { it.isDigit() } || title.isBlank()) {
+            return if (rawStem.isNotBlank()) "Retro Game ($rawStem)" else "Retro Game"
+        }
+        return title.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+
+    private fun readSegaHeaderTitle(bytes: ByteArray): String? {
+        fun decodeRange(start: Int, end: Int): String? {
+            if (bytes.size < end) return null
+            val raw = bytes.copyOfRange(start, end)
+                .map { b -> val c = b.toInt() and 0xFF; if (c in 32..126) c.toChar() else ' ' }
+                .joinToString("")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+            val letters = raw.count { it.isLetter() }
+            if (letters < 4) return null
+            return raw.lowercase().split(' ').filter { it.isNotEmpty() }.joinToString(" ") { w ->
+                if (w == "ii" || w == "iii" || w == "iv" || w == "3d") w.uppercase()
+                else w.replaceFirstChar { it.titlecase() }
+            }
+        }
+        return decodeRange(0x150, 0x180) ?: decodeRange(0x120, 0x150)
     }
 
     private fun saveIndex(list: List<RomEntry>) {

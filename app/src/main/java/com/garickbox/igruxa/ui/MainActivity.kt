@@ -33,6 +33,7 @@ import com.garickbox.igruxa.rom.RomRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -292,13 +293,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         val srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        srcFeatured = UiKit.makeHardwareButton(this, "Классика", textSizeSp = 11f, padH = 6, padV = 7).apply {
+        srcFeatured = UiKit.makeHardwareButton(this, "Сборники / Хиты", textSizeSp = 11f, padH = 6, padV = 7).apply {
             setOnClickListener { loadCatalog(CatalogSource.FEATURED) }
         }
-        srcNesFull = UiKit.makeHardwareButton(this, "NES (80+)", textSizeSp = 11f, padH = 6, padV = 7).apply {
+        srcNesFull = UiKit.makeHardwareButton(this, "NES (150+)", textSizeSp = 11f, padH = 6, padV = 7).apply {
             setOnClickListener { loadCatalog(CatalogSource.NES_FULL) }
         }
-        srcSegaFull = UiKit.makeHardwareButton(this, "Sega (60+)", textSizeSp = 11f, padH = 6, padV = 7).apply {
+        srcSegaFull = UiKit.makeHardwareButton(this, "Sega (160+)", textSizeSp = 11f, padH = 6, padV = 7).apply {
             setOnClickListener { loadCatalog(CatalogSource.SEGA_FULL) }
         }
         srcCustom = UiKit.makeHardwareButton(this, "Свой репо", textSizeSp = 11f, padH = 6, padV = 7).apply {
@@ -390,7 +391,13 @@ class MainActivity : AppCompatActivity() {
         )
 
         catalogAdapter = CatalogAdapter(
-            isDownloaded = { game -> findDownloadedMatch(game) != null },
+            isDownloaded = { game ->
+                if (game.isPack) {
+                    getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("pack_${game.id}", false)
+                } else {
+                    findDownloadedMatch(game) != null
+                }
+            },
             isDownloading = { game -> downloadingId == game.id },
             getProgress = { downloadPercent },
             onDownloadOrPlay = { game -> handleCatalogAction(game, toTv = false) },
@@ -526,15 +533,18 @@ class MainActivity : AppCompatActivity() {
         return allLocalRoms.firstOrNull { rom ->
             rom.system == game.system &&
                 (rom.fileName.equals(game.fileName, ignoreCase = true) ||
-                    rom.fileName.substringBeforeLast('.').equals(targetBase, ignoreCase = true))
+                    rom.fileName.substringBeforeLast('.').equals(targetBase, ignoreCase = true) ||
+                    rom.title.equals(game.title, ignoreCase = true))
         }
     }
 
     private fun handleCatalogAction(game: CatalogGame, toTv: Boolean) {
-        val existing = findDownloadedMatch(game)
-        if (existing != null) {
-            if (toTv) launchTv(existing) else launchPhone(existing)
-            return
+        if (!game.isPack) {
+            val existing = findDownloadedMatch(game)
+            if (existing != null) {
+                if (toTv) launchTv(existing) else launchPhone(existing)
+                return
+            }
         }
         if (downloadingId != null) {
             Toast.makeText(this, "Дождись окончания текущей загрузки", Toast.LENGTH_SHORT).show()
@@ -544,30 +554,65 @@ class MainActivity : AppCompatActivity() {
         downloadingId = game.id
         downloadPercent = 0
         catalogAdapter.notifyDataSetChanged()
-        catalogStatusText.text = "Скачиваем ${game.title}..."
+        catalogStatusText.text = if (game.isPack) {
+            "Скачиваем сборник «${game.title}»..."
+        } else {
+            "Скачиваем ${game.title}..."
+        }
 
         lifecycleScope.launch {
-            val dlRes = GameCatalogClient.downloadRom(game.downloadUrl) { pct ->
+            val tmpFile = File(cacheDir, "dl_${game.id}_${System.currentTimeMillis()}.tmp")
+            val dlRes = GameCatalogClient.downloadToFile(
+                primaryUrl = game.downloadUrl,
+                fallbackUrl = game.fallbackUrl,
+                destFile = tmpFile
+            ) { pct ->
                 runOnUiThread {
-                    downloadPercent = pct
-                    catalogAdapter.notifyDataSetChanged()
+                    if (downloadPercent != pct) {
+                        downloadPercent = pct
+                        catalogAdapter.notifyDataSetChanged()
+                    }
                 }
             }
-            dlRes.onSuccess { bytes ->
-                repo.importBytes(game.fileName, bytes)
-                    .onSuccess { entry ->
-                        downloadingId = null
-                        refreshLibrary()
+            dlRes.onSuccess { downloadedFile ->
+                if (game.isPack) {
+                    runOnUiThread { catalogStatusText.text = "Распаковываем игры из архива..." }
+                }
+                val importRes = withContext(Dispatchers.IO) {
+                    try {
+                        repo.importFromFile(game.fileName, downloadedFile)
+                    } finally {
+                        downloadedFile.delete()
+                    }
+                }
+                importRes.onSuccess { entries ->
+                    downloadingId = null
+                    if (game.isPack) {
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("pack_${game.id}", true).apply()
+                    }
+                    refreshLibrary()
+                    if (game.isPack || entries.size > 1) {
+                        catalogStatusText.text = "Готово! Добавлено игр: ${entries.size}"
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Сборник установлен: добавлено ${entries.size} игр!",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        switchMainTab(MainTab.MY_GAMES)
+                        setFilter(game.system)
+                    } else {
+                        val entry = entries.first()
                         catalogStatusText.text = "Готово: ${entry.title}"
                         if (toTv) launchTv(entry) else launchPhone(entry)
                     }
-                    .onFailure { err ->
-                        downloadingId = null
-                        catalogAdapter.notifyDataSetChanged()
-                        catalogStatusText.text = "Ошибка импорта: ${err.message}"
-                        Toast.makeText(this@MainActivity, "Ошибка ROM: ${err.message}", Toast.LENGTH_LONG).show()
-                    }
+                }.onFailure { err ->
+                    downloadingId = null
+                    catalogAdapter.notifyDataSetChanged()
+                    catalogStatusText.text = "Ошибка распаковки: ${err.message}"
+                    Toast.makeText(this@MainActivity, "Ошибка ROM: ${err.message}", Toast.LENGTH_LONG).show()
+                }
             }.onFailure { err ->
+                tmpFile.delete()
                 downloadingId = null
                 catalogAdapter.notifyDataSetChanged()
                 catalogStatusText.text = "Ошибка сети: ${err.message}"
@@ -806,13 +851,26 @@ class MainActivity : AppCompatActivity() {
             holder.badge.text = game.system.badge
             holder.badge.background = makeSystemTagBg(holder.badge.context, game.system)
             holder.title.text = game.title
-            holder.meta.text = if (game.sizeKb > 0) "${game.sizeKb} КБ" else game.genre
+            holder.meta.text = when {
+                game.sizeKb >= 1024 -> String.format("%.1f МБ", game.sizeKb / 1024.0)
+                game.sizeKb > 0 -> "${game.sizeKb} КБ"
+                else -> game.genre
+            }
             holder.desc.text = "${game.genre} · ${game.description}"
+            holder.tvBtn.visibility = if (game.isPack) View.GONE else View.VISIBLE
 
             when {
                 loading -> {
                     holder.actionBtn.text = "ЗАГРУЗКА ${getProgress()}%"
                     UiKit.styleHardwareButton(holder.actionBtn, true, "#2A2010", UiKit.AMBER, "#FDE68A")
+                }
+                game.isPack && downloaded -> {
+                    holder.actionBtn.text = "УСТАНОВЛЕН · ОБНОВИТЬ"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#133528", UiKit.EMERALD, "#D1FAE5")
+                }
+                game.isPack -> {
+                    holder.actionBtn.text = "СКАЧАТЬ СБОРНИК В БИБЛИОТЕКУ"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#1E2536", UiKit.AMBER, "#FDE68A")
                 }
                 downloaded -> {
                     holder.actionBtn.text = "ИГРАТЬ"

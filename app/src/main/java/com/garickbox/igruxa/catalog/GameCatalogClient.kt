@@ -6,14 +6,17 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
 enum class CatalogSource(val label: String) {
-    FEATURED("Хиты и классика"),
-    NES_FULL("Все 8-Bit (80+)"),
-    SEGA_FULL("Все 16-Bit (60+)"),
+    FEATURED("Хиты и сборники"),
+    NES_FULL("Все 8-Bit"),
+    SEGA_FULL("Все 16-Bit"),
     CUSTOM("Свой GitHub")
 }
 
@@ -25,13 +28,19 @@ data class CatalogGame(
     val sizeKb: Int,
     val description: String,
     val fileName: String,
-    val downloadUrl: String
-)
+    val downloadUrl: String,
+    val fallbackUrl: String? = null
+) {
+    val isPack: Boolean
+        get() = fileName.endsWith(".zip", ignoreCase = true)
+}
 
 object GameCatalogClient {
 
     const val DEFAULT_FEATURED_URL =
         "https://raw.githubusercontent.com/Garickbox/IGRUXA/main/catalog/games.json"
+    private const val GITHUB_PACK_INDEX_URL =
+        "https://github.com/Garickbox/IGRUXA/releases/download/catalog-packs/pack_games.json"
     private const val RETROBREWS_NES_API =
         "https://api.github.com/repos/retrobrews/nes-games/contents/"
     private const val RETROBREWS_MD_API =
@@ -54,19 +63,39 @@ object GameCatalogClient {
                 }
 
                 CatalogSource.NES_FULL -> {
-                    parseGitHubRepoContents(
-                        httpGetText(RETROBREWS_NES_API),
-                        defaultSystem = ConsoleSystem.NES,
-                        genreLabel = "8-Bit Архив"
-                    )
+                    val packItems = runCatching {
+                        parseCatalogJson(httpGetText(GITHUB_PACK_INDEX_URL))
+                            .filter { it.system == ConsoleSystem.NES }
+                    }.getOrDefault(emptyList())
+                    val retroItems = runCatching {
+                        parseGitHubRepoContents(
+                            httpGetText(RETROBREWS_NES_API),
+                            defaultSystem = ConsoleSystem.NES,
+                            genreLabel = "8-Bit Архив"
+                        )
+                    }.getOrDefault(emptyList())
+                    if (packItems.isEmpty() && retroItems.isEmpty()) {
+                        error("Не удалось загрузить 8-Bit каталог")
+                    }
+                    (packItems + retroItems).distinctBy { it.fileName.lowercase() }
                 }
 
                 CatalogSource.SEGA_FULL -> {
-                    parseGitHubRepoContents(
-                        httpGetText(RETROBREWS_MD_API),
-                        defaultSystem = ConsoleSystem.SEGA_MD,
-                        genreLabel = "16-Bit Архив"
-                    )
+                    val packItems = runCatching {
+                        parseCatalogJson(httpGetText(GITHUB_PACK_INDEX_URL))
+                            .filter { it.system == ConsoleSystem.SEGA_MD }
+                    }.getOrDefault(emptyList())
+                    val retroItems = runCatching {
+                        parseGitHubRepoContents(
+                            httpGetText(RETROBREWS_MD_API),
+                            defaultSystem = ConsoleSystem.SEGA_MD,
+                            genreLabel = "16-Bit Архив"
+                        )
+                    }.getOrDefault(emptyList())
+                    if (packItems.isEmpty() && retroItems.isEmpty()) {
+                        error("Не удалось загрузить 16-Bit каталог")
+                    }
+                    (packItems + retroItems).distinctBy { it.fileName.lowercase() }
                 }
 
                 CatalogSource.CUSTOM -> {
@@ -80,6 +109,88 @@ object GameCatalogClient {
         }
     }
 
+    suspend fun downloadToFile(
+        primaryUrl: String,
+        fallbackUrl: String? = null,
+        destFile: File,
+        onProgress: ((percent: Int) -> Unit)? = null
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val urls = listOfNotNull(primaryUrl, fallbackUrl?.takeIf { it.isNotBlank() && it != primaryUrl })
+        var lastError: Throwable? = null
+        for (url in urls) {
+            val res = runCatching {
+                downloadSingleUrlToFile(url, destFile, onProgress)
+                destFile
+            }
+            if (res.isSuccess) return@withContext res
+            lastError = res.exceptionOrNull()
+        }
+        Result.failure(lastError ?: IllegalStateException("Не удалось скачать файл"))
+    }
+
+    private fun downloadSingleUrlToFile(
+        url: String,
+        destFile: File,
+        onProgress: ((percent: Int) -> Unit)?
+    ) {
+        var currentUrl = url
+        var redirects = 0
+        while (redirects < 6) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 45000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) IGRUXA/1.8")
+                setRequestProperty("Accept", "*/*")
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val next = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (next.isNullOrBlank()) error("Пустой редирект ($code)")
+                currentUrl = next
+                redirects++
+                continue
+            }
+            if (code !in 200..299) {
+                conn.disconnect()
+                error("HTTP $code при скачивании ROM")
+            }
+
+            val total = (conn.getHeaderField("Content-Length")?.toLongOrNull() ?: conn.contentLength.toLong())
+                .coerceAtLeast(0L)
+            destFile.parentFile?.mkdirs()
+            val buf = ByteArray(32 * 1024)
+            var downloaded = 0L
+            var lastPct = -1
+            try {
+                BufferedInputStream(conn.inputStream).use { input ->
+                    BufferedOutputStream(FileOutputStream(destFile), 64 * 1024).use { output ->
+                        var read: Int
+                        while (input.read(buf).also { read = it } != -1) {
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            if (total > 0L) {
+                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress?.invoke(pct)
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                conn.disconnect()
+            }
+            if (!destFile.exists() || destFile.length() == 0L) {
+                error("Скачанный файл пуст")
+            }
+            return
+        }
+        error("Слишком много перенаправлений")
+    }
+
     suspend fun downloadRom(
         url: String,
         onProgress: ((percent: Int) -> Unit)? = null
@@ -87,12 +198,12 @@ object GameCatalogClient {
         runCatching {
             var currentUrl = url
             var redirects = 0
-            while (redirects < 5) {
+            while (redirects < 6) {
                 val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10000
                     readTimeout = 20000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "IGRUXA-Android/1.1")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) IGRUXA/1.8")
                 }
                 val code = conn.responseCode
                 if (code in 300..399) {
@@ -161,6 +272,7 @@ object GameCatalogClient {
             val obj = arr.getJSONObject(i)
             val fileName = obj.getString("fileName")
             val url = obj.getString("url")
+            val fallback = obj.optString("fallbackUrl", "").takeIf { it.isNotBlank() }
             val sys = ConsoleSystem.fromId(obj.optString("system"))
             list += CatalogGame(
                 id = obj.optString("id", "${sys.id}_$i"),
@@ -170,7 +282,8 @@ object GameCatalogClient {
                 sizeKb = obj.optInt("sizeKb", 0),
                 description = obj.optString("description", fileName),
                 fileName = fileName,
-                downloadUrl = url
+                downloadUrl = url,
+                fallbackUrl = fallback
             )
         }
         return list
@@ -218,8 +331,9 @@ object GameCatalogClient {
     private fun httpGetText(url: String): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 9000
-            readTimeout = 12000
-            setRequestProperty("User-Agent", "IGRUXA-Android/1.1")
+            readTimeout = 15000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) IGRUXA/1.8")
             setRequestProperty("Accept", "application/json")
         }
         try {
@@ -236,6 +350,28 @@ object GameCatalogClient {
     private const val BUILTIN_FEATURED_JSON = """
 {
   "games": [
+    {
+      "id": "pack_dendy_71",
+      "title": "Сборник Денди: 69 хитов (NES)",
+      "system": "nes",
+      "genre": "Сборник · 69 игр (ZIP)",
+      "sizeKb": 8832,
+      "description": "Полная коллекция классики 8-Bit: Battle City, Tank 1990, Contra, Battletoads, Chip & Dale 1-2, Mario 1-3, TMNT, Mega Man 1-6.",
+      "fileName": "Dendy_Games_71.zip",
+      "url": "https://gameroms.ru/images/GAMES-Sborniki/Dendy_Games_71.zip",
+      "fallbackUrl": "https://github.com/Garickbox/IGRUXA/releases/download/catalog-packs/Dendy_Games_71.zip"
+    },
+    {
+      "id": "pack_sega_107",
+      "title": "Сборник Sega Mega Drive: 105 хитов",
+      "system": "md",
+      "genre": "Сборник · 105 игр (ZIP)",
+      "sizeKb": 101325,
+      "description": "Полная коллекция 16-Bit: Mortal Kombat 1-3 / II Unlimited, Streets of Rage 1-3, Comix Zone, Dune RUS, Aladdin, Sonic 1-3, Earthworm Jim.",
+      "fileName": "Sega_Games_107.zip",
+      "url": "https://gameroms.ru/images/GAMES-Sborniki/Sega_Games_107.zip",
+      "fallbackUrl": "https://github.com/Garickbox/IGRUXA/releases/download/catalog-packs/Sega_Games_107.zip"
+    },
     {
       "id": "md_ultimate_tetris",
       "title": "Ultimate Tetris (Sega)",

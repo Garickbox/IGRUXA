@@ -1,0 +1,144 @@
+name: Mirror Catalog Packs to GitHub Release
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'catalog/games.json'
+      - '.github/workflows/sync-packs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-packs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if catalog-packs release already exists
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view catalog-packs -R "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download, clean, and mirror ROM packs & individual ROMs to GitHub Release
+        if: steps.check.outputs.exists != 'true' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/packs /tmp/assets
+          curl -fSL -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Dendy_Games_71.zip" -o /tmp/packs/Dendy_Games_71.zip
+          curl -fSL -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Sega_Games_107.zip" -o /tmp/packs/Sega_Games_107.zip
+
+          python3 - <<'PY'
+          import json, os, re, zipfile
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          base_url = f"https://github.com/{repo}/releases/download/catalog-packs"
+          out_dir = "/tmp/assets"
+          games = []
+
+          def read_sega_hdr(data):
+              if len(data) < 0x180:
+                  return None
+              for start, end in ((0x150, 0x180), (0x120, 0x150)):
+                  raw = "".join(chr(b) if 32 <= b <= 126 else " " for b in data[start:end])
+                  raw = re.sub(r"\s{2,}", " ", raw).strip()
+                  if sum(c.isalpha() for c in raw) >= 4:
+                      words = []
+                      for w in raw.lower().split():
+                          if w in ("ii", "iii", "iv", "3d"):
+                              words.append(w.upper())
+                          else:
+                              words.append(w.capitalize())
+                      return " ".join(words)
+              return None
+
+          def clean_title(stem, data, sys_id):
+              if sys_id == "md" and stem.isdigit():
+                  hdr = read_sega_hdr(data)
+                  if hdr:
+                      return hdr
+              t = re.sub(r"^(?:\d{1,12}_)+", "", stem)
+              t = re.sub(r"_?onlain-igrok\.rf_?", " ", t, flags=re.I)
+              t = re.sub(r"_?playes\.ru_?", " ", t, flags=re.I)
+              t = t.replace("_", " ").replace("-", " ")
+              t = re.sub(r"\s{2,}", " ", t).strip()
+              if t.isdigit() and sys_id == "md":
+                  hdr = read_sega_hdr(data)
+                  if hdr:
+                      return hdr
+              if not t or t.isdigit():
+                  return f"Retro Game ({stem})"
+              return t[0].upper() + t[1:]
+
+          def safe_asset_name(sys_id, title, ext):
+              slug = re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("_.")
+              if not slug:
+                  slug = "game"
+              return f"{sys_id}__{slug}.{ext}"
+
+          packs = [
+              ("nes", "/tmp/packs/Dendy_Games_71.zip", "Dendy_Games_71.zip", ("nes",)),
+              ("md",  "/tmp/packs/Sega_Games_107.zip", "Sega_Games_107.zip", ("gen", "bin", "md", "smd")),
+          ]
+
+          seen_assets = set()
+          for sys_id, zip_path, clean_zip_name, exts in packs:
+              clean_zip_out = os.path.join(out_dir, clean_zip_name)
+              with zipfile.ZipFile(zip_path, "r") as zin, zipfile.ZipFile(clean_zip_out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+                  for info in zin.infolist():
+                      if info.is_dir() or "__MACOSX" in info.filename:
+                          continue
+                      base = info.filename.rsplit("/", 1)[-1]
+                      if "." not in base:
+                          continue
+                      stem, ext = base.rsplit(".", 1)
+                      ext_l = ext.lower()
+                      if ext_l not in exts:
+                          continue
+                      data = zin.read(info.filename)
+                      if not data:
+                          continue
+                      title = clean_title(stem, data, sys_id)
+                      asset = safe_asset_name(sys_id, title, ext_l)
+                      idx = 2
+                      while asset.lower() in seen_assets:
+                          asset = safe_asset_name(sys_id, f"{title}_{idx}", ext_l)
+                          idx += 1
+                      seen_assets.add(asset.lower())
+
+                      # Write clean UTF-8 entry in repacked ZIP AND standalone asset for 1-click download
+                      zout.writestr(f"{title}.{ext_l}", data)
+                      with open(os.path.join(out_dir, asset), "wb") as f:
+                          f.write(data)
+
+                      games.append({
+                          "id": f"pack_{sys_id}_{len(games)}",
+                          "title": title,
+                          "system": sys_id,
+                          "genre": "Сборник Денди (GitHub)" if sys_id == "nes" else "Сборник Sega (GitHub)",
+                          "sizeKb": max(1, len(data) // 1024),
+                          "description": f"{title} · прямое скачивание с GitHub ({repo})",
+                          "fileName": asset,
+                          "url": f"{base_url}/{asset}"
+                      })
+
+          with open(os.path.join(out_dir, "pack_games.json"), "w", encoding="utf-8") as f:
+              json.dump({"version": 1, "games": games}, f, ensure_ascii=False, indent=2)
+          print(f"Prepared {len(games)} individual ROMs + 2 clean ZIP packs.")
+          PY
+
+          if ! gh release view catalog-packs -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create catalog-packs \
+              -R "${{ github.repository }}" \
+              --title "IGRUXA Catalog ROM Packs (69 NES + 105 Sega)" \
+              --notes "Зеркало сборников Dendy (69 игр) и Sega Mega Drive (105 игр) для встроенного каталога IGRUXA."
+          fi
+          gh release upload catalog-packs /tmp/assets/* -R "${{ github.repository }}" --clobber
