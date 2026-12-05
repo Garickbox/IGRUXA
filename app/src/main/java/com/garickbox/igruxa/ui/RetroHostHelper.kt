@@ -40,18 +40,28 @@ enum class ShaderPreset(
     ),
     CUT3(
         id = "cut3",
-        label = "HD Апскейл Ultra (CUT3 · для 55\" ТВ)",
-        description = "Сглаживает «лесенку» пикселей без мыла — лучший вариант для большого ТВ"
+        label = "HD Апскейл Ultra (CUT3 · Телефон)",
+        description = "Максимум качества: сглаживает «лесенку» пикселей без мыла (тяжёлый для ТВ)"
+    ),
+    CUT3_TV(
+        id = "cut3_tv",
+        label = "HD Апскейл Lite (CUT3-TV · для ТВ)",
+        description = "Облегчённый CUT3 (без динамик-бленда и короче поиск граней) — лучше в 720p/540p"
     ),
     CUT2(
         id = "cut2",
-        label = "HD Апскейл Быстрый (CUT2 · для ТВ)",
-        description = "Оптимизированный чёткий апскейл 60 FPS для Android TV и приставок"
+        label = "HD Апскейл (CUT2)",
+        description = "Двухпроходный апскейл 60 FPS — средний по нагрузке на GPU"
+    ),
+    CUT_TV(
+        id = "cut_tv",
+        label = "Апскейл Быстрый (CUT-TV · для ТВ)",
+        description = "Быстрый однопроходный апскейл без тяжёлых вычислений — 60 FPS даже на слабом ТВ"
     ),
     CUT1(
         id = "cut1",
-        label = "Апскейл Лёгкий (CUT1)",
-        description = "Базовое улучшение контуров спрайтов с минимальной нагрузкой на GPU"
+        label = "Апскейл Базовый (CUT1)",
+        description = "Классический 1-проходный CUT с динамическим сглаживанием"
     ),
     CRT(
         id = "crt",
@@ -66,13 +76,27 @@ enum class ShaderPreset(
     DEFAULT(
         id = "default",
         label = "Мягкое сглаживание",
-        description = "Классическая линейная фильтрация изображения"
+        description = "Классическая линейная фильтрация изображения (почти 0% нагрузки на GPU)"
     );
 
     fun toConfig(): ShaderConfig = when (this) {
         SHARP -> ShaderConfig.Sharp
         CUT3 -> ShaderConfig.CUT3()
+        CUT3_TV -> ShaderConfig.CUT3(
+            useDynamicBlend = false,
+            staticSharpness = 0.72f,
+            edgeUseFastLuma = true,
+            softEdgesSharpening = false,
+            hardEdgesSearchMaxDistance = 2
+        )
         CUT2 -> ShaderConfig.CUT2()
+        CUT_TV -> ShaderConfig.CUT(
+            useDynamicBlend = false,
+            staticSharpness = 0.80f,
+            edgeUseFastLuma = true,
+            edgeMinValue = 0.04f,
+            edgeMinContrast = 1.85f
+        )
         CUT1 -> ShaderConfig.CUT()
         CRT -> ShaderConfig.CRT
         LCD -> ShaderConfig.LCD
@@ -81,6 +105,41 @@ enum class ShaderPreset(
 
     companion object {
         fun fromId(id: String?, fallback: ShaderPreset = SHARP): ShaderPreset =
+            entries.firstOrNull { it.id == id } ?: fallback
+    }
+}
+
+enum class TvRenderScale(
+    val id: String,
+    val maxHeight: Int,
+    val shortLabel: String,
+    val label: String,
+    val description: String
+) {
+    P720(
+        id = "720p",
+        maxHeight = 720,
+        shortLabel = "720p (Турбо)",
+        label = "720p · Турбо-режим для ТВ (рекомендуется)",
+        description = "Шейдер рисуется в 1280×720, ТВ сам тянет на 1080p/4K — видеочип разгружен в 2–9 раз"
+    ),
+    P540(
+        id = "540p",
+        maxHeight = 540,
+        shortLabel = "540p (Макс. FPS)",
+        label = "540p · Максимум FPS (тянет CUT3-TV на ТВ)",
+        description = "Буфер ~960×540 (всё ещё в 2.4× чётче 224p игры) — минимум нагрузки на слабый GPU"
+    ),
+    NATIVE(
+        id = "native",
+        maxHeight = 0,
+        shortLabel = "Авто (1080p/4K)",
+        label = "Полное разрешение ТВ (1080p / 4K)",
+        description = "Без уменьшения буфера — чёткая сетка CRT/LCD, но тяжёлые шейдеры будут тормозить"
+    );
+
+    companion object {
+        fun fromId(id: String?, fallback: TvRenderScale = P720): TvRenderScale =
             entries.firstOrNull { it.id == id } ?: fallback
     }
 }
@@ -140,6 +199,46 @@ object RetroHostHelper {
             }
         }
         return retroView
+    }
+
+    private val appliedSurfaceSizes = java.util.WeakHashMap<GLRetroView, Pair<Int, Int>>()
+
+    fun attachSurfaceScaleListener(
+        retroView: GLRetroView,
+        scaleProvider: () -> TvRenderScale?
+    ) {
+        retroView.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            if (right - left > 0 && bottom - top > 0) {
+                applySurfaceResolution(retroView, scaleProvider())
+            }
+        }
+        retroView.post {
+            applySurfaceResolution(retroView, scaleProvider())
+        }
+    }
+
+    fun applySurfaceResolution(retroView: GLRetroView?, scale: TvRenderScale?) {
+        val rv = retroView ?: return
+        val vw = rv.width
+        val vh = rv.height
+        if (vw <= 0 || vh <= 0) {
+            rv.post { applySurfaceResolution(rv, scale) }
+            return
+        }
+        if (scale == null || scale.maxHeight <= 0 || vh <= scale.maxHeight) {
+            if (appliedSurfaceSizes[rv] != (0 to 0)) {
+                appliedSurfaceSizes[rv] = 0 to 0
+                runCatching { rv.holder.setSizeFromLayout() }
+            }
+            return
+        }
+        val targetH = (scale.maxHeight / 2) * 2
+        val rawW = kotlin.math.round(vw.toFloat() * targetH / vh.toFloat()).toInt().coerceAtLeast(320)
+        val targetW = (rawW / 2) * 2
+        if (appliedSurfaceSizes[rv] != (targetW to targetH)) {
+            appliedSurfaceSizes[rv] = targetW to targetH
+            runCatching { rv.holder.setFixedSize(targetW, targetH) }
+        }
     }
 
     /**
@@ -472,8 +571,35 @@ object RetroHostHelper {
         showDarkActionDialog(
             context = context,
             title = title,
-            subtitle = "На большом ТВ легче всего «Мягкое сглаживание» (без тормозов) · На телефоне топ — CUT3 / CRT",
+            subtitle = "Для ТВ лучше всего: CUT-TV или CUT3-TV + рендер 720p/540p · Для телефона — CUT3",
             accentHex = UiKit.AMBER,
+            options = opts,
+            initialFocusIndex = currentIdx,
+            onDismiss = onDismiss
+        )
+    }
+
+    fun showTvScalePickerDialog(
+        context: Context,
+        current: TvRenderScale,
+        onChosen: (TvRenderScale) -> Unit,
+        onDismiss: (() -> Unit)? = null
+    ) {
+        val all = TvRenderScale.entries
+        val currentIdx = all.indexOf(current).coerceAtLeast(0)
+        val opts = all.map { scale ->
+            DarkMenuOption(
+                label = scale.label,
+                subtitle = scale.description,
+                selected = scale == current,
+                onClick = { onChosen(scale) }
+            )
+        }
+        showDarkActionDialog(
+            context = context,
+            title = "Разрешение рендера на ТВ",
+            subtitle = "Уменьшение буфера до 720p/540p резко снижает нагрузку на видеочип ТВ почти без потери чёткости",
+            accentHex = UiKit.EMERALD,
             options = opts,
             initialFocusIndex = currentIdx,
             onDismiss = onDismiss

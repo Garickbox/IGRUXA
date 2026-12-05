@@ -39,6 +39,7 @@ class TvReceiverActivity : AppCompatActivity() {
     private var retroView: GLRetroView? = null
     private var currentRom: RomEntry? = null
     private var shaderPreset = ShaderPreset.DEFAULT
+    private var tvRenderScale = TvRenderScale.P720
     private var multicastLock: WifiManager.MulticastLock? = null
 
     private var discoveryLoop: ManagedSocketLoop? = null
@@ -69,9 +70,14 @@ class TvReceiverActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         repo = RomRepository(this)
+        val prefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
         shaderPreset = ShaderPreset.fromId(
-            getSharedPreferences("igruxa_prefs", MODE_PRIVATE).getString("tv_shader_preset_v2", ShaderPreset.DEFAULT.id),
+            prefs.getString("tv_shader_preset_v2", ShaderPreset.DEFAULT.id),
             ShaderPreset.DEFAULT
+        )
+        tvRenderScale = TvRenderScale.fromId(
+            prefs.getString("tv_render_scale_v1", TvRenderScale.P720.id),
+            TvRenderScale.P720
         )
         multicastLock = TvProjectionProtocol.acquireMulticastLock(this)
         RetroHostHelper.prepareCutoutFullscreen(this)
@@ -376,6 +382,7 @@ class TvReceiverActivity : AppCompatActivity() {
         )
         retroView = newView
         lifecycle.addObserver(newView)
+        RetroHostHelper.attachSurfaceScaleListener(newView) { tvRenderScale }
         videoContainer.addView(
             newView,
             FrameLayout.LayoutParams(
@@ -442,6 +449,14 @@ class TvReceiverActivity : AppCompatActivity() {
                 onClick = {
                     openingSubDialog = true
                     showTvShaderPicker { resumeGame() }
+                }
+            ),
+            RetroHostHelper.DarkMenuOption(
+                label = "Разрешение шейдера ТВ: ${tvRenderScale.shortLabel}",
+                subtitle = tvRenderScale.description,
+                onClick = {
+                    openingSubDialog = true
+                    showTvScalePicker { resumeGame() }
                 }
             ),
             RetroHostHelper.DarkMenuOption(
@@ -521,6 +536,22 @@ class TvReceiverActivity : AppCompatActivity() {
                     .putString("tv_shader_preset_v2", chosen.id)
                     .apply()
                 retroView?.shader = chosen.toConfig()
+            },
+            onDismiss = onDone
+        )
+    }
+
+    private fun showTvScalePicker(onDone: () -> Unit) {
+        RetroHostHelper.showTvScalePickerDialog(
+            context = this,
+            current = tvRenderScale,
+            onChosen = { chosen ->
+                tvRenderScale = chosen
+                getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("tv_render_scale_v1", chosen.id)
+                    .apply()
+                RetroHostHelper.applySurfaceResolution(retroView, chosen)
             },
             onDismiss = onDone
         )

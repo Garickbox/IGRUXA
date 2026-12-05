@@ -38,6 +38,7 @@ class EmulationActivity : AppCompatActivity() {
         private const val PREFS = "igruxa_prefs"
         private const val KEY_SHADER = "phone_shader_preset_v2"
         private const val KEY_TV_SHADER = "tv_shader_preset_v2"
+        private const val KEY_TV_RENDER_SCALE = "tv_render_scale_v1"
         private const val KEY_SEGA_6BTN = "sega_6btn"
         private const val KEY_HAPTICS_LVL = "haptics_level"
         private const val KEY_ALPHA = "pad_alpha"
@@ -73,6 +74,7 @@ class EmulationActivity : AppCompatActivity() {
     private var editToolbarAtTop = false
     private var shaderPreset = ShaderPreset.CUT3
     private var tvShaderPreset = ShaderPreset.DEFAULT
+    private var tvRenderScale = TvRenderScale.P720
     private var sixButtonSega = true
     private var hapticsLevel = 2
     private var padAlpha = 0.78f
@@ -109,6 +111,7 @@ class EmulationActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         shaderPreset = ShaderPreset.fromId(prefs.getString(KEY_SHADER, ShaderPreset.CUT3.id), ShaderPreset.CUT3)
         tvShaderPreset = ShaderPreset.fromId(prefs.getString(KEY_TV_SHADER, ShaderPreset.DEFAULT.id), ShaderPreset.DEFAULT)
+        tvRenderScale = TvRenderScale.fromId(prefs.getString(KEY_TV_RENDER_SCALE, TvRenderScale.P720.id), TvRenderScale.P720)
         sixButtonSega = prefs.getBoolean(KEY_SEGA_6BTN, true)
         hapticsLevel = prefs.getInt(KEY_HAPTICS_LVL, 2).coerceIn(0, 3)
         padAlpha = prefs.getFloat(KEY_ALPHA, 0.78f)
@@ -199,6 +202,9 @@ class EmulationActivity : AppCompatActivity() {
         )
         retroView = view
         lifecycle.addObserver(view)
+        RetroHostHelper.attachSurfaceScaleListener(view) {
+            if (isTvDevice || tvPresentation != null) tvRenderScale else null
+        }
         // Attach GLRetroView ONCE to videoContainer; never detach/re-attach during phone rotation!
         videoContainer.addView(
             view,
@@ -272,12 +278,14 @@ class EmulationActivity : AppCompatActivity() {
                 activeExternalDisplayId = ext.displayId
                 attachRetroViewToPresentation(ext)
                 retroView?.shader = tvShaderPreset.toConfig()
+                RetroHostHelper.applySurfaceResolution(retroView, tvRenderScale)
                 applyLayoutMode(resources.configuration.orientation)
             }
         } else if (activeExternalDisplayId != null) {
             activeExternalDisplayId = null
             detachPresentation()
             retroView?.shader = (if (isTvDevice) tvShaderPreset else shaderPreset).toConfig()
+            RetroHostHelper.applySurfaceResolution(retroView, if (isTvDevice) tvRenderScale else null)
             applyLayoutMode(resources.configuration.orientation)
         }
     }
@@ -746,9 +754,10 @@ class EmulationActivity : AppCompatActivity() {
             ).apply { bottomMargin = gap })
         }
 
-        // Shader Picker + Alpha row
+        // Shader Picker + Alpha / TV Render Scale row
         val dispRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val activeShader = if (isTvDevice || tvPresentation != null) tvShaderPreset else shaderPreset
+        val useTvDisp = isTvDevice || tvPresentation != null
+        val activeShader = if (useTvDisp) tvShaderPreset else shaderPreset
         val shaderBtn = UiKit.makeHardwareButton(
             this, "Фильтр: ${activeShader.label.substringBefore(" (")}"
         ).apply {
@@ -758,7 +767,20 @@ class EmulationActivity : AppCompatActivity() {
             }
         }
         dispRow.addView(shaderBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
-        if (!isTvDevice) {
+        if (useTvDisp) {
+            val scaleBtn = UiKit.makeHardwareButton(
+                this, "Рендер: ${tvRenderScale.shortLabel}",
+                fillHex = "#133528", strokeHex = UiKit.EMERALD, textHex = "#D1FAE5"
+            ).apply {
+                tag = "tv_scale"
+                setOnClickListener {
+                    showTvScalePicker(activeRom)
+                }
+            }
+            dispRow.addView(scaleBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
+                marginStart = gap
+            })
+        } else {
             val alphaBtn = UiKit.makeHardwareButton(this, "Прозрачность: ${(padAlpha * 100).toInt()}%").apply {
                 tag = "alpha"
                 setOnClickListener {
@@ -972,6 +994,22 @@ class EmulationActivity : AppCompatActivity() {
                 }
                 retroView?.shader = chosen.toConfig()
                 rebuildPauseButtons(activeRom, focusTag = "shader")
+            },
+            onDismiss = {
+                RetroHostHelper.enableImmersiveFullscreen(this)
+            }
+        )
+    }
+
+    private fun showTvScalePicker(activeRom: RomEntry) {
+        RetroHostHelper.showTvScalePickerDialog(
+            context = this,
+            current = tvRenderScale,
+            onChosen = { chosen ->
+                tvRenderScale = chosen
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_RENDER_SCALE, chosen.id).apply()
+                RetroHostHelper.applySurfaceResolution(retroView, chosen)
+                rebuildPauseButtons(activeRom, focusTag = "tv_scale")
             },
             onDismiss = {
                 RetroHostHelper.enableImmersiveFullscreen(this)
