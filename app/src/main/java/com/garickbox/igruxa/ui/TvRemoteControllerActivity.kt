@@ -68,6 +68,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     private var sixButtonSega: Boolean = true
     private var usePhoneExternalPad: Boolean = false
     private var hideTouchPad: Boolean = false
+    private var editToolbarAtTop: Boolean = false
     private var heartbeatJob: Job? = null
 
     private var touchMask: Int = 0
@@ -122,9 +123,9 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             ).apply {
-                topMargin = UiKit.dp(this@TvRemoteControllerActivity, 10)
+                bottomMargin = UiKit.dp(this@TvRemoteControllerActivity, 10)
             }
         )
 
@@ -182,6 +183,13 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         ).apply {
             setOnClickListener { gamepadView.resetCustomLayout() }
         }
+        val flipBtn = UiKit.makeHardwareButton(
+            this, "⇅",
+            fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.AMBER,
+            padH = 10, padV = 6, textSizeSp = 13f
+        ).apply {
+            setOnClickListener { toggleEditToolbarPosition() }
+        }
         val doneBtn = UiKit.makeHardwareButton(
             this, "Готово",
             fillHex = "#133528", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0",
@@ -201,10 +209,22 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         bar.addView(resetBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 8) })
+        bar.addView(flipBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
         bar.addView(doneBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
         return bar
+    }
+
+    private fun toggleEditToolbarPosition() {
+        editToolbarAtTop = !editToolbarAtTop
+        val lp = (editToolbar.layoutParams as? FrameLayout.LayoutParams) ?: return
+        lp.gravity = (if (editToolbarAtTop) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL
+        lp.topMargin = if (editToolbarAtTop) UiKit.dp(this, 10) else 0
+        lp.bottomMargin = if (editToolbarAtTop) 0 else UiKit.dp(this, 10)
+        editToolbar.layoutParams = lp
     }
 
     private fun buildConnectionPanel(): LinearLayout {

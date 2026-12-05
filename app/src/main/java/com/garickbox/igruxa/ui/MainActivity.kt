@@ -139,6 +139,9 @@ class MainActivity : AppCompatActivity() {
 
         refreshLibrary()
         loadCatalog(CatalogSource.FEATURED)
+        if (RetroHostHelper.isTelevisionDevice(this)) {
+            navMyGames.post { navMyGames.requestFocus() }
+        }
     }
 
     override fun onResume() {

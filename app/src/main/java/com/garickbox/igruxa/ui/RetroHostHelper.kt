@@ -2,6 +2,8 @@ package com.garickbox.igruxa.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
@@ -84,6 +86,12 @@ enum class ShaderPreset(
 }
 
 object RetroHostHelper {
+
+    fun isTelevisionDevice(context: Context): Boolean {
+        val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        if (uiMode == Configuration.UI_MODE_TYPE_TELEVISION) return true
+        return !context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    }
 
     fun createRetroView(
         context: Context,
@@ -237,5 +245,177 @@ object RetroHostHelper {
         }
         retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, finalX, finalY, port)
         return abs(finalX) > 0.35f || abs(finalY) > 0.35f
+    }
+
+    data class DarkMenuOption(
+        val label: String,
+        val subtitle: String? = null,
+        val accentHex: String? = null,
+        val selected: Boolean = false,
+        val onClick: () -> Unit
+    )
+
+    fun showDarkActionDialog(
+        context: Context,
+        title: String,
+        subtitle: String? = null,
+        accentHex: String = UiKit.SEGA_BLUE,
+        options: List<DarkMenuOption>,
+        initialFocusIndex: Int = 0,
+        onDismiss: (() -> Unit)? = null
+    ) {
+        val dialog = android.app.Dialog(context)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        val container = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            background = UiKit.makeCardDrawable(
+                context,
+                accentHex = accentHex,
+                fillHex = UiKit.SURFACE_PANEL,
+                strokeHex = UiKit.BORDER_ACTIVE,
+                radiusDp = 10
+            )
+            setPadding(UiKit.dp(context, 16), UiKit.dp(context, 14), UiKit.dp(context, 16), UiKit.dp(context, 14))
+        }
+
+        container.addView(android.widget.TextView(context).apply {
+            text = title
+            textSize = 16f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+        })
+
+        if (!subtitle.isNullOrBlank()) {
+            container.addView(android.widget.TextView(context).apply {
+                text = subtitle
+                textSize = 11f
+                setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+                setPadding(0, UiKit.dp(context, 2), 0, UiKit.dp(context, 8))
+            })
+        } else {
+            container.addView(android.view.View(context), android.widget.LinearLayout.LayoutParams(1, UiKit.dp(context, 8)))
+        }
+
+        val listCol = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+        }
+        val scroll = android.widget.ScrollView(context).apply {
+            isFocusable = false
+            descendantFocusability = android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
+            addView(listCol)
+        }
+        container.addView(
+            scroll,
+            android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        val gap = UiKit.dp(context, 6)
+        var targetFocusView: android.view.View? = null
+
+        options.forEachIndexed { idx, opt ->
+            val row = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                isClickable = true
+                isFocusable = true
+                val fill = when {
+                    opt.selected -> "#133528"
+                    opt.accentHex == UiKit.NES_RED -> "#2E1518"
+                    opt.accentHex == UiKit.AMBER -> "#241D10"
+                    else -> UiKit.SURFACE_KEY
+                }
+                val stroke = when {
+                    opt.selected -> UiKit.EMERALD
+                    opt.accentHex != null -> opt.accentHex
+                    else -> UiKit.BORDER_SUBTLE
+                }
+                background = UiKit.makeKeyDrawable(context, fillHex = fill, strokeHex = stroke, radiusDp = 7)
+                setPadding(UiKit.dp(context, 12), UiKit.dp(context, 10), UiKit.dp(context, 12), UiKit.dp(context, 10))
+                setOnClickListener {
+                    dialog.dismiss()
+                    opt.onClick()
+                }
+            }
+            row.addView(android.widget.TextView(context).apply {
+                text = if (opt.selected) "✓ ${opt.label}" else opt.label
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(if (opt.selected) "#D1FAE5" else UiKit.TEXT_MAIN))
+            })
+            if (!opt.subtitle.isNullOrBlank()) {
+                row.addView(android.widget.TextView(context).apply {
+                    text = opt.subtitle
+                    textSize = 11f
+                    setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+                    setPadding(0, UiKit.dp(context, 2), 0, 0)
+                })
+            }
+            if (idx == initialFocusIndex) {
+                targetFocusView = row
+            }
+            listCol.addView(
+                row,
+                android.widget.LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = gap }
+            )
+        }
+
+        val closeBtn = UiKit.makeHardwareButton(
+            context, "Закрыть",
+            fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED, textSizeSp = 12f
+        ).apply {
+            setOnClickListener { dialog.dismiss() }
+        }
+        container.addView(
+            closeBtn,
+            android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiKit.dp(context, 6) }
+        )
+
+        dialog.setContentView(container)
+        val dm = context.resources.displayMetrics
+        val w = (dm.widthPixels * 0.88f).toInt().coerceAtMost(UiKit.dp(context, 500))
+        val h = (dm.heightPixels * 0.84f).toInt().coerceAtMost(UiKit.dp(context, 560))
+        dialog.window?.setLayout(w, h)
+        dialog.setOnDismissListener { onDismiss?.invoke() }
+        dialog.show()
+        targetFocusView?.let { v -> v.post { v.requestFocus() } }
+    }
+
+    fun showShaderPickerDialog(
+        context: Context,
+        title: String,
+        current: ShaderPreset,
+        onChosen: (ShaderPreset) -> Unit,
+        onDismiss: (() -> Unit)? = null
+    ) {
+        val all = ShaderPreset.entries
+        val currentIdx = all.indexOf(current).coerceAtLeast(0)
+        val opts = all.map { preset ->
+            DarkMenuOption(
+                label = preset.label,
+                subtitle = preset.description,
+                selected = preset == current,
+                onClick = { onChosen(preset) }
+            )
+        }
+        showDarkActionDialog(
+            context = context,
+            title = title,
+            subtitle = "На большом ТВ легче всего «Мягкое сглаживание» (без тормозов) · На телефоне топ — CUT3 / CRT",
+            accentHex = UiKit.AMBER,
+            options = opts,
+            initialFocusIndex = currentIdx,
+            onDismiss = onDismiss
+        )
     }
 }

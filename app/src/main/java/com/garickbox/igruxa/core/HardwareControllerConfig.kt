@@ -3,6 +3,7 @@ package com.garickbox.igruxa.core
 import android.content.Context
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 
 data class GamepadSlot(
     val id: String,
@@ -22,10 +23,10 @@ object HardwareControllerConfig {
         GamepadSlot("nes_b", "B (Удар / Огонь)", "По умолчанию: Квадрат (□)", KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X),
         GamepadSlot("nes_tb", "Turbo B (Автоогонь B)", "По умолчанию: L1", KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_L1),
         GamepadSlot("nes_ta", "Turbo A (Автопрыжок A)", "По умолчанию: Треугольник (△)", KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y),
-        GamepadSlot("nes_b_alt", "Дубль B (удобно на PS5 ○)", "По умолчанию: Круг (○)", KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_B),
+        GamepadSlot("nes_b_alt", "Дубль B (Круг ○)", "По умолчанию: Круг (○)", KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_B),
         GamepadSlot("nes_start", "START", "По умолчанию: Options / Start", KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_START),
-        GamepadSlot("nes_select", "SELECT", "По умолчанию: Create / L2", KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_SELECT),
-        GamepadSlot("nes_menu", "Пауза / Настройки", "По умолчанию: Нажатие на правый стик (R3)", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_THUMBR),
+        GamepadSlot("nes_select", "SELECT", "По умолчанию: Create / Select / L2", KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_SELECT),
+        GamepadSlot("nes_menu", "Пауза / Меню", "По умолчанию: Правый стик (R3) или PS", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_THUMBR),
         GamepadSlot("nes_up", "Крестовина Вверх", "Доп. кнопка (крестовина/стик работают сами)", KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_UP),
         GamepadSlot("nes_down", "Крестовина Вниз", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN),
         GamepadSlot("nes_left", "Крестовина Влево", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_LEFT),
@@ -41,7 +42,7 @@ object HardwareControllerConfig {
         GamepadSlot("md_z", "Sega Z (6-btn)", "По умолчанию: R1", KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_BUTTON_R1),
         GamepadSlot("md_start", "START", "По умолчанию: Options / Start", KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_START),
         GamepadSlot("md_mode", "MODE", "По умолчанию: Create / Select", KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_SELECT),
-        GamepadSlot("md_menu", "Пауза / Настройки", "По умолчанию: Правый стик (R3)", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_THUMBR),
+        GamepadSlot("md_menu", "Пауза / Меню", "По умолчанию: Правый стик (R3) или PS", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_THUMBR),
         GamepadSlot("md_up", "Крестовина Вверх", "Доп. кнопка (крестовина/стик работают сами)", KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_UP),
         GamepadSlot("md_down", "Крестовина Вниз", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN),
         GamepadSlot("md_left", "Крестовина Влево", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_LEFT),
@@ -81,11 +82,27 @@ object HardwareControllerConfig {
                 return slot.targetRetroKey
             }
         }
-        // Helpful extras for triggers/mode button when unmapped (never hijack TV remote DPAD_CENTER / ENTER)
+        // Fallback for triggers, Mode/PS, C/Z, and Android TV Generic.kl BUTTON_1..13 mappings
         return when (physicalKeyCode) {
             KeyEvent.KEYCODE_BUTTON_L2 -> KeyEvent.KEYCODE_BUTTON_SELECT
             KeyEvent.KEYCODE_BUTTON_R2 -> KeyEvent.KEYCODE_BUTTON_START
             KeyEvent.KEYCODE_BUTTON_MODE -> KEY_MENU_ACTION
+            KeyEvent.KEYCODE_BUTTON_C -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_A
+            KeyEvent.KEYCODE_BUTTON_Z -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
+
+            // Generic.kl numbered HID buttons (common on Android 9/10/11 TV boxes for DualShock/DualSense/USB pads)
+            KeyEvent.KEYCODE_BUTTON_1 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_Y
+            KeyEvent.KEYCODE_BUTTON_2 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_B
+            KeyEvent.KEYCODE_BUTTON_3 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_A
+            KeyEvent.KEYCODE_BUTTON_4 -> KeyEvent.KEYCODE_BUTTON_X
+            KeyEvent.KEYCODE_BUTTON_5 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_Y else KeyEvent.KEYCODE_BUTTON_L1
+            KeyEvent.KEYCODE_BUTTON_6 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
+            KeyEvent.KEYCODE_BUTTON_7 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            KeyEvent.KEYCODE_BUTTON_8 -> KeyEvent.KEYCODE_BUTTON_START
+            KeyEvent.KEYCODE_BUTTON_9 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            KeyEvent.KEYCODE_BUTTON_10 -> KeyEvent.KEYCODE_BUTTON_START
+            KeyEvent.KEYCODE_BUTTON_11 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            KeyEvent.KEYCODE_BUTTON_12, KeyEvent.KEYCODE_BUTTON_13 -> KEY_MENU_ACTION
             else -> null
         }
     }
@@ -101,13 +118,16 @@ object HardwareControllerConfig {
             nameLower.contains("uinput") ||
             nameLower.contains("gpio") ||
             nameLower.contains("sensor") ||
-            nameLower.contains("touchscreen")
+            nameLower.contains("touchpad") ||
+            nameLower.contains("touchscreen") ||
+            nameLower.contains("hdmi") ||
+            nameLower.contains("cec")
         ) {
             return false
         }
         if (hasGamepad) return true
-        return dev.keyboardType == InputDevice.KEYBOARD_TYPE_NONE &&
-            dev.motionRanges.any { it.axis == android.view.MotionEvent.AXIS_X || it.axis == android.view.MotionEvent.AXIS_HAT_X }
+        return dev.keyboardType != InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
+            dev.motionRanges.any { it.axis == MotionEvent.AXIS_X || it.axis == MotionEvent.AXIS_HAT_X }
     }
 
     fun resolvePlayerPort(dev: InputDevice?): Int {
@@ -135,19 +155,32 @@ object HardwareControllerConfig {
     }
 
     fun formatKeyName(keyCode: Int): String = when (keyCode) {
-        KeyEvent.KEYCODE_BUTTON_A -> "Крест (✕) / A"
-        KeyEvent.KEYCODE_BUTTON_B -> "Круг (○) / B"
-        KeyEvent.KEYCODE_BUTTON_X -> "Квадрат (□) / X"
-        KeyEvent.KEYCODE_BUTTON_Y -> "Треугольник (△) / Y"
+        KeyEvent.KEYCODE_BUTTON_A -> "Кнопка A / ✕"
+        KeyEvent.KEYCODE_BUTTON_B -> "Кнопка B / ○"
+        KeyEvent.KEYCODE_BUTTON_X -> "Кнопка X / □"
+        KeyEvent.KEYCODE_BUTTON_Y -> "Кнопка Y / △"
         KeyEvent.KEYCODE_BUTTON_L1 -> "L1"
         KeyEvent.KEYCODE_BUTTON_R1 -> "R1"
         KeyEvent.KEYCODE_BUTTON_L2 -> "L2"
         KeyEvent.KEYCODE_BUTTON_R2 -> "R2"
         KeyEvent.KEYCODE_BUTTON_THUMBL -> "L3 (Левый стик)"
         KeyEvent.KEYCODE_BUTTON_THUMBR -> "R3 (Правый стик)"
-        KeyEvent.KEYCODE_BUTTON_START -> "Options / Start"
-        KeyEvent.KEYCODE_BUTTON_SELECT -> "Create / Share / Select"
-        KeyEvent.KEYCODE_BUTTON_MODE -> "Кнопка PS / Mode"
+        KeyEvent.KEYCODE_BUTTON_START -> "Start / Options"
+        KeyEvent.KEYCODE_BUTTON_SELECT -> "Select / Share"
+        KeyEvent.KEYCODE_BUTTON_MODE -> "Mode / Home"
+        KeyEvent.KEYCODE_BUTTON_1 -> "HID Кнопка 1 (□)"
+        KeyEvent.KEYCODE_BUTTON_2 -> "HID Кнопка 2 (✕)"
+        KeyEvent.KEYCODE_BUTTON_3 -> "HID Кнопка 3 (○)"
+        KeyEvent.KEYCODE_BUTTON_4 -> "HID Кнопка 4 (△)"
+        KeyEvent.KEYCODE_BUTTON_5 -> "HID Кнопка 5 (L1)"
+        KeyEvent.KEYCODE_BUTTON_6 -> "HID Кнопка 6 (R1)"
+        KeyEvent.KEYCODE_BUTTON_7 -> "HID Кнопка 7 (L2)"
+        KeyEvent.KEYCODE_BUTTON_8 -> "HID Кнопка 8 (R2)"
+        KeyEvent.KEYCODE_BUTTON_9 -> "HID Кнопка 9 (Select)"
+        KeyEvent.KEYCODE_BUTTON_10 -> "HID Кнопка 10 (Start)"
+        KeyEvent.KEYCODE_BUTTON_11 -> "HID Кнопка 11 (L3)"
+        KeyEvent.KEYCODE_BUTTON_12 -> "HID Кнопка 12 (R3)"
+        KeyEvent.KEYCODE_BUTTON_13 -> "HID Кнопка 13 (Меню)"
         KeyEvent.KEYCODE_DPAD_UP -> "Крестовина Вверх"
         KeyEvent.KEYCODE_DPAD_DOWN -> "Крестовина Вниз"
         KeyEvent.KEYCODE_DPAD_LEFT -> "Крестовина Влево"

@@ -15,7 +15,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.garickbox.igruxa.core.PadButtons
@@ -39,7 +38,7 @@ class TvReceiverActivity : AppCompatActivity() {
 
     private var retroView: GLRetroView? = null
     private var currentRom: RomEntry? = null
-    private var shaderPreset = ShaderPreset.CUT2
+    private var shaderPreset = ShaderPreset.DEFAULT
     private var multicastLock: WifiManager.MulticastLock? = null
 
     private var discoveryLoop: ManagedSocketLoop? = null
@@ -71,8 +70,8 @@ class TvReceiverActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         repo = RomRepository(this)
         shaderPreset = ShaderPreset.fromId(
-            getSharedPreferences("igruxa_prefs", MODE_PRIVATE).getString("tv_shader_preset", ShaderPreset.CUT2.id),
-            ShaderPreset.CUT2
+            getSharedPreferences("igruxa_prefs", MODE_PRIVATE).getString("tv_shader_preset_v2", ShaderPreset.DEFAULT.id),
+            ShaderPreset.DEFAULT
         )
         multicastLock = TvProjectionProtocol.acquireMulticastLock(this)
         RetroHostHelper.prepareCutoutFullscreen(this)
@@ -202,13 +201,14 @@ class TvReceiverActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
             }
 
-            row.addView(UiKit.makeHardwareButton(
+            val pickRomBtn = UiKit.makeHardwareButton(
                 context, "Выбрать ROM с ТВ",
                 fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE",
                 padH = 14, padV = 11
             ).apply {
                 setOnClickListener { pickLocalRomLauncher.launch(arrayOf("*/*")) }
-            })
+            }
+            row.addView(pickRomBtn)
 
             row.addView(UiKit.makeHardwareButton(
                 context, "Перезапустить сеть",
@@ -235,6 +235,7 @@ class TvReceiverActivity : AppCompatActivity() {
             ).apply { marginStart = UiKit.dp(this@TvReceiverActivity, 10) })
 
             addView(row)
+            pickRomBtn.post { pickRomBtn.requestFocus() }
         }
     }
 
@@ -417,63 +418,110 @@ class TvReceiverActivity : AppCompatActivity() {
             RetroHostHelper.persistSramSafe(retroView, repo, rom.id)
             sramSavedThisPause = true
         }
+        retroView?.onPause()
 
-        val items = arrayOf(
-            "Продолжить игру",
-            "Фильтр ТВ-экрана: ${shaderPreset.label}",
-            "Настроить кнопки геймпада (BT / USB)",
-            "Сохранить (Слот 1)",
-            "Загрузить (Слот 1)",
-            "Перезагрузить",
-            "Выйти в меню"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("${rom.title} (Экран ТВ)")
-            .setItems(items) { _, which ->
-                when (which) {
-                    1 -> showTvShaderPicker()
-                    2 -> ControllerRemapDialog.show(this, rom.system) {
-                        RetroHostHelper.enableImmersiveFullscreen(this)
+        var openingSubDialog = false
+        val resumeGame = {
+            menuVisible = false
+            sramSavedThisPause = false
+            retroView?.onResume()
+            RetroHostHelper.enableImmersiveFullscreen(this)
+        }
+
+        val options = listOf(
+            RetroHostHelper.DarkMenuOption(
+                label = "Продолжить игру",
+                selected = true,
+                onClick = { resumeGame() }
+            ),
+            RetroHostHelper.DarkMenuOption(
+                label = "Фильтр ТВ-экрана: ${shaderPreset.label.substringBefore(" (")}",
+                subtitle = shaderPreset.description,
+                onClick = {
+                    openingSubDialog = true
+                    showTvShaderPicker { resumeGame() }
+                }
+            ),
+            RetroHostHelper.DarkMenuOption(
+                label = "Настроить кнопки геймпада (BT / USB)",
+                accentHex = UiKit.AMBER,
+                onClick = {
+                    openingSubDialog = true
+                    ControllerRemapDialog.show(this, rom.system) {
+                        resumeGame()
                     }
-                    3 -> runCatching {
+                }
+            ),
+            RetroHostHelper.DarkMenuOption(
+                label = "Сохранить игру (Слот 1)",
+                onClick = {
+                    runCatching {
                         retroView?.serializeState()?.let { repo.getStateFile(rom.id, 1).writeBytes(it) }
+                        Toast.makeText(this, "Сохранено в слот 1", Toast.LENGTH_SHORT).show()
                     }
-                    4 -> {
-                        val file = repo.getStateFile(rom.id, 1)
-                        if (file.exists()) {
-                            retroView?.unserializeState(file.readBytes())
-                        }
+                    resumeGame()
+                }
+            ),
+            RetroHostHelper.DarkMenuOption(
+                label = "Загрузить игру (Слот 1)",
+                onClick = {
+                    val file = repo.getStateFile(rom.id, 1)
+                    if (file.exists()) {
+                        retroView?.unserializeState(file.readBytes())
+                        Toast.makeText(this, "Загружен слот 1", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Слот 1 пуст", Toast.LENGTH_SHORT).show()
                     }
-                    5 -> retroView?.reset()
-                    6 -> finish()
+                    resumeGame()
+                }
+            ),
+            RetroHostHelper.DarkMenuOption(
+                label = "Перезагрузить приставку",
+                onClick = {
+                    retroView?.reset()
+                    resumeGame()
+                }
+            ),
+            RetroHostHelper.DarkMenuOption(
+                label = "Выйти в меню",
+                accentHex = UiKit.NES_RED,
+                onClick = {
+                    menuVisible = false
+                    finish()
+                }
+            )
+        )
+
+        RetroHostHelper.showDarkActionDialog(
+            context = this,
+            title = "${rom.title} · Экран ТВ",
+            subtitle = "Управление меню с пульта ТВ или геймпада",
+            accentHex = if (rom.system == com.garickbox.igruxa.core.ConsoleSystem.NES) UiKit.NES_RED else UiKit.SEGA_BLUE,
+            options = options,
+            initialFocusIndex = 0,
+            onDismiss = {
+                if (!openingSubDialog && menuVisible && !isFinishing && !isDestroyed) {
+                    resumeGame()
                 }
             }
-            .setOnDismissListener {
-                menuVisible = false
-                sramSavedThisPause = false
-                RetroHostHelper.enableImmersiveFullscreen(this)
-            }
-            .show()
+        )
     }
 
-    private fun showTvShaderPicker() {
-        val all = ShaderPreset.entries
-        val labels = all.map { "${it.label}\n${it.description}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Фильтр для большого ТВ")
-            .setItems(labels) { _, which ->
-                val chosen = all[which]
+    private fun showTvShaderPicker(onDone: () -> Unit) {
+        RetroHostHelper.showShaderPickerDialog(
+            context = this,
+            title = "Фильтр для большого ТВ",
+            current = shaderPreset,
+            onChosen = { chosen ->
                 shaderPreset = chosen
                 getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
                     .edit()
-                    .putString("tv_shader_preset", chosen.id)
+                    .putString("tv_shader_preset_v2", chosen.id)
                     .apply()
                 retroView?.shader = chosen.toConfig()
-            }
-            .setOnDismissListener {
-                RetroHostHelper.enableImmersiveFullscreen(this)
-            }
-            .show()
+            },
+            onDismiss = onDone
+        )
     }
 
     override fun onResume() {

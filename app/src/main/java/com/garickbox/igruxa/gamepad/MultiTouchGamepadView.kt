@@ -906,9 +906,9 @@ class MultiTouchGamepadView @JvmOverloads constructor(
 
         if (editMode) {
             drawAlignmentGrid(canvas)
-            subLabelPaint.textSize = (min(width, height) * 0.032f).coerceIn(22f, 30f)
+            subLabelPaint.textSize = (min(width, height) * 0.030f).coerceIn(20f, 28f)
             subLabelPaint.alpha = 215
-            canvas.drawText("ТЯНИ ЛЮБУЮ КНОПКУ ПАЛЬЦЕМ · ДВА ПАЛЬЦА — РАЗМЕР", width * 0.5f, height - 22f, subLabelPaint)
+            canvas.drawText("ТЯНИ ЛЮБУЮ КНОПКУ ПАЛЬЦЕМ · ДВА ПАЛЬЦА — РАЗМЕР", width * 0.5f, height * 0.23f, subLabelPaint)
         } else {
             statusBanner?.let { banner ->
                 subLabelPaint.textSize = (min(width, height) * 0.032f).coerceIn(20f, 32f)

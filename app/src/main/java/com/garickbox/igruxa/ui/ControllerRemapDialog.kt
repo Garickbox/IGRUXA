@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.LinearLayout
@@ -30,7 +31,13 @@ object ControllerRemapDialog {
 
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = UiKit.makeCardDrawable(context, accentHex = UiKit.SEGA_BLUE, fillHex = UiKit.SURFACE_PANEL, strokeHex = UiKit.BORDER_ACTIVE, radiusDp = 10)
+            background = UiKit.makeCardDrawable(
+                context,
+                accentHex = UiKit.SEGA_BLUE,
+                fillHex = UiKit.SURFACE_PANEL,
+                strokeHex = UiKit.BORDER_ACTIVE,
+                radiusDp = 10
+            )
             setPadding(UiKit.dp(context, 16), UiKit.dp(context, 14), UiKit.dp(context, 16), UiKit.dp(context, 14))
         }
 
@@ -49,7 +56,7 @@ object ControllerRemapDialog {
         })
 
         container.addView(TextView(context).apply {
-            text = connText
+            text = "$connText\nВыбери действие и нажми «Назначить», затем любую кнопку геймпада."
             textSize = 11f
             setTextColor(Color.parseColor(if (connected.isEmpty()) UiKit.TEXT_MUTED else UiKit.EMERALD))
             setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 10))
@@ -68,16 +75,23 @@ object ControllerRemapDialog {
             orientation = LinearLayout.VERTICAL
             setPadding(0, UiKit.dp(context, 10), 0, UiKit.dp(context, 6))
         }
-        val scroll = ScrollView(context).apply { addView(listContainer) }
+        val scroll = ScrollView(context).apply {
+            isFocusable = false
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            addView(listContainer)
+        }
         container.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        fun refreshList() {
+        fun refreshList(focusSlotIndex: Int = 0) {
             UiKit.styleHardwareButton(nesTab, currentSys == ConsoleSystem.NES, "#2C1416", UiKit.NES_RED, "#FCA5A5")
             UiKit.styleHardwareButton(segaTab, currentSys == ConsoleSystem.SEGA_MD, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
 
             listContainer.removeAllViews()
             val gap = UiKit.dp(context, 6)
-            for (slot in HardwareControllerConfig.slotsFor(currentSys)) {
+            val slots = HardwareControllerConfig.slotsFor(currentSys)
+            var btnToFocus: View? = null
+
+            for ((idx, slot) in slots.withIndex()) {
                 val row = LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -100,11 +114,14 @@ object ControllerRemapDialog {
 
                 val bindBtn = UiKit.makeHardwareButton(
                     context, "Назначить",
-                    textSizeSp = 11f, padH = 10, padV = 6
+                    textSizeSp = 11f, padH = 10, padV = 7
                 ).apply {
                     setOnClickListener {
-                        promptKeyCapture(context, currentSys, slot) { refreshList() }
+                        promptKeyCapture(context, currentSys, slot) { refreshList(idx) }
                     }
+                }
+                if (idx == focusSlotIndex) {
+                    btnToFocus = bindBtn
                 }
                 row.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 row.addView(bindBtn)
@@ -112,15 +129,18 @@ object ControllerRemapDialog {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = gap })
             }
+            btnToFocus?.let { target ->
+                target.post { target.requestFocus() }
+            }
         }
 
         nesTab.setOnClickListener {
             currentSys = ConsoleSystem.NES
-            refreshList()
+            refreshList(0)
         }
         segaTab.setOnClickListener {
             currentSys = ConsoleSystem.SEGA_MD
-            refreshList()
+            refreshList(0)
         }
 
         val footer = LinearLayout(context).apply {
@@ -133,7 +153,7 @@ object ControllerRemapDialog {
         ).apply {
             setOnClickListener {
                 HardwareControllerConfig.resetBindings(context, currentSys)
-                refreshList()
+                refreshList(0)
                 Toast.makeText(context, "Настройки геймпада сброшены", Toast.LENGTH_SHORT).show()
             }
         }
@@ -149,12 +169,12 @@ object ControllerRemapDialog {
         })
         container.addView(footer)
 
-        refreshList()
+        refreshList(0)
 
         dialog.setContentView(container)
         val dm = context.resources.displayMetrics
-        val w = (dm.widthPixels * 0.90f).toInt().coerceAtMost(UiKit.dp(context, 540))
-        val h = (dm.heightPixels * 0.85f).toInt().coerceAtMost(UiKit.dp(context, 560))
+        val w = (dm.widthPixels * 0.90f).toInt().coerceAtMost(UiKit.dp(context, 560))
+        val h = (dm.heightPixels * 0.85f).toInt().coerceAtMost(UiKit.dp(context, 580))
         dialog.window?.setLayout(w, h)
         dialog.setOnDismissListener { onClosed?.invoke() }
         dialog.show()
@@ -171,10 +191,20 @@ object ControllerRemapDialog {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     val code = event.keyCode
-                    if (code == KeyEvent.KEYCODE_BACK &&
-                        (event.source and android.view.InputDevice.SOURCE_GAMEPAD) != android.view.InputDevice.SOURCE_GAMEPAD
+                    // Let TV remote Back / Escape cancel safely
+                    if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+                        dismiss()
+                        return true
+                    }
+                    val isFromController = HardwareControllerConfig.isRealControllerDevice(event.device) ||
+                        KeyEvent.isGamepadButton(code)
+                    if (!isFromController &&
+                        (code == KeyEvent.KEYCODE_DPAD_CENTER ||
+                            code == KeyEvent.KEYCODE_ENTER ||
+                            code == KeyEvent.KEYCODE_NUMPAD_ENTER)
                     ) {
-                        return super.dispatchKeyEvent(event)
+                        dismiss()
+                        return true
                     }
                     if (!boundHandled) {
                         boundHandled = true
@@ -198,7 +228,13 @@ object ControllerRemapDialog {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = UiKit.makeCardDrawable(context, accentHex = UiKit.AMBER, fillHex = UiKit.SURFACE_PANEL, strokeHex = UiKit.AMBER, radiusDp = 10)
+            background = UiKit.makeCardDrawable(
+                context,
+                accentHex = UiKit.AMBER,
+                fillHex = UiKit.SURFACE_PANEL,
+                strokeHex = UiKit.AMBER,
+                radiusDp = 10
+            )
             setPadding(UiKit.dp(context, 20), UiKit.dp(context, 18), UiKit.dp(context, 20), UiKit.dp(context, 18))
 
             addView(TextView(context).apply {
@@ -208,8 +244,9 @@ object ControllerRemapDialog {
                 setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
             })
             addView(TextView(context).apply {
-                text = "Для действия: ${slot.title}"
+                text = "Для действия: ${slot.title}\n(или Назад на пульте для отмены)"
                 textSize = 13f
+                gravity = Gravity.CENTER
                 setTextColor(Color.parseColor(UiKit.AMBER))
                 setPadding(0, UiKit.dp(context, 6), 0, UiKit.dp(context, 14))
             })
