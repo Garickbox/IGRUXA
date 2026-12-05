@@ -81,6 +81,22 @@ object PadButtons {
         BIT_SELECT to KeyEvent.KEYCODE_BUTTON_SELECT
     )
 
+    fun bitForRetroKey(retroKeyCode: Int): Int = when (retroKeyCode) {
+        KeyEvent.KEYCODE_DPAD_UP -> BIT_UP
+        KeyEvent.KEYCODE_DPAD_DOWN -> BIT_DOWN
+        KeyEvent.KEYCODE_DPAD_LEFT -> BIT_LEFT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> BIT_RIGHT
+        KeyEvent.KEYCODE_BUTTON_B -> BIT_PRIMARY_B
+        KeyEvent.KEYCODE_BUTTON_A -> BIT_PRIMARY_A
+        KeyEvent.KEYCODE_BUTTON_Y -> BIT_EXTRA_1
+        KeyEvent.KEYCODE_BUTTON_L1 -> BIT_EXTRA_2
+        KeyEvent.KEYCODE_BUTTON_X -> BIT_EXTRA_3
+        KeyEvent.KEYCODE_BUTTON_R1 -> BIT_EXTRA_4
+        KeyEvent.KEYCODE_BUTTON_START -> BIT_START
+        KeyEvent.KEYCODE_BUTTON_SELECT -> BIT_SELECT
+        else -> 0
+    }
+
     fun dispatchDelta(
         prevMask: Int,
         newMask: Int,

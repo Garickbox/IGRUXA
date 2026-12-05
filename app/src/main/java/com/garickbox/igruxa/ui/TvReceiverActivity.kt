@@ -19,13 +19,13 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.garickbox.igruxa.core.PadButtons
+import com.garickbox.igruxa.net.ManagedSocketLoop
 import com.garickbox.igruxa.net.TvProjectionProtocol
+import com.garickbox.igruxa.net.TvServerHealth
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
 import com.swordfish.libretrodroid.GLRetroView
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.SocketTimeoutException
+import java.io.Closeable
 
 class TvReceiverActivity : AppCompatActivity() {
 
@@ -34,14 +34,23 @@ class TvReceiverActivity : AppCompatActivity() {
     private lateinit var videoContainer: FrameLayout
     private lateinit var waitingLayout: LinearLayout
     private lateinit var hudBadge: TextView
+    private lateinit var ipInfoText: TextView
+    private lateinit var serverHealthText: TextView
 
     private var retroView: GLRetroView? = null
     private var currentRom: RomEntry? = null
     private var shaderPreset = ShaderPreset.CUT2
     private var multicastLock: WifiManager.MulticastLock? = null
 
+    private var discoveryLoop: ManagedSocketLoop? = null
+    private var tcpLoop: ManagedSocketLoop? = null
+    private var udpLoop: ManagedSocketLoop? = null
+    private var nsdRegistration: Closeable? = null
+
     @Volatile
-    private var running = true
+    private var health = TvServerHealth()
+    @Volatile
+    private var lastSenderIp: String? = null
     private val remoteMasks = IntArray(2)
     private var menuVisible = false
     private var sramSavedThisPause = false
@@ -136,7 +145,7 @@ class TvReceiverActivity : AppCompatActivity() {
 
     private fun buildWaitingScreen(): LinearLayout {
         val ips = TvProjectionProtocol.getLocalIpv4Addresses()
-        val ipText = if (ips.isEmpty()) "Wi-Fi не подключён" else ips.joinToString("  /  ")
+        val ipText = if (ips.isEmpty()) "Wi-Fi / LAN не подключён" else ips.joinToString("  /  ")
 
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -160,22 +169,32 @@ class TvReceiverActivity : AppCompatActivity() {
                 setPadding(0, UiKit.dp(context, 8), 0, UiKit.dp(context, 8))
             })
 
-            addView(TextView(context).apply {
-                text = "IP: $ipText"
+            ipInfoText = TextView(context).apply {
+                text = "IP телевизора: $ipText"
                 setTextColor(Color.parseColor(UiKit.AMBER))
-                textSize = 19f
+                textSize = 20f
                 typeface = Typeface.MONOSPACE
-                setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 16))
-            })
+                setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 6))
+            }
+            addView(ipInfoText)
+
+            serverHealthText = TextView(context).apply {
+                text = "Запуск сетевых портов..."
+                setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setPadding(0, 0, 0, UiKit.dp(context, 14))
+            }
+            addView(serverHealthText)
 
             addView(TextView(context).apply {
                 text = "1. Открой IGRUXA на телефоне в этой же Wi-Fi сети\n" +
-                    "2. Нажми «НА ТВ» у любой игры (или «ПУЛЬТ ТВ»)\n" +
-                    "3. Картинка пойдёт на этот экран, а телефон станет геймпадом"
+                    "2. Нажми «НА ТВ» у игры (или «ПУЛЬТ ТВ» — поддерживает сенсор и PS5 на телефоне)\n" +
+                    "3. Если роутер режет поиск, введи IP $ipText вручную"
                 setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
                 textSize = 14f
                 gravity = Gravity.CENTER
-                setPadding(0, 0, 0, UiKit.dp(context, 22))
+                setPadding(0, 0, 0, UiKit.dp(context, 20))
             })
 
             val row = LinearLayout(context).apply {
@@ -184,32 +203,100 @@ class TvReceiverActivity : AppCompatActivity() {
             }
 
             row.addView(UiKit.makeHardwareButton(
-                context, "Выбрать ROM с этого ТВ",
+                context, "Выбрать ROM с ТВ",
                 fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE",
-                padH = 16, padV = 11
+                padH = 14, padV = 11
             ).apply {
                 setOnClickListener { pickLocalRomLauncher.launch(arrayOf("*/*")) }
             })
 
             row.addView(UiKit.makeHardwareButton(
+                context, "Перезапустить сеть",
+                padH = 14, padV = 11
+            ).apply {
+                setOnClickListener {
+                    refreshIpBanner()
+                    startNetworkReceivers()
+                    Toast.makeText(this@TvReceiverActivity, "Сетевые порты перезапущены", Toast.LENGTH_SHORT).show()
+                }
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = UiKit.dp(this@TvReceiverActivity, 10) })
+
+            row.addView(UiKit.makeHardwareButton(
                 context, "Назад",
-                padH = 16, padV = 11
+                padH = 14, padV = 11
             ).apply {
                 setOnClickListener { finish() }
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = UiKit.dp(this@TvReceiverActivity, 14) })
+            ).apply { marginStart = UiKit.dp(this@TvReceiverActivity, 10) })
 
             addView(row)
         }
     }
 
-    private fun startNetworkReceivers() {
-        TvProjectionProtocol.startDiscoveryResponder { running }
+    private fun refreshIpBanner() {
+        val ips = TvProjectionProtocol.getLocalIpv4Addresses()
+        val ipText = if (ips.isEmpty()) "Wi-Fi / LAN не подключён" else ips.joinToString("  /  ")
+        ipInfoText.text = "IP телевизора: $ipText"
+    }
 
-        TvProjectionProtocol.startTcpRomServer(
-            isAlive = { running },
+    private fun updateHealthDisplay() {
+        val h = health
+        runOnUiThread {
+            val allOk = h.discoveryOk && h.tcpOk && h.udpOk
+            val parts = listOf(
+                "Поиск(${TvProjectionProtocol.DISCOVERY_PORT}): ${if (h.discoveryOk) "OK" else "..."}",
+                "ROM(${TvProjectionProtocol.TCP_CONTROL_PORT}): ${if (h.tcpOk) "OK" else "..."}",
+                "Пульт(${TvProjectionProtocol.UDP_INPUT_PORT}): ${if (h.udpOk) "OK" else "..."}",
+                "mDNS: ${if (h.nsdOk) "OK" else "—"}"
+            ).joinToString(" · ")
+            serverHealthText.text = if (h.lastError != null && !allOk) {
+                "$parts\n⚠ ${h.lastError}"
+            } else {
+                parts
+            }
+            serverHealthText.setTextColor(
+                Color.parseColor(
+                    when {
+                        allOk -> UiKit.EMERALD
+                        h.lastError != null -> UiKit.AMBER
+                        else -> UiKit.TEXT_MUTED
+                    }
+                )
+            )
+        }
+    }
+
+    private fun stopNetworkReceivers() {
+        runCatching { discoveryLoop?.close() }
+        runCatching { tcpLoop?.close() }
+        runCatching { udpLoop?.close() }
+        runCatching { nsdRegistration?.close() }
+        discoveryLoop = null
+        tcpLoop = null
+        udpLoop = null
+        nsdRegistration = null
+    }
+
+    private fun startNetworkReceivers() {
+        stopNetworkReceivers()
+        health = TvServerHealth()
+        updateHealthDisplay()
+
+        discoveryLoop = TvProjectionProtocol.startDiscoveryResponder { ok, err ->
+            health = health.copy(discoveryOk = ok, lastError = err ?: health.lastError)
+            updateHealthDisplay()
+        }
+
+        tcpLoop = TvProjectionProtocol.startTcpRomServer(
+            onStatus = { ok, err ->
+                health = health.copy(tcpOk = ok, lastError = err ?: health.lastError)
+                updateHealthDisplay()
+            },
             onRomReceived = { fileName, bytes ->
                 repo.importBytes(fileName, bytes)
                     .onSuccess { imported ->
@@ -227,49 +314,39 @@ class TvReceiverActivity : AppCompatActivity() {
             }
         )
 
-        Thread {
-            var socket: DatagramSocket? = null
-            runCatching {
-                socket = DatagramSocket(TvProjectionProtocol.UDP_INPUT_PORT).apply {
-                    reuseAddress = true
-                    soTimeout = 500
-                }
-                val buf = ByteArray(64)
-                while (running) {
-                    val packet = DatagramPacket(buf, buf.size)
-                    try {
-                        socket!!.receive(packet)
-                        val frame = TvProjectionProtocol.decodeInputPacket(packet.data, packet.length)
-                        if (frame != null && frame.playerIndex in 0..1) {
-                            val idx = frame.playerIndex
-                            val prev = remoteMasks[idx]
-                            val next = frame.bitmask
-                            if (prev != next) {
-                                remoteMasks[idx] = next
-                                val rv = retroView
-                                if (rv != null && !menuVisible) {
-                                    PadButtons.dispatchDelta(prev, next) { action, keyCode ->
-                                        rv.sendKeyEvent(action, keyCode, idx)
-                                    }
-                                }
-                            }
-                            if (hudBadge.visibility != View.VISIBLE && currentRom != null) {
-                                runOnUiThread {
-                                    hudBadge.text = "Телефон подключён (${packet.address.hostAddress})"
-                                    hudBadge.visibility = View.VISIBLE
-                                }
+        udpLoop = TvProjectionProtocol.startUdpInputServer(
+            onStatus = { ok, err ->
+                health = health.copy(udpOk = ok, lastError = err ?: health.lastError)
+                updateHealthDisplay()
+            },
+            onInputFrame = { frame, senderIp ->
+                if (frame.playerIndex in 0..1) {
+                    val idx = frame.playerIndex
+                    val prev = remoteMasks[idx]
+                    val next = frame.bitmask
+                    if (prev != next) {
+                        remoteMasks[idx] = next
+                        val rv = retroView
+                        if (rv != null && !menuVisible) {
+                            PadButtons.dispatchDelta(prev, next) { action, keyCode ->
+                                rv.sendKeyEvent(action, keyCode, idx)
                             }
                         }
-                    } catch (_: SocketTimeoutException) {
-                        // poll running flag
+                    }
+                    if (!senderIp.isNullOrBlank() && senderIp != lastSenderIp && currentRom != null) {
+                        lastSenderIp = senderIp
+                        runOnUiThread {
+                            hudBadge.text = "Телефон подключён ($senderIp)"
+                            hudBadge.visibility = View.VISIBLE
+                        }
                     }
                 }
             }
-            runCatching { socket?.close() }
-        }.apply {
-            name = "igruxa-udp-input"
-            isDaemon = true
-            start()
+        )
+
+        nsdRegistration = TvProjectionProtocol.registerNsdService(this) { ok ->
+            health = health.copy(nsdOk = ok)
+            updateHealthDisplay()
         }
     }
 
@@ -278,9 +355,11 @@ class TvReceiverActivity : AppCompatActivity() {
         sramSavedThisPause = false
         retroView?.let { old ->
             lifecycle.removeObserver(old)
+            runCatching { old.onPause() }
             videoContainer.removeView(old)
         }
         remoteMasks.fill(0)
+        lastSenderIp = null
         currentRom = rom
         repo.markPlayed(rom.id)
         waitingLayout.visibility = View.GONE
@@ -400,6 +479,7 @@ class TvReceiverActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         sramSavedThisPause = false
+        refreshIpBanner()
         RetroHostHelper.enableImmersiveFullscreen(this)
     }
 
@@ -412,7 +492,7 @@ class TvReceiverActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        running = false
+        stopNetworkReceivers()
         runCatching { multicastLock?.release() }
         super.onDestroy()
     }

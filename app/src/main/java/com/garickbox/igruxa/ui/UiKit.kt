@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.widget.TextView
 
@@ -40,7 +41,17 @@ object UiKit {
             setColor(Color.parseColor(fillHex))
             setStroke(dp(ctx, strokeDp).coerceAtLeast(1), Color.parseColor(strokeHex))
         }
-        return RippleDrawable(ColorStateList.valueOf(Color.parseColor(rippleHex)), base, null)
+        val focused = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, radiusDp).toFloat()
+            setColor(Color.parseColor("#24304A"))
+            setStroke(dp(ctx, 2).coerceAtLeast(2), Color.parseColor(AMBER))
+        }
+        val states = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(), base)
+        }
+        return RippleDrawable(ColorStateList.valueOf(Color.parseColor(rippleHex)), states, null)
     }
 
     fun makeCardDrawable(

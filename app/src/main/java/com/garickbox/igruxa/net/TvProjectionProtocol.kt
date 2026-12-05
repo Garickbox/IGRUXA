@@ -1,24 +1,37 @@
 package com.garickbox.igruxa.net
 
 import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import com.garickbox.igruxa.core.ConsoleSystem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DiscoveredTv(
     val hostIp: String,
@@ -27,11 +40,59 @@ data class DiscoveredTv(
     val udpPort: Int = TvProjectionProtocol.UDP_INPUT_PORT
 )
 
+data class TvServerHealth(
+    val discoveryOk: Boolean = false,
+    val tcpOk: Boolean = false,
+    val udpOk: Boolean = false,
+    val nsdOk: Boolean = false,
+    val lastError: String? = null
+)
+
+class ManagedSocketLoop(
+    private val name: String
+) : Closeable {
+    @Volatile
+    var active = true
+        private set
+
+    @Volatile
+    private var closeableResource: Closeable? = null
+    private var thread: Thread? = null
+
+    fun attachResource(res: Closeable?) {
+        closeableResource = res
+        if (!active) {
+            runCatching { res?.close() }
+        }
+    }
+
+    fun startLoop(block: (ManagedSocketLoop) -> Unit) {
+        thread = Thread {
+            block(this)
+        }.apply {
+            this.name = this@ManagedSocketLoop.name
+            isDaemon = true
+            start()
+        }
+    }
+
+    override fun close() {
+        active = false
+        runCatching { closeableResource?.close() }
+        closeableResource = null
+        thread?.interrupt()
+    }
+}
+
 object TvProjectionProtocol {
     const val DISCOVERY_PORT = 7854
     const val TCP_CONTROL_PORT = 7855
     const val UDP_INPUT_PORT = 7856
 
+    private const val MAGIC_ROM = 0x49475258 // "IGRX"
+    private const val MAGIC_PING = 0x49475049 // "IGPI"
+
+    private const val NSD_TYPE = "_igruxa._tcp."
     private const val DISCOVERY_QUERY = "IGRUXA_DISCOVER_V1"
     private const val DISCOVERY_REPLY_PREFIX = "IGRUXA_TV_V1|"
     private const val INPUT_MAGIC_0: Byte = 0x49 // 'I'
@@ -40,7 +101,7 @@ object TvProjectionProtocol {
     fun getLocalIpv4Addresses(): List<String> {
         val result = mutableListOf<String>()
         runCatching {
-            val interfaces = NetworkInterface.getNetworkInterfaces()
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
                 if (!iface.isUp || iface.isLoopback) continue
@@ -48,12 +109,12 @@ object TvProjectionProtocol {
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        result += addr.hostAddress ?: continue
+                        addr.hostAddress?.let { result += it }
                     }
                 }
             }
         }
-        return result
+        return result.distinct()
     }
 
     fun acquireMulticastLock(context: Context): WifiManager.MulticastLock? {
@@ -66,49 +127,250 @@ object TvProjectionProtocol {
         }.getOrNull()
     }
 
-    suspend fun discoverTvs(timeoutMs: Int = 1400): List<DiscoveredTv> = withContext(Dispatchers.IO) {
-        val found = linkedMapOf<String, DiscoveredTv>()
-        val socket = DatagramSocket().apply {
-            broadcast = true
-            soTimeout = 350
-        }
-        try {
-            val payload = DISCOVERY_QUERY.toByteArray(Charsets.UTF_8)
-            val targets = buildBroadcastTargets()
-            for (addr in targets) {
+    private fun bindUdpSocket(port: Int, timeoutMs: Int): DatagramSocket {
+        val sock = DatagramSocket(null)
+        sock.reuseAddress = true
+        sock.broadcast = true
+        sock.soTimeout = timeoutMs
+        sock.bind(InetSocketAddress(port))
+        return sock
+    }
+
+    private fun bindTcpServerSocket(port: Int, timeoutMs: Int): ServerSocket {
+        val srv = ServerSocket()
+        srv.reuseAddress = true
+        srv.soTimeout = timeoutMs
+        srv.bind(InetSocketAddress(port))
+        return srv
+    }
+
+    suspend fun pingTvTcp(
+        hostIp: String,
+        tcpPort: Int = TCP_CONTROL_PORT,
+        timeoutMs: Int = 900
+    ): DiscoveredTv? = withContext(Dispatchers.IO) {
+        runCatching {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(hostIp, tcpPort), timeoutMs)
+                sock.soTimeout = timeoutMs
+                val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream()))
+                val input = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                out.writeInt(MAGIC_PING)
+                out.flush()
+                val reply = input.readUTF()
+                parseDiscoveryReply(hostIp, reply)
+            }
+        }.getOrNull()
+    }
+
+    private fun parseDiscoveryReply(ip: String, msg: String): DiscoveredTv? {
+        if (!msg.startsWith(DISCOVERY_REPLY_PREFIX)) return null
+        val parts = msg.removePrefix(DISCOVERY_REPLY_PREFIX).split("|")
+        val name = parts.getOrNull(0)?.ifBlank { "Android TV" } ?: "Android TV"
+        val tcp = parts.getOrNull(1)?.toIntOrNull() ?: TCP_CONTROL_PORT
+        val udp = parts.getOrNull(2)?.toIntOrNull() ?: UDP_INPUT_PORT
+        return DiscoveredTv(ip, name, tcp, udp)
+    }
+
+    /**
+     * Multi-layer discovery:
+     * 1. UDP Broadcast (3 bursts across 255.255.255.255 + directed subnet broadcasts)
+     * 2. Android NsdManager (mDNS)
+     * 3. Parallel /24 TCP port 7855 probe (works even when routers drop all UDP broadcast & multicast!)
+     */
+    suspend fun discoverTvs(
+        context: Context,
+        lastKnownIp: String? = null,
+        timeoutMs: Int = 2200
+    ): List<DiscoveredTv> = withContext(Dispatchers.IO) {
+        val found = ConcurrentHashMap<String, DiscoveredTv>()
+        val localIps = getLocalIpv4Addresses().toSet()
+
+        coroutineScope {
+            // 1. Direct ping to last known IP first (fastest!)
+            if (!lastKnownIp.isNullOrBlank()) {
+                launch {
+                    pingTvTcp(lastKnownIp, TCP_CONTROL_PORT, 750)?.let { found[it.hostIp] = it }
+                }
+            }
+
+            // 2. UDP multi-burst broadcast
+            launch {
                 runCatching {
-                    socket.send(DatagramPacket(payload, payload.size, addr, DISCOVERY_PORT))
-                }
-            }
-            val deadline = System.currentTimeMillis() + timeoutMs
-            val buf = ByteArray(512)
-            while (System.currentTimeMillis() < deadline) {
-                val packet = DatagramPacket(buf, buf.size)
-                try {
-                    socket.receive(packet)
-                    val msg = String(packet.data, 0, packet.length, Charsets.UTF_8)
-                    if (msg.startsWith(DISCOVERY_REPLY_PREFIX)) {
-                        val parts = msg.removePrefix(DISCOVERY_REPLY_PREFIX).split("|")
-                        val ip = packet.address.hostAddress ?: continue
-                        val name = parts.getOrNull(0)?.ifBlank { "Android TV" } ?: "Android TV"
-                        val tcp = parts.getOrNull(1)?.toIntOrNull() ?: TCP_CONTROL_PORT
-                        val udp = parts.getOrNull(2)?.toIntOrNull() ?: UDP_INPUT_PORT
-                        found[ip] = DiscoveredTv(ip, name, tcp, udp)
+                    val sock = DatagramSocket().apply {
+                        broadcast = true
+                        soTimeout = 280
                     }
-                } catch (_: SocketTimeoutException) {
-                    // keep looping until deadline
+                    try {
+                        val payload = DISCOVERY_QUERY.toByteArray(Charsets.UTF_8)
+                        val targets = buildBroadcastTargets()
+                        val deadline = System.currentTimeMillis() + timeoutMs
+                        val buf = ByteArray(512)
+                        var bursts = 0
+                        var nextBurstAt = 0L
+                        while (System.currentTimeMillis() < deadline) {
+                            val now = System.currentTimeMillis()
+                            if (bursts < 4 && now >= nextBurstAt) {
+                                for (addr in targets) {
+                                    runCatching {
+                                        sock.send(DatagramPacket(payload, payload.size, addr, DISCOVERY_PORT))
+                                    }
+                                }
+                                bursts++
+                                nextBurstAt = now + 380L
+                            }
+                            val packet = DatagramPacket(buf, buf.size)
+                            try {
+                                sock.receive(packet)
+                                val msg = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                                val ip = packet.address.hostAddress ?: continue
+                                parseDiscoveryReply(ip, msg)?.let { found[ip] = it }
+                            } catch (_: SocketTimeoutException) {
+                            }
+                        }
+                    } finally {
+                        runCatching { sock.close() }
+                    }
                 }
             }
-        } finally {
-            socket.close()
+
+            // 3. Android NsdManager (mDNS)
+            launch {
+                runNsdDiscovery(context, timeoutMs.toLong()) { host, name, port ->
+                    if (host !in localIps) {
+                        found.putIfAbsent(host, DiscoveredTv(host, name, port, UDP_INPUT_PORT))
+                    }
+                }
+            }
+
+            // 4. Parallel /24 TCP subnet probe on port 7855 (immune to router UDP drops!)
+            launch {
+                val bases = localIps
+                    .filter { it.count { c -> c == '.' } == 3 }
+                    .map { it.substringBeforeLast('.') }
+                    .distinct()
+                val sem = Semaphore(48)
+                val jobs = bases.flatMap { prefix ->
+                    (1..254).map { host ->
+                        val ip = "$prefix.$host"
+                        async {
+                            if (ip in localIps || found.containsKey(ip)) return@async
+                            sem.withPermit {
+                                pingTvTcp(ip, TCP_CONTROL_PORT, 240)?.let { tv ->
+                                    found[ip] = tv
+                                }
+                            }
+                        }
+                    }
+                }
+                jobs.awaitAll()
+            }
         }
-        found.values.toList()
+
+        found.values.sortedBy { it.deviceName }
+    }
+
+    private suspend fun runNsdDiscovery(
+        context: Context,
+        durationMs: Long,
+        onFound: (host: String, name: String, port: Int) -> Unit
+    ) {
+        val nsd = runCatching {
+            context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+        }.getOrNull() ?: return
+
+        val active = AtomicBoolean(true)
+        val discoveryStarted = AtomicBoolean(false)
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) {
+                discoveryStarted.set(true)
+            }
+            override fun onDiscoveryStopped(serviceType: String) {
+                discoveryStarted.set(false)
+            }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                active.set(false)
+                discoveryStarted.set(false)
+            }
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                discoveryStarted.set(false)
+            }
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (!active.get()) return
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, err: Int) {}
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            @Suppress("DEPRECATION")
+                            val host = info.host?.hostAddress ?: return
+                            val cleanName = info.serviceName.removePrefix("IGRUXA-").ifBlank { "Android TV" }
+                            onFound(host, cleanName, info.port)
+                        }
+                    })
+                }
+            }
+        }
+
+        runCatching { nsd.discoverServices(NSD_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
+        delay(durationMs)
+        active.set(false)
+        if (discoveryStarted.compareAndSet(true, false)) {
+            runCatching { nsd.stopServiceDiscovery(listener) }
+        }
+    }
+
+    fun registerNsdService(
+        context: Context,
+        onStatus: (ok: Boolean) -> Unit
+    ): Closeable {
+        val nsd = runCatching {
+            context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+        }.getOrNull()
+        if (nsd == null) {
+            onStatus(false)
+            return Closeable {}
+        }
+
+        val registered = AtomicBoolean(false)
+        val label = "IGRUXA-${Build.MODEL}".take(32)
+        val info = NsdServiceInfo().apply {
+            serviceName = label
+            serviceType = NSD_TYPE
+            port = TCP_CONTROL_PORT
+        }
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
+                registered.set(true)
+                onStatus(true)
+            }
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                onStatus(false)
+            }
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+                registered.set(false)
+            }
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+        }
+        runCatching {
+            nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure {
+            onStatus(false)
+        }
+        return Closeable {
+            if (registered.compareAndSet(true, false)) {
+                runCatching {
+                    nsd.unregisterService(listener)
+                }
+            }
+        }
     }
 
     private fun buildBroadcastTargets(): List<InetAddress> {
         val list = mutableListOf(InetAddress.getByName("255.255.255.255"))
         runCatching {
-            val interfaces = NetworkInterface.getNetworkInterfaces()
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
                 if (!iface.isUp || iface.isLoopback) continue
@@ -150,11 +412,12 @@ object TvProjectionProtocol {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             Socket().use { socket ->
-                socket.connect(java.net.InetSocketAddress(hostIp, tcpPort), 4000)
-                socket.soTimeout = 10000
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(hostIp, tcpPort), 4000)
+                socket.soTimeout = 15000
                 val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
                 val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-                out.writeInt(0x49475258) // "IGRX"
+                out.writeInt(MAGIC_ROM)
                 out.writeUTF(fileName)
                 out.writeInt(romBytes.size)
                 out.write(romBytes)
@@ -167,92 +430,175 @@ object TvProjectionProtocol {
         }
     }
 
-    fun startDiscoveryResponder(isAlive: () -> Boolean): Thread {
-        return Thread {
-            var socket: DatagramSocket? = null
-            runCatching {
-                socket = DatagramSocket(DISCOVERY_PORT).apply {
-                    reuseAddress = true
-                    soTimeout = 600
-                }
-                val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-                val replyBytes = "$DISCOVERY_REPLY_PREFIX$deviceName|$TCP_CONTROL_PORT|$UDP_INPUT_PORT"
-                    .toByteArray(Charsets.UTF_8)
-                val buf = ByteArray(256)
-                while (isAlive()) {
-                    val packet = DatagramPacket(buf, buf.size)
-                    try {
-                        socket!!.receive(packet)
-                        val msg = String(packet.data, 0, packet.length, Charsets.UTF_8)
-                        if (msg == DISCOVERY_QUERY) {
-                            val reply = DatagramPacket(
-                                replyBytes,
-                                replyBytes.size,
-                                packet.address,
-                                packet.port
-                            )
-                            socket!!.send(reply)
+    fun startDiscoveryResponder(
+        onStatus: (ok: Boolean, err: String?) -> Unit
+    ): ManagedSocketLoop {
+        val loop = ManagedSocketLoop("igruxa-discovery")
+        loop.startLoop { self ->
+            var attempts = 0
+            while (self.active) {
+                var socket: DatagramSocket? = null
+                try {
+                    socket = bindUdpSocket(DISCOVERY_PORT, 600)
+                    self.attachResource(socket)
+                    attempts = 0
+                    onStatus(true, null)
+
+                    val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                    val replyBytes = "$DISCOVERY_REPLY_PREFIX$deviceName|$TCP_CONTROL_PORT|$UDP_INPUT_PORT"
+                        .toByteArray(Charsets.UTF_8)
+                    val buf = ByteArray(256)
+
+                    while (self.active) {
+                        val packet = DatagramPacket(buf, buf.size)
+                        try {
+                            socket.receive(packet)
+                            val msg = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                            if (msg == DISCOVERY_QUERY) {
+                                runCatching {
+                                    socket.send(
+                                        DatagramPacket(
+                                            replyBytes,
+                                            replyBytes.size,
+                                            packet.address,
+                                            packet.port
+                                        )
+                                    )
+                                }
+                            }
+                        } catch (_: SocketTimeoutException) {
+                            // Poll active flag
+                        } catch (e: Exception) {
+                            if (!self.active) break
                         }
-                    } catch (_: SocketTimeoutException) {
-                        // check loop flag
                     }
+                } catch (e: Exception) {
+                    if (!self.active) break
+                    attempts++
+                    onStatus(false, "UDP $DISCOVERY_PORT: ${e.message}")
+                    if (attempts > 12) break
+                    runCatching { Thread.sleep(350) }
+                } finally {
+                    runCatching { socket?.close() }
                 }
             }
-            runCatching { socket?.close() }
-        }.apply {
-            name = "igruxa-discovery"
-            isDaemon = true
-            start()
         }
+        return loop
     }
 
     fun startTcpRomServer(
-        isAlive: () -> Boolean,
+        onStatus: (ok: Boolean, err: String?) -> Unit,
         onRomReceived: (fileName: String, bytes: ByteArray) -> Unit
-    ): Thread {
-        return Thread {
-            var server: ServerSocket? = null
-            runCatching {
-                server = ServerSocket(TCP_CONTROL_PORT).apply {
-                    reuseAddress = true
-                    soTimeout = 600
-                }
-                while (isAlive()) {
-                    try {
-                        val client = server!!.accept()
-                        client.use { sock ->
-                            sock.soTimeout = 15000
-                            val input = DataInputStream(BufferedInputStream(sock.getInputStream()))
-                            val output = DataOutputStream(BufferedOutputStream(sock.getOutputStream()))
-                            val magic = input.readInt()
-                            if (magic != 0x49475258) {
-                                output.writeUTF("BAD_MAGIC")
-                                output.flush()
-                            } else {
-                                val fileName = input.readUTF()
-                                val size = input.readInt()
-                                if (size <= 0 || size > 64 * 1024 * 1024) {
-                                    output.writeUTF("INVALID_SIZE")
-                                    output.flush()
-                                } else {
-                                    val bytes = ByteArray(size)
-                                    input.readFully(bytes)
-                                    onRomReceived(fileName, bytes)
-                                    output.writeUTF("OK")
-                                    output.flush()
+    ): ManagedSocketLoop {
+        val loop = ManagedSocketLoop("igruxa-tcp-server")
+        loop.startLoop { self ->
+            var attempts = 0
+            val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            val pongMsg = "$DISCOVERY_REPLY_PREFIX$deviceName|$TCP_CONTROL_PORT|$UDP_INPUT_PORT"
+
+            while (self.active) {
+                var server: ServerSocket? = null
+                try {
+                    server = bindTcpServerSocket(TCP_CONTROL_PORT, 600)
+                    self.attachResource(server)
+                    attempts = 0
+                    onStatus(true, null)
+
+                    while (self.active) {
+                        try {
+                            val client = server.accept()
+                            client.use { sock ->
+                                sock.tcpNoDelay = true
+                                sock.soTimeout = 15000
+                                val input = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                                val output = DataOutputStream(BufferedOutputStream(sock.getOutputStream()))
+                                val magic = input.readInt()
+                                when (magic) {
+                                    MAGIC_PING -> {
+                                        output.writeUTF(pongMsg)
+                                        output.flush()
+                                    }
+                                    MAGIC_ROM -> {
+                                        val fileName = input.readUTF()
+                                        val size = input.readInt()
+                                        if (size <= 0 || size > 64 * 1024 * 1024) {
+                                            output.writeUTF("INVALID_SIZE")
+                                            output.flush()
+                                        } else {
+                                            val bytes = ByteArray(size)
+                                            input.readFully(bytes)
+                                            onRomReceived(fileName, bytes)
+                                            output.writeUTF("OK")
+                                            output.flush()
+                                        }
+                                    }
+                                    else -> {
+                                        output.writeUTF("BAD_MAGIC")
+                                        output.flush()
+                                    }
                                 }
                             }
+                        } catch (_: SocketTimeoutException) {
+                            // Poll active flag
+                        } catch (_: Exception) {
+                            // Single client disconnect / EOF must NEVER kill the TCP server!
                         }
-                    } catch (_: SocketTimeoutException) {
-                        // poll isAlive
                     }
+                } catch (e: Exception) {
+                    if (!self.active) break
+                    attempts++
+                    onStatus(false, "TCP $TCP_CONTROL_PORT: ${e.message}")
+                    if (attempts > 12) break
+                    runCatching { Thread.sleep(350) }
+                } finally {
+                    runCatching { server?.close() }
                 }
             }
-            runCatching { server?.close() }
-        }.apply {
-            name = "igruxa-tcp-server"
-            isDaemon = true
-            start()
         }
+        return loop
+    }
+
+    fun startUdpInputServer(
+        onStatus: (ok: Boolean, err: String?) -> Unit,
+        onInputFrame: (frame: InputFrame, senderIp: String?) -> Unit
+    ): ManagedSocketLoop {
+        val loop = ManagedSocketLoop("igruxa-udp-input")
+        loop.startLoop { self ->
+            var attempts = 0
+            while (self.active) {
+                var socket: DatagramSocket? = null
+                try {
+                    socket = bindUdpSocket(UDP_INPUT_PORT, 500)
+                    self.attachResource(socket)
+                    attempts = 0
+                    onStatus(true, null)
+
+                    val buf = ByteArray(64)
+                    while (self.active) {
+                        val packet = DatagramPacket(buf, buf.size)
+                        try {
+                            socket.receive(packet)
+                            val frame = decodeInputPacket(packet.data, packet.length)
+                            if (frame != null) {
+                                onInputFrame(frame, packet.address?.hostAddress)
+                            }
+                        } catch (_: SocketTimeoutException) {
+                            // Poll active flag
+                        } catch (_: Exception) {
+                            if (!self.active) break
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (!self.active) break
+                    attempts++
+                    onStatus(false, "UDP $UDP_INPUT_PORT: ${e.message}")
+                    if (attempts > 12) break
+                    runCatching { Thread.sleep(350) }
+                } finally {
+                    runCatching { socket?.close() }
+                }
+            }
+        }
+        return loop
     }
 }
