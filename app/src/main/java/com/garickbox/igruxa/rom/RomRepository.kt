@@ -126,6 +126,19 @@ class RomRepository(private val context: Context) {
             ?: error("Не найдено поддерживаемых ROM-файлов")
     }
 
+    fun importBytes(fileName: String, bytes: ByteArray): Result<RomEntry> = runCatching {
+        if (bytes.isEmpty()) error("Пустой файл")
+        val safeName = sanitizeFileName(fileName)
+        val tmpFile = File(context.cacheDir, "rx_${System.currentTimeMillis()}_$safeName")
+        try {
+            tmpFile.writeBytes(bytes)
+            importFromFile(safeName, tmpFile).getOrThrow().firstOrNull()
+                ?: error("Не найдено поддерживаемых ROM-файлов")
+        } finally {
+            runCatching { tmpFile.delete() }
+        }
+    }
+
     fun importMultipleUris(uris: List<Uri>, hintSystem: ConsoleSystem? = null): Int =
         importMultipleOrPs1(uris, hintSystem).size
 
