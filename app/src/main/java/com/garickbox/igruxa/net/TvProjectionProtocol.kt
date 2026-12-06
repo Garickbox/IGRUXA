@@ -30,7 +30,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class DiscoveredTv(
@@ -46,6 +45,20 @@ data class TvServerHealth(
     val udpOk: Boolean = false,
     val nsdOk: Boolean = false,
     val lastError: String? = null
+)
+
+data class MirrorStreamSession(
+    val title: String,
+    val systemId: String,
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val hasAudio: Boolean,
+    val sampleRate: Int,
+    val channels: Int,
+    val socket: Socket,
+    val input: DataInputStream,
+    val output: DataOutputStream
 )
 
 class ManagedSocketLoop(
@@ -91,6 +104,20 @@ object TvProjectionProtocol {
 
     private const val MAGIC_ROM = 0x49475258 // "IGRX"
     private const val MAGIC_PING = 0x49475049 // "IGPI"
+    const val MAGIC_MIRROR = 0x49474D52 // "IGMR"
+
+    // Phone -> TV stream packets
+    const val PKT_VIDEO_CONFIG: Byte = 1
+    const val PKT_VIDEO_FRAME: Byte = 2
+    const val PKT_AUDIO_PCM: Byte = 3
+    const val PKT_STOP: Byte = 4
+    const val PKT_STATE_INFO: Byte = 5
+
+    // TV -> Phone reverse control commands over the mirror TCP connection
+    const val CMD_CYCLE_SHADER: Byte = 11
+    const val CMD_SAVE_STATE_1: Byte = 12
+    const val CMD_LOAD_STATE_1: Byte = 13
+    const val CMD_RESET_CONSOLE: Byte = 14
 
     private const val NSD_TYPE = "_igruxa._tcp."
     private const val DISCOVERY_QUERY = "IGRUXA_DISCOVER_V1"
@@ -172,29 +199,21 @@ object TvProjectionProtocol {
         return DiscoveredTv(ip, name, tcp, udp)
     }
 
-    /**
-     * Multi-layer discovery:
-     * 1. UDP Broadcast (3 bursts across 255.255.255.255 + directed subnet broadcasts)
-     * 2. Android NsdManager (mDNS)
-     * 3. Parallel /24 TCP port 7855 probe (works even when routers drop all UDP broadcast & multicast!)
-     */
     suspend fun discoverTvs(
         context: Context,
         lastKnownIp: String? = null,
         timeoutMs: Int = 2200
     ): List<DiscoveredTv> = withContext(Dispatchers.IO) {
-        val found = ConcurrentHashMap<String, DiscoveredTv>()
+        val found = java.util.concurrent.ConcurrentHashMap<String, DiscoveredTv>()
         val localIps = getLocalIpv4Addresses().toSet()
 
         coroutineScope {
-            // 1. Direct ping to last known IP first (fastest!)
             if (!lastKnownIp.isNullOrBlank()) {
                 launch {
                     pingTvTcp(lastKnownIp, TCP_CONTROL_PORT, 750)?.let { found[it.hostIp] = it }
                 }
             }
 
-            // 2. UDP multi-burst broadcast
             launch {
                 runCatching {
                     val sock = DatagramSocket().apply {
@@ -234,7 +253,6 @@ object TvProjectionProtocol {
                 }
             }
 
-            // 3. Android NsdManager (mDNS)
             launch {
                 runNsdDiscovery(context, timeoutMs.toLong()) { host, name, port ->
                     if (host !in localIps) {
@@ -243,7 +261,6 @@ object TvProjectionProtocol {
                 }
             }
 
-            // 4. Parallel /24 TCP subnet probe on port 7855 (immune to router UDP drops!)
             launch {
                 val bases = localIps
                     .filter { it.count { c -> c == '.' } == 3 }
@@ -360,9 +377,7 @@ object TvProjectionProtocol {
         }
         return Closeable {
             if (registered.compareAndSet(true, false)) {
-                runCatching {
-                    nsd.unregisterService(listener)
-                }
+                runCatching { nsd.unregisterService(listener) }
             }
         }
     }
@@ -402,6 +417,47 @@ object TvProjectionProtocol {
         val sys = buf.get().toInt() and 0xFF
         val mask = buf.getInt()
         return InputFrame(player, sys, mask)
+    }
+
+    fun openMirrorHandshake(
+        hostIp: String,
+        port: Int,
+        title: String,
+        systemId: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        hasAudio: Boolean,
+        sampleRate: Int,
+        channels: Int
+    ): Triple<Socket, DataInputStream, DataOutputStream> {
+        val sock = Socket()
+        try {
+            sock.tcpNoDelay = true
+            sock.sendBufferSize = 256 * 1024
+            sock.connect(InetSocketAddress(hostIp, port), 5000)
+            sock.soTimeout = 5000
+            val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 65536))
+            val inp = DataInputStream(BufferedInputStream(sock.getInputStream()))
+            out.writeInt(MAGIC_MIRROR)
+            out.writeUTF(title)
+            out.writeUTF(systemId)
+            out.writeInt(width)
+            out.writeInt(height)
+            out.writeInt(fps)
+            out.writeBoolean(hasAudio)
+            out.writeInt(sampleRate)
+            out.writeInt(channels)
+            out.flush()
+            val ack = inp.readUTF()
+            if (ack != "OK") error("ТВ отклонил трансляцию: $ack")
+            // Set short read timeout so reverse command listener polls cleanly
+            sock.soTimeout = 500
+            return Triple(sock, inp, out)
+        } catch (t: Throwable) {
+            runCatching { sock.close() }
+            throw t
+        }
     }
 
     suspend fun sendRomToTv(
@@ -467,8 +523,7 @@ object TvProjectionProtocol {
                                 }
                             }
                         } catch (_: SocketTimeoutException) {
-                            // Poll active flag
-                        } catch (e: Exception) {
+                        } catch (_: Exception) {
                             if (!self.active) break
                         }
                     }
@@ -488,7 +543,8 @@ object TvProjectionProtocol {
 
     fun startTcpRomServer(
         onStatus: (ok: Boolean, err: String?) -> Unit,
-        onRomReceived: (fileName: String, bytes: ByteArray) -> Unit
+        onRomReceived: (fileName: String, bytes: ByteArray) -> Unit,
+        onMirrorStreamConnected: ((MirrorStreamSession) -> Unit)? = null
     ): ManagedSocketLoop {
         val loop = ManagedSocketLoop("igruxa-tcp-server")
         loop.startLoop { self ->
@@ -505,43 +561,84 @@ object TvProjectionProtocol {
                     onStatus(true, null)
 
                     while (self.active) {
+                        var client: Socket? = null
+                        var mirrorOwned = false
                         try {
-                            val client = server.accept()
-                            client.use { sock ->
-                                sock.tcpNoDelay = true
-                                sock.soTimeout = 15000
-                                val input = DataInputStream(BufferedInputStream(sock.getInputStream()))
-                                val output = DataOutputStream(BufferedOutputStream(sock.getOutputStream()))
-                                val magic = input.readInt()
-                                when (magic) {
-                                    MAGIC_PING -> {
-                                        output.writeUTF(pongMsg)
+                            client = server.accept()
+                            client.tcpNoDelay = true
+                            client.receiveBufferSize = 256 * 1024
+                            client.soTimeout = 15000
+                            val input = DataInputStream(BufferedInputStream(client.getInputStream(), 65536))
+                            val output = DataOutputStream(BufferedOutputStream(client.getOutputStream(), 8192))
+                            val magic = input.readInt()
+                            when (magic) {
+                                MAGIC_PING -> {
+                                    output.writeUTF(pongMsg)
+                                    output.flush()
+                                }
+                                MAGIC_ROM -> {
+                                    val fileName = input.readUTF()
+                                    val size = input.readInt()
+                                    if (size <= 0 || size > 64 * 1024 * 1024) {
+                                        output.writeUTF("INVALID_SIZE")
                                         output.flush()
-                                    }
-                                    MAGIC_ROM -> {
-                                        val fileName = input.readUTF()
-                                        val size = input.readInt()
-                                        if (size <= 0 || size > 64 * 1024 * 1024) {
-                                            output.writeUTF("INVALID_SIZE")
-                                            output.flush()
-                                        } else {
-                                            val bytes = ByteArray(size)
-                                            input.readFully(bytes)
-                                            onRomReceived(fileName, bytes)
-                                            output.writeUTF("OK")
-                                            output.flush()
-                                        }
-                                    }
-                                    else -> {
-                                        output.writeUTF("BAD_MAGIC")
+                                    } else {
+                                        val bytes = ByteArray(size)
+                                        input.readFully(bytes)
+                                        onRomReceived(fileName, bytes)
+                                        output.writeUTF("OK")
                                         output.flush()
                                     }
                                 }
+                                MAGIC_MIRROR -> {
+                                    if (onMirrorStreamConnected == null) {
+                                        output.writeUTF("UNSUPPORTED")
+                                        output.flush()
+                                    } else {
+                                        val title = input.readUTF()
+                                        val systemId = input.readUTF()
+                                        val width = input.readInt().coerceIn(320, 1920)
+                                        val height = input.readInt().coerceIn(240, 1080)
+                                        val fps = input.readInt().coerceIn(24, 120)
+                                        val hasAudio = input.readBoolean()
+                                        val sampleRate = input.readInt().coerceIn(16000, 96000)
+                                        val channels = input.readInt().coerceIn(1, 2)
+                                        output.writeUTF("OK")
+                                        output.flush()
+                                        mirrorOwned = true
+                                        val session = MirrorStreamSession(
+                                            title = title,
+                                            systemId = systemId,
+                                            width = width,
+                                            height = height,
+                                            fps = fps,
+                                            hasAudio = hasAudio,
+                                            sampleRate = sampleRate,
+                                            channels = channels,
+                                            socket = client,
+                                            input = input,
+                                            output = output
+                                        )
+                                        Thread {
+                                            onMirrorStreamConnected(session)
+                                        }.apply {
+                                            name = "igruxa-mirror-rx"
+                                            isDaemon = true
+                                            start()
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    output.writeUTF("BAD_MAGIC")
+                                    output.flush()
+                                }
                             }
                         } catch (_: SocketTimeoutException) {
-                            // Poll active flag
                         } catch (_: Exception) {
-                            // Single client disconnect / EOF must NEVER kill the TCP server!
+                        } finally {
+                            if (!mirrorOwned) {
+                                runCatching { client?.close() }
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -583,7 +680,6 @@ object TvProjectionProtocol {
                                 onInputFrame(frame, packet.address?.hostAddress)
                             }
                         } catch (_: SocketTimeoutException) {
-                            // Poll active flag
                         } catch (_: Exception) {
                             if (!self.active) break
                         }

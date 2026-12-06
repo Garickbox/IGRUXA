@@ -537,16 +537,16 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             "Вернуться к геймпаду",
             "Настроить расположение кнопок (свапом)",
             "Внешний геймпад с телефона: ${if (usePhoneExternalPad) "Вкл" else "Выкл"}",
-            if (usePhoneExternalPad) "Назначить кнопки геймпада (BT/USB)" else "Сенсор пульта: Показан",
+            if (usePhoneExternalPad) "Назначить кнопки / Порт 1" else "Сенсор пульта: Показан",
             "Раскладка: 8-Bit Dendy / NES",
             "Раскладка: 16-Bit Sega (6 кнопок)",
             "Раскладка: 16-Bit Sega (3 кнопки)",
-            "Игрок: ${playerIndex + 1} (сменить 1 / 2)",
+            "Порт игрока: ${playerIndex + 1} (сменить 1 / 2)",
             "Переподключиться к ТВ",
-            "Выйти в библиотеку"
+            "Выйти в меню"
         )
         AlertDialog.Builder(this)
-            .setTitle("Геймпад для ТВ (${targetIp ?: "не выбран"})")
+            .setTitle("Wi-Fi Пульт ТВ (${targetIp ?: "не выбран"})")
             .setItems(options) { _, which ->
                 when (which) {
                     1 -> {

@@ -8,6 +8,7 @@
     <color name="text_secondary">#8E99AD</color>
     <color name="nes_crimson">#E03E2D</color>
     <color name="sega_blue">#3B82F6</color>
+    <color name="ps_indigo">#6366F1</color>
     <color name="accent_amber">#F59E0B</color>
     <color name="accent_emerald">#10B981</color>
 </resources>

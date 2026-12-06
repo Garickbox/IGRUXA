@@ -1,22 +1,30 @@
 package com.garickbox.igruxa.ui
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.garickbox.igruxa.core.BiosManager
 import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.core.PadButtons
+import com.garickbox.igruxa.core.Ps1Buttons
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
 import com.swordfish.libretrodroid.GLRetroView
@@ -31,44 +39,51 @@ import kotlin.math.abs
 enum class ShaderPreset(
     val id: String,
     val cpuUpscaleVar: String,
+    val ps1Neon2x: Boolean,
     val label: String,
     val description: String
 ) {
     XBR2(
         id = "xbr2",
         cpuUpscaleVar = "2x",
-        label = "Королевский HD (xBR 2× · 60 FPS)",
-        description = "Плавный 2× апскейл без микрофризов + чёткий вывод — 60 FPS даже на слабом ТВ"
+        ps1Neon2x = true,
+        label = "Королевский HD (xBR 2× / 2× NEON)",
+        description = "Плавный 2× апскейл для 8/16-бит и 2× NEON HD для PS1 — чёткие 60 FPS"
     ),
     XBR3(
         id = "xbr3",
         cpuUpscaleVar = "3x",
-        label = "Королевский HD+ (xBR 3× · ТВ+)",
-        description = "Максимальное сглаживание 3× (требует мощный процессор ТВ-приставки)"
+        ps1Neon2x = true,
+        label = "Королевский HD+ (xBR 3× / 2× NEON)",
+        description = "Максимальное сглаживание 3× (8/16-бит) или 2× NEON HD (PS1)"
     ),
     CUT3(
         id = "cut3",
         cpuUpscaleVar = "off",
-        label = "HD Апскейл Ultra (CUT3 · Телефон)",
-        description = "Мощный GPU-шейдер для смартфонов (сглаживает лесенку без мыла)"
+        ps1Neon2x = true,
+        label = "Ultra HD (CUT3 · Телефон)",
+        description = "Мощный GPU-шейдер для смартфонов (+ 2× NEON в PS1)"
     ),
     SHARP(
         id = "sharp",
         cpuUpscaleVar = "off",
-        label = "Чёткий пиксель (Sharp)",
+        ps1Neon2x = false,
+        label = "Чёткий пиксель (Sharp 1×)",
         description = "Классические резкие пиксели 1:1 с минимальной нагрузкой"
     ),
     CRT(
         id = "crt",
         cpuUpscaleVar = "off",
+        ps1Neon2x = false,
         label = "Кинескоп 90-х (CRT)",
-        description = "Тёплые линии старого телевизора"
+        description = "Тёплые линии старого ЭЛТ-телевизора"
     ),
     DEFAULT(
         id = "default",
         cpuUpscaleVar = "off",
+        ps1Neon2x = true,
         label = "Мягкое сглаживание",
-        description = "Лёгкая классическая фильтрация (почти 0% нагрузки на GPU)"
+        description = "Лёгкая классическая фильтрация (+ 2× NEON для PS1)"
     );
 
     fun toConfig(): ShaderConfig = when (this) {
@@ -78,6 +93,12 @@ enum class ShaderPreset(
         SHARP -> ShaderConfig.Sharp
         CRT -> ShaderConfig.CRT
         DEFAULT -> ShaderConfig.Default
+    }
+
+    fun step(delta: Int, isTv: Boolean): ShaderPreset {
+        val list = forDevice(isTv)
+        val idx = list.indexOf(this).takeIf { it >= 0 } ?: 0
+        return list[(idx + delta).mod(list.size)]
     }
 
     companion object {
@@ -90,7 +111,8 @@ enum class ShaderPreset(
         fun fromId(id: String?, fallback: ShaderPreset = SHARP): ShaderPreset {
             entries.firstOrNull { it.id == id }?.let { return it }
             return when (id) {
-                "cut3_tv", "cut_tv", "cut2", "cut1" -> XBR2
+                "cut3_tv", "cut_tv", "cut2", "cut1", "neon2x_sharp" -> XBR2
+                "neon2x_cut3" -> CUT3
                 "lcd" -> CRT
                 else -> fallback
             }
@@ -103,16 +125,8 @@ enum class TvRenderScale(
     val maxHeight: Int,
     val shortLabel: String
 ) {
-    NATIVE(
-        id = "native",
-        maxHeight = 0,
-        shortLabel = "Авто (Полный)"
-    ),
-    P720(
-        id = "720p",
-        maxHeight = 720,
-        shortLabel = "720p (Для 4K ТВ)"
-    );
+    NATIVE("native", 0, "Авто (Полный)"),
+    P720("720p", 720, "720p (Для 4K ТВ)");
 
     fun next(): TvRenderScale = if (this == NATIVE) P720 else NATIVE
 
@@ -130,36 +144,65 @@ object RetroHostHelper {
         return !context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
 
-    fun createRetroView(
+    fun getGlesVersion(context: Context): Int {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val ver = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0x20000
+        return if (ver >= 0x30000) 3 else 2
+    }
+
+    fun buildRetroViewData(
         context: Context,
         repo: RomRepository,
         rom: RomEntry,
         shaderPreset: ShaderPreset,
-        sixButtonSega: Boolean,
-        scope: CoroutineScope
-    ): GLRetroView {
+        sixButtonSega: Boolean = true,
+        rumbleEnabled: Boolean = true
+    ): GLRetroViewData {
         val sramFile = repo.getSramFile(rom.id)
         val savedSram = if (sramFile.exists()) runCatching { sramFile.readBytes() }.getOrNull() else null
-
         val realCorePath = "${context.applicationInfo.nativeLibraryDir}/${rom.system.coreSoName}"
-        val upscaleMode = shaderPreset.cpuUpscaleVar
 
         val variables = when (rom.system) {
             ConsoleSystem.NES -> arrayOf(
                 Variable("igruxa_real_core", realCorePath),
-                Variable("igruxa_upscale", upscaleMode),
+                Variable("igruxa_upscale", shaderPreset.cpuUpscaleVar),
                 Variable("fceumm_nospritelimit", "enabled"),
                 Variable("fceumm_overclocking", "disabled")
             )
             ConsoleSystem.SEGA_MD -> arrayOf(
                 Variable("igruxa_real_core", realCorePath),
-                Variable("igruxa_upscale", upscaleMode),
+                Variable("igruxa_upscale", shaderPreset.cpuUpscaleVar),
                 Variable("genesis_plus_gx_pad_type", if (sixButtonSega) "6button" else "3button")
             )
+            ConsoleSystem.PS1 -> {
+                BiosManager.ensureBiosReady(context)
+                val preferHle = BiosManager.getPreferHle(context)
+                arrayOf(
+                    Variable("pcsx_rearmed_bios", if (preferHle) "hle" else "auto"),
+                    Variable("pcsx_rearmed_region", "auto"),
+                    Variable("pcsx_rearmed_drc", "enabled"),
+                    Variable("pcsx_rearmed_neon_enhancement_enable", if (shaderPreset.ps1Neon2x) "enabled" else "disabled"),
+                    Variable("pcsx_rearmed_neon_enhancement_no_main", "disabled"),
+                    Variable("pcsx_rearmed_neon_enhancement_tex_adj", "enabled"),
+                    Variable("pcsx_rearmed_memcard1", "libretro"),
+                    Variable("pcsx_rearmed_dithering", "enabled"),
+                    Variable("pcsx_rearmed_cd_readahead", "8"),
+                    Variable("pcsx_rearmed_vibration", if (rumbleEnabled) "enabled" else "disabled"),
+                    Variable("pcsx_rearmed_spu_reverb", "enabled"),
+                    Variable("pcsx_rearmed_spu_interpolation", "gaussian"),
+                    Variable("pcsx_rearmed_show_bios_bootlogo", "disabled")
+                )
+            }
         }
 
-        val data = GLRetroViewData(context).apply {
-            coreFilePath = "libigruxa_upscale.so"
+        val resolvedCorePath = if (rom.system == ConsoleSystem.PS1) {
+            ConsoleSystem.PS1.coreSoName
+        } else {
+            "libigruxa_upscale.so"
+        }
+
+        return GLRetroViewData(context).apply {
+            coreFilePath = resolvedCorePath
             gameFilePath = rom.filePath
             systemDirectory = repo.getSystemDirectory().absolutePath
             savesDirectory = repo.getSavesDirectory().absolutePath
@@ -167,18 +210,51 @@ object RetroHostHelper {
             shader = shaderPreset.toConfig()
             this.variables = variables
             preferLowLatencyAudio = true
-            rumbleEventsEnabled = false
+            rumbleEventsEnabled = rumbleEnabled && rom.system == ConsoleSystem.PS1
         }
+    }
+
+    fun createRetroView(
+        context: Context,
+        repo: RomRepository,
+        rom: RomEntry,
+        shaderPreset: ShaderPreset,
+        sixButtonSega: Boolean,
+        dualShockMode: Boolean,
+        scope: CoroutineScope
+    ): GLRetroView {
+        val data = buildRetroViewData(
+            context = context,
+            repo = repo,
+            rom = rom,
+            shaderPreset = shaderPreset,
+            sixButtonSega = sixButtonSega,
+            rumbleEnabled = true
+        )
 
         val retroView = GLRetroView(context, data)
         scope.launch {
             retroView.getGLRetroEvents().collectLatest { evt ->
-                if (evt is GLRetroView.GLRetroEvents.SurfaceCreated && rom.system == ConsoleSystem.SEGA_MD) {
-                    runCatching {
-                        retroView.setControllerType(
-                            0,
-                            if (sixButtonSega) PadButtons.RETRO_DEVICE_MDPAD_6B else PadButtons.RETRO_DEVICE_MDPAD_3B
-                        )
+                if (evt is GLRetroView.GLRetroEvents.SurfaceCreated) {
+                    applyControllerMode(retroView, rom.system, sixButtonSega, dualShockMode)
+                }
+            }
+        }
+
+        if (rom.system == ConsoleSystem.PS1) {
+            @Suppress("DEPRECATION")
+            val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            var lastRumbleAt = 0L
+            scope.launch {
+                retroView.getRumbleEvents().collectLatest { r ->
+                    val strength = maxOf(r.strengthStrong, r.strengthWeak)
+                    val now = System.currentTimeMillis()
+                    if (strength > 0.15f && now - lastRumbleAt > 80L) {
+                        lastRumbleAt = now
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val amp = (strength * 200).toInt().coerceIn(20, 220)
+                            runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(45L, amp)) }
+                        }
                     }
                 }
             }
@@ -186,12 +262,75 @@ object RetroHostHelper {
         return retroView
     }
 
-    fun applyShaderPreset(retroView: GLRetroView?, preset: ShaderPreset) {
+    fun applyControllerMode(
+        retroView: GLRetroView?,
+        system: ConsoleSystem,
+        sixButtonSega: Boolean,
+        dualShockMode: Boolean
+    ) {
         val rv = retroView ?: return
         runCatching {
-            rv.updateVariables(Variable("igruxa_upscale", preset.cpuUpscaleVar))
+            when (system) {
+                ConsoleSystem.SEGA_MD -> {
+                    val t = if (sixButtonSega) PadButtons.RETRO_DEVICE_MDPAD_6B else PadButtons.RETRO_DEVICE_MDPAD_3B
+                    rv.setControllerType(0, t)
+                    rv.setControllerType(1, t)
+                }
+                ConsoleSystem.PS1 -> {
+                    val t = if (dualShockMode) Ps1Buttons.RETRO_DEVICE_PS1_DUALSHOCK else Ps1Buttons.RETRO_DEVICE_PS1_DIGITAL
+                    rv.setControllerType(0, t)
+                    rv.setControllerType(1, t)
+                }
+                ConsoleSystem.NES -> Unit
+            }
+        }
+    }
+
+    fun applyShaderPreset(
+        retroView: GLRetroView?,
+        preset: ShaderPreset,
+        system: ConsoleSystem = ConsoleSystem.NES
+    ) {
+        val rv = retroView ?: return
+        runCatching {
+            if (system == ConsoleSystem.PS1) {
+                rv.updateVariables(
+                    Variable(
+                        "pcsx_rearmed_neon_enhancement_enable",
+                        if (preset.ps1Neon2x) "enabled" else "disabled"
+                    )
+                )
+            } else {
+                rv.updateVariables(Variable("igruxa_upscale", preset.cpuUpscaleVar))
+            }
         }
         rv.shader = preset.toConfig()
+    }
+
+    fun applyAspectBounds(
+        targetView: View?,
+        containerW: Int,
+        containerH: Int,
+        aspectMode: AspectMode,
+        nativeW: Int = 4,
+        nativeH: Int = 3
+    ) {
+        val view = targetView ?: return
+        if (containerW <= 0 || containerH <= 0) return
+        val (targetW, targetH) = AspectMode.computeLayoutBounds(
+            mode = aspectMode,
+            containerW = containerW,
+            containerH = containerH,
+            nativeW = nativeW,
+            nativeH = nativeH
+        )
+        val lp = (view.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+        if (lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
+            lp.width = targetW
+            lp.height = targetH
+            lp.gravity = Gravity.CENTER
+            view.layoutParams = lp
+        }
     }
 
     private val appliedSurfaceSizes = java.util.WeakHashMap<GLRetroView, Pair<Int, Int>>()
@@ -234,9 +373,6 @@ object RetroHostHelper {
         }
     }
 
-    /**
-     * MUST only be called BEFORE super.onPause() / before GL thread stops or core is destroyed.
-     */
     fun persistSramSafe(retroView: GLRetroView?, repo: RomRepository, romId: String) {
         val rv = retroView ?: return
         if (!rv.isAttachedToWindow) return
@@ -294,7 +430,23 @@ object RetroHostHelper {
         event: KeyEvent,
         onPauseCombo: (() -> Unit)? = null
     ): Boolean {
-        if (retroView == null) return false
+        val rv = retroView ?: return false
+        return handleHardwareKeyCallback(
+            context = context,
+            system = system,
+            event = event,
+            onKey = { action, keyCode, port -> rv.sendKeyEvent(action, keyCode, port) },
+            onPauseCombo = onPauseCombo
+        )
+    }
+
+    fun handleHardwareKeyCallback(
+        context: Context,
+        system: ConsoleSystem,
+        event: KeyEvent,
+        onKey: (action: Int, keyCode: Int, port: Int) -> Unit,
+        onPauseCombo: (() -> Unit)? = null
+    ): Boolean {
         val action = event.action
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
 
@@ -316,8 +468,8 @@ object RetroHostHelper {
             return true
         }
 
-        val port = HardwareControllerConfig.resolvePlayerPort(event.device)
-        retroView.sendKeyEvent(action, actionTarget, port)
+        val port = HardwareControllerConfig.resolvePlayerPort(context, event.device)
+        onKey(action, actionTarget, port)
         return true
     }
 
@@ -326,44 +478,74 @@ object RetroHostHelper {
         retroView: GLRetroView?,
         system: ConsoleSystem,
         event: MotionEvent,
+        dualShockMode: Boolean = true,
         onPauseCombo: (() -> Unit)? = null
     ): Boolean {
-        if (retroView == null) return false
+        val rv = retroView ?: return false
+        return handleHardwareMotionCallback(
+            context = context,
+            system = system,
+            event = event,
+            dualShockMode = dualShockMode,
+            onMotion = { source, x, y, port -> rv.sendMotionEvent(source, x, y, port) },
+            onKey = { action, keyCode, port -> rv.sendKeyEvent(action, keyCode, port) },
+            onPauseCombo = onPauseCombo
+        )
+    }
+
+    fun handleHardwareMotionCallback(
+        context: Context,
+        system: ConsoleSystem,
+        event: MotionEvent,
+        dualShockMode: Boolean = true,
+        onMotion: (source: Int, x: Float, y: Float, port: Int) -> Unit,
+        onKey: (action: Int, keyCode: Int, port: Int) -> Unit,
+        onPauseCombo: (() -> Unit)? = null
+    ): Boolean {
         if (!HardwareControllerConfig.isRealControllerDevice(event.device)) return false
         if ((event.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK &&
             (event.source and InputDevice.SOURCE_DPAD) != InputDevice.SOURCE_DPAD
         ) {
             return false
         }
-        val port = HardwareControllerConfig.resolvePlayerPort(event.device)
+        val port = HardwareControllerConfig.resolvePlayerPort(context, event.device)
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
-        val stickX = event.getAxisValue(MotionEvent.AXIS_X)
-        val stickY = event.getAxisValue(MotionEvent.AXIS_Y)
+        val lx = deadzone(event.getAxisValue(MotionEvent.AXIS_X), 0.14f)
+        val ly = deadzone(event.getAxisValue(MotionEvent.AXIS_Y), 0.14f)
+        val rx = deadzone(event.getAxisValue(MotionEvent.AXIS_Z), 0.14f)
+        val ry = deadzone(event.getAxisValue(MotionEvent.AXIS_RZ), 0.14f)
 
-        val fx = when {
-            abs(hatX) > 0.35f -> hatX
-            abs(stickX) > 0.35f -> stickX
-            else -> 0f
+        if (system == ConsoleSystem.PS1 && dualShockMode) {
+            val dx = when { hatX < -0.35f -> -1f; hatX > 0.35f -> 1f; else -> 0f }
+            val dy = when { hatY < -0.35f -> -1f; hatY > 0.35f -> 1f; else -> 0f }
+            onMotion(GLRetroView.MOTION_SOURCE_DPAD, dx, dy, port)
+            onMotion(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, lx, ly, port)
+            onMotion(GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, rx, ry, port)
+        } else {
+            val fx = when {
+                abs(hatX) > 0.35f -> hatX
+                abs(lx) > 0.35f -> lx
+                else -> 0f
+            }
+            val fy = when {
+                abs(hatY) > 0.35f -> hatY
+                abs(ly) > 0.35f -> ly
+                else -> 0f
+            }
+            val finalX = when {
+                fx < -0.35f -> -1f
+                fx > 0.35f -> 1f
+                else -> 0f
+            }
+            val finalY = when {
+                fy < -0.35f -> -1f
+                fy > 0.35f -> 1f
+                else -> 0f
+            }
+            onMotion(GLRetroView.MOTION_SOURCE_DPAD, finalX, finalY, port)
         }
-        val fy = when {
-            abs(hatY) > 0.35f -> hatY
-            abs(stickY) > 0.35f -> stickY
-            else -> 0f
-        }
-        val finalX = when {
-            fx < -0.35f -> -1f
-            fx > 0.35f -> 1f
-            else -> 0f
-        }
-        val finalY = when {
-            fy < -0.35f -> -1f
-            fy > 0.35f -> 1f
-            else -> 0f
-        }
-        retroView.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, finalX, finalY, port)
 
-        // DualSense L2 / R2 analog triggers on Android TV
         val l2Val = maxOf(
             event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
             event.getAxisValue(MotionEvent.AXIS_BRAKE)
@@ -372,20 +554,22 @@ object RetroHostHelper {
             event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
             event.getAxisValue(MotionEvent.AXIS_GAS)
         )
-        syncAnalogTrigger(context, retroView, system, port, triggerL2Pressed, l2Val > 0.45f, KeyEvent.KEYCODE_BUTTON_L2, onPauseCombo)
-        syncAnalogTrigger(context, retroView, system, port, triggerR2Pressed, r2Val > 0.45f, KeyEvent.KEYCODE_BUTTON_R2, onPauseCombo)
+        syncAnalogTrigger(context, system, port, triggerL2Pressed, l2Val > 0.45f, KeyEvent.KEYCODE_BUTTON_L2, onKey, onPauseCombo)
+        syncAnalogTrigger(context, system, port, triggerR2Pressed, r2Val > 0.45f, KeyEvent.KEYCODE_BUTTON_R2, onKey, onPauseCombo)
 
-        return finalX != 0f || finalY != 0f || l2Val > 0.45f || r2Val > 0.45f
+        return hatX != 0f || hatY != 0f || lx != 0f || ly != 0f || rx != 0f || ry != 0f || l2Val > 0.45f || r2Val > 0.45f
     }
+
+    private fun deadzone(v: Float, dz: Float): Float = if (abs(v) < dz) 0f else v.coerceIn(-1f, 1f)
 
     private fun syncAnalogTrigger(
         context: Context,
-        retroView: GLRetroView,
         system: ConsoleSystem,
         port: Int,
         stateArr: BooleanArray,
         nowPressed: Boolean,
         androidKeyCode: Int,
+        onKey: (action: Int, keyCode: Int, port: Int) -> Unit,
         onPauseCombo: (() -> Unit)?
     ) {
         if (port !in 0..1) return
@@ -397,7 +581,7 @@ object RetroHostHelper {
             if (nowPressed) onPauseCombo?.invoke()
             return
         }
-        retroView.sendKeyEvent(if (nowPressed) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP, resolved, port)
+        onKey(if (nowPressed) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP, resolved, port)
     }
 
     data class DarkMenuOption(
@@ -469,7 +653,7 @@ object RetroHostHelper {
         )
 
         val gap = UiKit.dp(context, 6)
-        var targetFocusView: android.view.View? = null
+        var targetFocusView: View? = null
 
         options.forEachIndexed { idx, opt ->
             val row = android.widget.LinearLayout(context).apply {
@@ -478,7 +662,7 @@ object RetroHostHelper {
                 isFocusable = true
                 val fill = when {
                     opt.selected -> "#133528"
-                    opt.accentHex == UiKit.NES_RED -> "#2E1518"
+                    opt.accentHex == UiKit.NES_RED || opt.accentHex == UiKit.CORAL_RED -> "#2E1518"
                     opt.accentHex == UiKit.AMBER -> "#241D10"
                     else -> UiKit.SURFACE_KEY
                 }
@@ -536,8 +720,8 @@ object RetroHostHelper {
 
         dialog.setContentView(container)
         val dm = context.resources.displayMetrics
-        val w = (dm.widthPixels * 0.88f).toInt().coerceAtMost(UiKit.dp(context, 500))
-        val h = (dm.heightPixels * 0.84f).toInt().coerceAtMost(UiKit.dp(context, 560))
+        val w = (dm.widthPixels * 0.88f).toInt().coerceAtMost(UiKit.dp(context, 520))
+        val h = (dm.heightPixels * 0.84f).toInt().coerceAtMost(UiKit.dp(context, 580))
         dialog.window?.setLayout(w, h)
         dialog.setOnDismissListener { onDismiss?.invoke() }
         dialog.show()
@@ -566,9 +750,9 @@ object RetroHostHelper {
             context = context,
             title = title,
             subtitle = if (isTv) {
-                "По умолчанию для ТВ: «xBR 2×» (ровно и 60 FPS без фризов)"
+                "По умолчанию для ТВ: «xBR 2× / 2× NEON» (плавные 60 FPS)"
             } else {
-                "Для телефона — CUT3 · Для ТВ — xBR 2×"
+                "Для телефона — CUT3 · Для PS1 — 2× NEON HD"
             },
             accentHex = UiKit.AMBER,
             options = opts,

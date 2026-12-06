@@ -16,6 +16,7 @@ import android.widget.Toast
 import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.GamepadSlot
 import com.garickbox.igruxa.core.HardwareControllerConfig
+import com.garickbox.igruxa.core.Port1Priority
 
 object ControllerRemapDialog {
 
@@ -40,11 +41,11 @@ object ControllerRemapDialog {
                             HardwareControllerConfig.KEY_MENU_ACTION -> "ПАУЗА / МЕНЮ"
                             else -> HardwareControllerConfig.formatKeyName(mapped)
                         }
-                        val port = HardwareControllerConfig.resolvePlayerPort(event.device) + 1
+                        val port = HardwareControllerConfig.resolvePlayerPort(context, event.device) + 1
                         val devName = event.device?.name ?: "USB/BT"
                         liveDiagTextView?.text =
                             "Сигнал: ${HardwareControllerConfig.formatKeyName(tok)} " +
-                            "(code=${event.keyCode}, scan=${event.scanCode}) -> $mappedLabel · Игрок $port [$devName]"
+                            "(code=${event.keyCode}, scan=${event.scanCode}) -> $mappedLabel · Порт $port [$devName]"
                     }
                 }
                 return super.dispatchKeyEvent(event)
@@ -57,7 +58,7 @@ object ControllerRemapDialog {
             orientation = LinearLayout.VERTICAL
             background = UiKit.makeCardDrawable(
                 context,
-                accentHex = UiKit.SEGA_BLUE,
+                accentHex = currentSys.accentHex,
                 fillHex = UiKit.SURFACE_PANEL,
                 strokeHex = UiKit.BORDER_ACTIVE,
                 radiusDp = 10
@@ -67,27 +68,49 @@ object ControllerRemapDialog {
 
         val connected = HardwareControllerConfig.getConnectedControllers()
         val connText = if (connected.isEmpty()) {
-            "Внешний геймпад не обнаружен (подключи по Bluetooth или USB)"
+            "Внешний геймпад не обнаружен (подключите по Bluetooth или USB)"
         } else {
             "Подключён: ${connected.joinToString(", ")}"
         }
 
         container.addView(TextView(context).apply {
-            text = "Настройка геймпада (Bluetooth / USB)"
+            text = "Геймпад, Порт 1 и раскладка"
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
         })
 
         container.addView(TextView(context).apply {
-            text = "$connText\nВыбери действие и нажми «Назначить», затем любую кнопку геймпада."
+            text = "$connText\nФизические геймпады по умолчанию закреплены за Портом 1 (Игрок 1)."
             textSize = 11f
             setTextColor(Color.parseColor(if (connected.isEmpty()) UiKit.TEXT_MUTED else UiKit.EMERALD))
             setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 6))
         })
 
+        // Port 1 priority selector bar inside controller settings
+        lateinit var portBtn: TextView
+        portBtn = UiKit.makeHardwareButton(
+            context,
+            HardwareControllerConfig.getPort1Priority(context).label,
+            fillHex = "#133528",
+            strokeHex = UiKit.EMERALD,
+            textHex = "#D1FAE5",
+            textSizeSp = 11f,
+            padV = 8
+        ).apply {
+            setOnClickListener {
+                val next = HardwareControllerConfig.getPort1Priority(context).next()
+                HardwareControllerConfig.setPort1Priority(context, next)
+                portBtn.text = next.label
+                Toast.makeText(context, next.description, Toast.LENGTH_SHORT).show()
+            }
+        }
+        container.addView(portBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = UiKit.dp(context, 8) })
+
         val liveDiag = TextView(context).apply {
-            text = "Тест кнопок: нажми любую кнопку на геймпаде, чтобы увидеть её код"
+            text = "Тест: нажмите любую кнопку на геймпаде — проверим порт и код"
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor(UiKit.AMBER))
@@ -100,11 +123,15 @@ object ControllerRemapDialog {
         ).apply { bottomMargin = UiKit.dp(context, 8) })
 
         val sysRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val nesTab = UiKit.makeHardwareButton(context, "8-Bit Dendy", textSizeSp = 12f, padV = 7)
-        val segaTab = UiKit.makeHardwareButton(context, "16-Bit Sega", textSizeSp = 12f, padV = 7)
+        val nesTab = UiKit.makeHardwareButton(context, "8-Bit Dendy", textSizeSp = 11f, padV = 7)
+        val segaTab = UiKit.makeHardwareButton(context, "16-Bit Sega", textSizeSp = 11f, padV = 7)
+        val ps1Tab = UiKit.makeHardwareButton(context, "PS1 DualShock", textSizeSp = 11f, padV = 7)
         sysRow.addView(nesTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         sysRow.addView(segaTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = UiKit.dp(context, 8)
+            marginStart = UiKit.dp(context, 6)
+        })
+        sysRow.addView(ps1Tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+            marginStart = UiKit.dp(context, 6)
         })
         container.addView(sysRow)
 
@@ -122,6 +149,7 @@ object ControllerRemapDialog {
         fun refreshList(focusSlotIndex: Int = 0) {
             UiKit.styleHardwareButton(nesTab, currentSys == ConsoleSystem.NES, "#2C1416", UiKit.NES_RED, "#FCA5A5")
             UiKit.styleHardwareButton(segaTab, currentSys == ConsoleSystem.SEGA_MD, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
+            UiKit.styleHardwareButton(ps1Tab, currentSys == ConsoleSystem.PS1, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
 
             listContainer.removeAllViews()
             val gap = UiKit.dp(context, 6)
@@ -160,41 +188,32 @@ object ControllerRemapDialog {
                         }
                     }
                 }
-                if (idx == focusSlotIndex) {
-                    btnToFocus = bindBtn
-                }
+                if (idx == focusSlotIndex) btnToFocus = bindBtn
                 row.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 row.addView(bindBtn)
                 listContainer.addView(row, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = gap })
             }
-            btnToFocus?.let { target ->
-                target.post { target.requestFocus() }
-            }
+            btnToFocus?.let { target -> target.post { target.requestFocus() } }
         }
 
-        nesTab.setOnClickListener {
-            currentSys = ConsoleSystem.NES
-            refreshList(0)
-        }
-        segaTab.setOnClickListener {
-            currentSys = ConsoleSystem.SEGA_MD
-            refreshList(0)
-        }
+        nesTab.setOnClickListener { currentSys = ConsoleSystem.NES; refreshList(0) }
+        segaTab.setOnClickListener { currentSys = ConsoleSystem.SEGA_MD; refreshList(0) }
+        ps1Tab.setOnClickListener { currentSys = ConsoleSystem.PS1; refreshList(0) }
 
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, UiKit.dp(context, 8), 0, 0)
         }
         val resetBtn = UiKit.makeHardwareButton(
-            context, "Сброс по умолчанию",
+            context, "Сбросить кнопки",
             fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED, textSizeSp = 12f
         ).apply {
             setOnClickListener {
                 HardwareControllerConfig.resetBindings(context, currentSys)
                 refreshList(0)
-                Toast.makeText(context, "Настройки геймпада сброшены", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Настройки ${currentSys.shortTitle} сброшены", Toast.LENGTH_SHORT).show()
             }
         }
         val closeBtn = UiKit.makeHardwareButton(
@@ -214,7 +233,7 @@ object ControllerRemapDialog {
         dialog.setContentView(container)
         val dm = context.resources.displayMetrics
         val w = (dm.widthPixels * 0.90f).toInt().coerceAtMost(UiKit.dp(context, 560))
-        val h = (dm.heightPixels * 0.85f).toInt().coerceAtMost(UiKit.dp(context, 580))
+        val h = (dm.heightPixels * 0.86f).toInt().coerceAtMost(UiKit.dp(context, 600))
         dialog.window?.setLayout(w, h)
         dialog.setOnDismissListener { onClosed?.invoke() }
         dialog.show()
@@ -231,7 +250,6 @@ object ControllerRemapDialog {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     val code = event.keyCode
-                    // Let TV remote Back / Escape cancel safely
                     if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
                         dismiss()
                         return true
@@ -247,9 +265,7 @@ object ControllerRemapDialog {
                         return true
                     }
                     val token = HardwareControllerConfig.eventToBindToken(code, event.scanCode)
-                    if (token == 0) {
-                        return true
-                    }
+                    if (token == 0) return true
                     if (!boundHandled) {
                         boundHandled = true
                         HardwareControllerConfig.setBinding(context, system, slot.id, token)
@@ -282,13 +298,13 @@ object ControllerRemapDialog {
             setPadding(UiKit.dp(context, 20), UiKit.dp(context, 18), UiKit.dp(context, 20), UiKit.dp(context, 18))
 
             addView(TextView(context).apply {
-                text = "Нажми кнопку на геймпаде"
+                text = "Нажмите кнопку на геймпаде"
                 textSize = 16f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
             })
             addView(TextView(context).apply {
-                text = "Для действия: ${slot.title}\n(или Назад на пульте для отмены)"
+                text = "Для действия: ${slot.title}\n(или Назад для отмены)"
                 textSize = 13f
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor(UiKit.AMBER))

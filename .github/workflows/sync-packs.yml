@@ -1,10 +1,11 @@
-name: Publish 174 Individual ROMs to GitHub Release
+name: Publish Catalog ROMs & Build 16-Bit Homebrew to GitHub Release
 
 on:
   push:
     branches: [ main, master ]
     paths:
       - 'catalog/games.json'
+      - 'homebrew/**'
       - '.github/workflows/sync-packs.yml'
   workflow_dispatch:
 
@@ -18,7 +19,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Sync all 174 catalog ROMs to GitHub Release (catalog-packs)
+      - name: Install MC68000 Cross-Compiler for 16-Bit Sega ROM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-m68k-linux-gnu binutils-m68k-linux-gnu
+
+      - name: Build Hollow Knight Crossroads (16-Bit Sega Mega Drive ROM)
+        run: |
+          set -euo pipefail
+          make -C homebrew/hollow_knight_md clean
+          make -C homebrew/hollow_knight_md
+          mkdir -p /tmp/assets
+          cp homebrew/hollow_knight_md/sega__Hollow_Knight_Crossroads.gen /tmp/assets/
+          ls -lh /tmp/assets/sega__Hollow_Knight_Crossroads.gen
+
+      - name: Sync all 175 catalog ROMs to GitHub Release (catalog-packs)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -26,8 +41,8 @@ jobs:
           if ! gh release view catalog-packs -R "${{ github.repository }}" >/dev/null 2>&1; then
             gh release create catalog-packs \
               -R "${{ github.repository }}" \
-              --title "IGRUXA Catalog ROMs (69 Dendy + 105 Sega)" \
-              --notes "Все 174 отдельные игры (69 NES/Dendy + 105 Sega Mega Drive) для встроенного каталога IGRUXA."
+              --title "IGRUXA Catalog ROMs (69 Dendy + 106 Sega)" \
+              --notes "Все 175 отдельных игр (69 NES/Dendy + 106 Sega Mega Drive, включая порт Hollow Knight 16-Bit) для встроенного каталога IGRUXA."
           fi
 
           RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases/tags/catalog-packs" --jq '.id')
@@ -37,59 +52,63 @@ jobs:
           import json
 
           with open("catalog/games.json", "r", encoding="utf-8") as f:
-              expected = {g["fileName"] for g in json.load(f)["games"]}
+              games = json.load(f)["games"]
+          expected_zip = {
+              g["fileName"]
+              for g in games
+              if not g.get("builtFromSource") and g.get("sha1")
+          }
           with open("/tmp/existing_assets.txt", "r", encoding="utf-8") as f:
               existing = {line.strip() for line in f if line.strip()}
 
-          missing = sorted(expected - existing)
-          print(f"Expected={len(expected)}, Existing={len(existing)}, Missing={len(missing)}")
+          missing = sorted(expected_zip - existing)
+          print(f"ExpectedPack={len(expected_zip)}, Existing={len(existing)}, MissingPack={len(missing)}")
           with open("/tmp/missing.txt", "w", encoding="utf-8") as f:
               f.write("\n".join(missing))
           PY
 
-          if [ ! -s /tmp/missing.txt ]; then
-            echo "All 174 ROM files already hosted on GitHub Release catalog-packs!"
-            exit 0
+          if [ -s /tmp/missing.txt ]; then
+            mkdir -p /tmp/packs
+            curl -fSL --retry 3 --retry-delay 3 -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Dendy_Games_71.zip" -o /tmp/packs/Dendy_Games_71.zip
+            curl -fSL --retry 3 --retry-delay 3 -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Sega_Games_107.zip" -o /tmp/packs/Sega_Games_107.zip
+
+            python3 - <<'PY'
+            import hashlib, json, os, zipfile
+
+            with open("/tmp/missing.txt", "r", encoding="utf-8") as f:
+                missing = {line.strip() for line in f if line.strip()}
+            with open("catalog/games.json", "r", encoding="utf-8") as f:
+                catalog = json.load(f)["games"]
+
+            sha_to_bytes = {}
+            for zp in ("/tmp/packs/Dendy_Games_71.zip", "/tmp/packs/Sega_Games_107.zip"):
+                with zipfile.ZipFile(zp, "r") as z:
+                    for info in z.infolist():
+                        if info.is_dir():
+                            continue
+                        data = z.read(info.filename)
+                        sha = hashlib.sha1(data).hexdigest()[:12]
+                        sha_to_bytes[sha] = data
+
+            written = 0
+            for g in catalog:
+                if g.get("builtFromSource") or not g.get("sha1"):
+                    continue
+                fn = g["fileName"]
+                if fn not in missing:
+                    continue
+                data = sha_to_bytes.get(g["sha1"])
+                if data is None:
+                    raise RuntimeError(f"Missing sha1 {g['sha1']} for {fn}")
+                with open(os.path.join("/tmp/assets", fn), "wb") as out:
+                    out.write(data)
+                written += 1
+
+            print(f"Extracted {written} missing pack ROM files ready to upload.")
+            PY
           fi
 
-          mkdir -p /tmp/packs /tmp/assets
-          curl -fSL --retry 3 --retry-delay 3 -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Dendy_Games_71.zip" -o /tmp/packs/Dendy_Games_71.zip
-          curl -fSL --retry 3 --retry-delay 3 -A "Mozilla/5.0" "https://gameroms.ru/images/GAMES-Sborniki/Sega_Games_107.zip" -o /tmp/packs/Sega_Games_107.zip
-
-          python3 - <<'PY'
-          import hashlib, json, os, zipfile
-
-          with open("/tmp/missing.txt", "r", encoding="utf-8") as f:
-              missing = {line.strip() for line in f if line.strip()}
-          with open("catalog/games.json", "r", encoding="utf-8") as f:
-              catalog = json.load(f)["games"]
-
-          sha_to_bytes = {}
-          for zp in ("/tmp/packs/Dendy_Games_71.zip", "/tmp/packs/Sega_Games_107.zip"):
-              with zipfile.ZipFile(zp, "r") as z:
-                  for info in z.infolist():
-                      if info.is_dir():
-                          continue
-                      data = z.read(info.filename)
-                      sha = hashlib.sha1(data).hexdigest()[:12]
-                      sha_to_bytes[sha] = data
-
-          written = 0
-          for g in catalog:
-              fn = g["fileName"]
-              if fn not in missing:
-                  continue
-              data = sha_to_bytes.get(g["sha1"])
-              if data is None:
-                  raise RuntimeError(f"Missing sha1 {g['sha1']} for {fn}")
-              with open(os.path.join("/tmp/assets", fn), "wb") as out:
-                  out.write(data)
-              written += 1
-
-          print(f"Extracted {written} missing ROM files ready to upload.")
-          PY
-
-          # Upload in reliable chunks of 25 files
+          # Upload built 16-bit homebrew ROM + any missing pack ROMs in chunks of 25
           mapfile -t FILES < <(find /tmp/assets -maxdepth 1 -type f | sort)
           TOTAL=${#FILES[@]}
           IDX=0
@@ -111,4 +130,4 @@ jobs:
             fi
             IDX=$((IDX + 25))
           done
-          echo "Done syncing all 174 individual ROMs to GitHub!"
+          echo "Done syncing all 175 individual ROMs (including Hollow Knight 16-Bit) to GitHub!"

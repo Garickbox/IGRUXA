@@ -6,6 +6,48 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import kotlin.math.abs
 
+enum class Port1Priority(
+    val id: String,
+    val shortLabel: String,
+    val label: String,
+    val description: String
+) {
+    PHYSICAL_1P(
+        id = "physical_1p",
+        shortLabel = "Порт 1: Физический ✓",
+        label = "Физический геймпад = Порт 1 (Рекомендуется)",
+        description = "Любой внешний BT/USB геймпад всегда управляет Игроком 1. Виртуальные и кастомные устройства не могут перехватить Порт 1."
+    ),
+    PHYSICAL_P1_TOUCH_P2(
+        id = "phys1_touch2",
+        shortLabel = "Порт 1: BT · Порт 2: Экран",
+        label = "Физический = Порт 1 · Экранный = Порт 2",
+        description = "Внешний геймпад всегда Игрок 1 (PS1/игры пускают без проблем), экранные кнопки управляют Игроком 2."
+    ),
+    TOUCH_P1_PHYSICAL_P2(
+        id = "touch1_phys2",
+        shortLabel = "Порт 1: Экран · Порт 2: BT",
+        label = "Экранный = Порт 1 · Физический = Порт 2",
+        description = "Телефонный/экранный геймпад занимает Порт 1, внешний геймпад подключается как Игрок 2."
+    ),
+    SWAP_PHYSICAL(
+        id = "swap_phys",
+        shortLabel = "Порт 1: 2-й геймпад ↔",
+        label = "Поменять 2 физических геймпада (№2 = Порт 1)",
+        description = "Если подключено два физических геймпада по BT/USB — второй становится Игроком 1."
+    );
+
+    fun next(): Port1Priority {
+        val list = entries
+        return list[(list.indexOf(this) + 1) % list.size]
+    }
+
+    companion object {
+        fun fromId(id: String?): Port1Priority =
+            entries.firstOrNull { it.id == id } ?: PHYSICAL_1P
+    }
+}
+
 data class GamepadSlot(
     val id: String,
     val title: String,
@@ -17,16 +59,44 @@ data class GamepadSlot(
 object HardwareControllerConfig {
 
     private const val PREFS = "igruxa_hw_pad_map"
+    private const val PORT_PREF_KEY = "port1_priority_mode_v2"
+    private const val PS1_DUALSHOCK_PREF_KEY = "ps1_dualshock_enabled_v1"
     const val KEY_MENU_ACTION = -999
     private const val SCAN_TOKEN_OFFSET = 10000
 
-    // Tracks physical controller descriptors in order of actual input so TV virtual/CEC devices never steal Port 0.
+    // Tracks verified real physical controllers in order of actual input so virtual/custom/CEC devices never steal Port 0.
     private val activeControllerKeys = mutableListOf<String>()
 
     fun resetActivePorts() {
         synchronized(activeControllerKeys) {
             activeControllerKeys.clear()
         }
+    }
+
+    fun getPort1Priority(context: Context): Port1Priority {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PORT_PREF_KEY, null)
+        return Port1Priority.fromId(raw)
+    }
+
+    fun setPort1Priority(context: Context, mode: Port1Priority) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(PORT_PREF_KEY, mode.id).apply()
+        resetActivePorts()
+    }
+
+    fun isPs1DualShockEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PS1_DUALSHOCK_PREF_KEY, true)
+
+    fun setPs1DualShockEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(PS1_DUALSHOCK_PREF_KEY, enabled).apply()
+    }
+
+    fun resolveTouchPort(context: Context): Int = when (getPort1Priority(context)) {
+        Port1Priority.PHYSICAL_P1_TOUCH_P2 -> 1
+        Port1Priority.PHYSICAL_1P,
+        Port1Priority.TOUCH_P1_PHYSICAL_P2,
+        Port1Priority.SWAP_PHYSICAL -> 0
     }
 
     fun scanCodeToToken(scanCode: Int): Int = -(scanCode + SCAN_TOKEN_OFFSET)
@@ -65,8 +135,31 @@ object HardwareControllerConfig {
         GamepadSlot("md_right", "Крестовина Вправо", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
     )
 
-    fun slotsFor(system: ConsoleSystem): List<GamepadSlot> =
-        if (system == ConsoleSystem.NES) NES_SLOTS else SEGA_SLOTS
+    val PS1_SLOTS = listOf(
+        GamepadSlot("ps1_cross", "✕ Крест (Cross)", "По умолчанию: Юг / A (✕)", KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_A),
+        GamepadSlot("ps1_circle", "○ Круг (Circle)", "По умолчанию: Восток / B (○)", KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B),
+        GamepadSlot("ps1_square", "□ Квадрат (Square)", "По умолчанию: Запад / X (□)", KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_X),
+        GamepadSlot("ps1_triangle", "△ Треугольник (Triangle)", "По умолчанию: Север / Y (△)", KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y),
+        GamepadSlot("ps1_l1", "L1", "По умолчанию: L1", KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_L1),
+        GamepadSlot("ps1_r1", "R1", "По умолчанию: R1", KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_BUTTON_R1),
+        GamepadSlot("ps1_l2", "L2", "По умолчанию: L2", KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_L2),
+        GamepadSlot("ps1_r2", "R2", "По умолчанию: R2", KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_R2),
+        GamepadSlot("ps1_l3", "L3 (Левый стик)", "По умолчанию: L3", KeyEvent.KEYCODE_BUTTON_THUMBL, KeyEvent.KEYCODE_BUTTON_THUMBL),
+        GamepadSlot("ps1_r3", "R3 (Правый стик)", "По умолчанию: R3", KeyEvent.KEYCODE_BUTTON_THUMBR, KeyEvent.KEYCODE_BUTTON_THUMBR),
+        GamepadSlot("ps1_start", "START", "По умолчанию: Options / Start", KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_START),
+        GamepadSlot("ps1_select", "SELECT", "По умолчанию: Create / Select", KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_SELECT),
+        GamepadSlot("ps1_menu", "Пауза / Меню", "По умолчанию: PS / Mode", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_MODE),
+        GamepadSlot("ps1_up", "Крестовина Вверх", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_UP),
+        GamepadSlot("ps1_down", "Крестовина Вниз", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN),
+        GamepadSlot("ps1_left", "Крестовина Влево", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_LEFT),
+        GamepadSlot("ps1_right", "Крестовина Вправо", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
+    )
+
+    fun slotsFor(system: ConsoleSystem): List<GamepadSlot> = when (system) {
+        ConsoleSystem.NES -> NES_SLOTS
+        ConsoleSystem.SEGA_MD -> SEGA_SLOTS
+        ConsoleSystem.PS1 -> PS1_SLOTS
+    }
 
     fun getBoundPhysicalKey(context: Context, system: ConsoleSystem, slot: GamepadSlot): Int {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -118,69 +211,117 @@ object HardwareControllerConfig {
         return null
     }
 
-    private fun resolveStandardKeyFallback(system: ConsoleSystem, keyCode: Int): Int? = when (keyCode) {
-        KeyEvent.KEYCODE_BUTTON_L2 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        KeyEvent.KEYCODE_BUTTON_R2 -> KeyEvent.KEYCODE_BUTTON_START
-        KeyEvent.KEYCODE_BUTTON_MODE -> KEY_MENU_ACTION
-        KeyEvent.KEYCODE_BUTTON_C -> KeyEvent.KEYCODE_BUTTON_A
-        KeyEvent.KEYCODE_BUTTON_Z -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
-
-        // Generic.kl numbered HID buttons (common on Android 9/10/11 TV boxes for DualSense/DualShock/USB pads)
-        KeyEvent.KEYCODE_BUTTON_1 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_Y
-        KeyEvent.KEYCODE_BUTTON_2 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_B
-        KeyEvent.KEYCODE_BUTTON_3 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_A
-        KeyEvent.KEYCODE_BUTTON_4 -> KeyEvent.KEYCODE_BUTTON_X
-        KeyEvent.KEYCODE_BUTTON_5 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_Y else KeyEvent.KEYCODE_BUTTON_L1
-        KeyEvent.KEYCODE_BUTTON_6 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
-        KeyEvent.KEYCODE_BUTTON_7 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        KeyEvent.KEYCODE_BUTTON_8 -> KeyEvent.KEYCODE_BUTTON_START
-        KeyEvent.KEYCODE_BUTTON_9 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        KeyEvent.KEYCODE_BUTTON_10 -> KeyEvent.KEYCODE_BUTTON_START
-        KeyEvent.KEYCODE_BUTTON_11 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        KeyEvent.KEYCODE_BUTTON_12,
-        KeyEvent.KEYCODE_BUTTON_13,
-        KeyEvent.KEYCODE_BUTTON_14 -> KEY_MENU_ACTION
-        KeyEvent.KEYCODE_BUTTON_15 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        KeyEvent.KEYCODE_BUTTON_16 -> KeyEvent.KEYCODE_BUTTON_START
-        else -> null
+    private fun resolveStandardKeyFallback(system: ConsoleSystem, keyCode: Int): Int? {
+        if (system == ConsoleSystem.PS1) {
+            return when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> KeyEvent.KEYCODE_DPAD_UP
+                KeyEvent.KEYCODE_DPAD_DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+                KeyEvent.KEYCODE_DPAD_LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+                KeyEvent.KEYCODE_DPAD_RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+                KeyEvent.KEYCODE_BUTTON_A -> KeyEvent.KEYCODE_BUTTON_B // Android A -> PS Cross (RetroPad South=B)
+                KeyEvent.KEYCODE_BUTTON_B -> KeyEvent.KEYCODE_BUTTON_A // Android B -> PS Circle (RetroPad East=A)
+                KeyEvent.KEYCODE_BUTTON_X -> KeyEvent.KEYCODE_BUTTON_Y // Android X -> PS Square (RetroPad West=Y)
+                KeyEvent.KEYCODE_BUTTON_Y -> KeyEvent.KEYCODE_BUTTON_X // Android Y -> PS Triangle (RetroPad North=X)
+                KeyEvent.KEYCODE_BUTTON_L1 -> KeyEvent.KEYCODE_BUTTON_L1
+                KeyEvent.KEYCODE_BUTTON_R1 -> KeyEvent.KEYCODE_BUTTON_R1
+                KeyEvent.KEYCODE_BUTTON_L2 -> KeyEvent.KEYCODE_BUTTON_L2
+                KeyEvent.KEYCODE_BUTTON_R2 -> KeyEvent.KEYCODE_BUTTON_R2
+                KeyEvent.KEYCODE_BUTTON_THUMBL -> KeyEvent.KEYCODE_BUTTON_THUMBL
+                KeyEvent.KEYCODE_BUTTON_THUMBR -> KeyEvent.KEYCODE_BUTTON_THUMBR
+                KeyEvent.KEYCODE_BUTTON_START -> KeyEvent.KEYCODE_BUTTON_START
+                KeyEvent.KEYCODE_BUTTON_SELECT -> KeyEvent.KEYCODE_BUTTON_SELECT
+                KeyEvent.KEYCODE_BUTTON_MODE -> KEY_MENU_ACTION
+                KeyEvent.KEYCODE_BUTTON_1 -> KeyEvent.KEYCODE_BUTTON_Y
+                KeyEvent.KEYCODE_BUTTON_2 -> KeyEvent.KEYCODE_BUTTON_B
+                KeyEvent.KEYCODE_BUTTON_3 -> KeyEvent.KEYCODE_BUTTON_A
+                KeyEvent.KEYCODE_BUTTON_4 -> KeyEvent.KEYCODE_BUTTON_X
+                KeyEvent.KEYCODE_BUTTON_5 -> KeyEvent.KEYCODE_BUTTON_L1
+                KeyEvent.KEYCODE_BUTTON_6 -> KeyEvent.KEYCODE_BUTTON_R1
+                KeyEvent.KEYCODE_BUTTON_7 -> KeyEvent.KEYCODE_BUTTON_L2
+                KeyEvent.KEYCODE_BUTTON_8 -> KeyEvent.KEYCODE_BUTTON_R2
+                KeyEvent.KEYCODE_BUTTON_9 -> KeyEvent.KEYCODE_BUTTON_SELECT
+                KeyEvent.KEYCODE_BUTTON_10 -> KeyEvent.KEYCODE_BUTTON_START
+                KeyEvent.KEYCODE_BUTTON_11 -> KeyEvent.KEYCODE_BUTTON_THUMBL
+                KeyEvent.KEYCODE_BUTTON_12 -> KeyEvent.KEYCODE_BUTTON_THUMBR
+                KeyEvent.KEYCODE_BUTTON_13 -> KEY_MENU_ACTION
+                else -> null
+            }
+        }
+        return when (keyCode) {
+            KeyEvent.KEYCODE_BUTTON_L2 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            KeyEvent.KEYCODE_BUTTON_R2 -> KeyEvent.KEYCODE_BUTTON_START
+            KeyEvent.KEYCODE_BUTTON_MODE -> KEY_MENU_ACTION
+            KeyEvent.KEYCODE_BUTTON_C -> KeyEvent.KEYCODE_BUTTON_A
+            KeyEvent.KEYCODE_BUTTON_Z -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
+            KeyEvent.KEYCODE_BUTTON_1 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_Y
+            KeyEvent.KEYCODE_BUTTON_2 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_B
+            KeyEvent.KEYCODE_BUTTON_3 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_A
+            KeyEvent.KEYCODE_BUTTON_4 -> KeyEvent.KEYCODE_BUTTON_X
+            KeyEvent.KEYCODE_BUTTON_5 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_Y else KeyEvent.KEYCODE_BUTTON_L1
+            KeyEvent.KEYCODE_BUTTON_6 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
+            KeyEvent.KEYCODE_BUTTON_7 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            KeyEvent.KEYCODE_BUTTON_8 -> KeyEvent.KEYCODE_BUTTON_START
+            KeyEvent.KEYCODE_BUTTON_9 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            KeyEvent.KEYCODE_BUTTON_10 -> KeyEvent.KEYCODE_BUTTON_START
+            KeyEvent.KEYCODE_BUTTON_11 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            KeyEvent.KEYCODE_BUTTON_12,
+            KeyEvent.KEYCODE_BUTTON_13,
+            KeyEvent.KEYCODE_BUTTON_14 -> KEY_MENU_ACTION
+            KeyEvent.KEYCODE_BUTTON_15 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            KeyEvent.KEYCODE_BUTTON_16 -> KeyEvent.KEYCODE_BUTTON_START
+            else -> null
+        }
     }
 
-    /**
-     * Fallback when an Android TV firmware leaves Linux evdev gamepad scancodes unmapped (keyCode == KEYCODE_UNKNOWN).
-     * Covers both Linux BTN_JOYSTICK/TRIGGER (0x120..0x12f = 288..303) and BTN_GAMEPAD (0x130..0x13f = 304..319).
-     */
-    private fun resolveScanCodeFallback(system: ConsoleSystem, scanCode: Int): Int? = when (scanCode) {
-        // Linux 0x130..0x13e (DualSense / DualShock generic evdev without Vendor_054c_Product_0ce6.kl)
-        304 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_Y // Square / South
-        305 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_B // Cross / East
-        306 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_A // Circle / C
-        307 -> KeyEvent.KEYCODE_BUTTON_X // Triangle / North
-        308 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_Y else KeyEvent.KEYCODE_BUTTON_L1 // L1
-        309 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1 // R1
-        310 -> KeyEvent.KEYCODE_BUTTON_SELECT // L2
-        311 -> KeyEvent.KEYCODE_BUTTON_START // R2
-        312 -> KeyEvent.KEYCODE_BUTTON_SELECT // Create / Select
-        313 -> KeyEvent.KEYCODE_BUTTON_START // Options / Start
-        314 -> KeyEvent.KEYCODE_BUTTON_SELECT // L3 / Select
-        315 -> KeyEvent.KEYCODE_BUTTON_START // R3 / Start
-        316 -> KEY_MENU_ACTION // PS / Mode
-        317 -> KeyEvent.KEYCODE_BUTTON_SELECT // ThumbL
-        318 -> KEY_MENU_ACTION // ThumbR
-
-        // Linux 0x120..0x12e (HID button 1..15)
-        288 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_Y
-        289 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_B
-        290 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_A
-        291 -> KeyEvent.KEYCODE_BUTTON_X
-        292 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_Y else KeyEvent.KEYCODE_BUTTON_L1
-        293 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
-        294 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        295 -> KeyEvent.KEYCODE_BUTTON_START
-        296 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        297 -> KeyEvent.KEYCODE_BUTTON_START
-        298 -> KeyEvent.KEYCODE_BUTTON_SELECT
-        299, 300, 301 -> KEY_MENU_ACTION
-        else -> null
+    private fun resolveScanCodeFallback(system: ConsoleSystem, scanCode: Int): Int? {
+        if (system == ConsoleSystem.PS1) {
+            return when (scanCode) {
+                304 -> KeyEvent.KEYCODE_BUTTON_B // Cross
+                305 -> KeyEvent.KEYCODE_BUTTON_A // Circle
+                307 -> KeyEvent.KEYCODE_BUTTON_X // Triangle
+                308 -> KeyEvent.KEYCODE_BUTTON_Y // Square
+                310 -> KeyEvent.KEYCODE_BUTTON_L1
+                311 -> KeyEvent.KEYCODE_BUTTON_R1
+                312 -> KeyEvent.KEYCODE_BUTTON_L2
+                313 -> KeyEvent.KEYCODE_BUTTON_R2
+                314 -> KeyEvent.KEYCODE_BUTTON_SELECT
+                315 -> KeyEvent.KEYCODE_BUTTON_START
+                316 -> KEY_MENU_ACTION
+                317 -> KeyEvent.KEYCODE_BUTTON_THUMBL
+                318 -> KeyEvent.KEYCODE_BUTTON_THUMBR
+                else -> null
+            }
+        }
+        return when (scanCode) {
+            304 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_Y
+            305 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_B
+            306 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_A
+            307 -> KeyEvent.KEYCODE_BUTTON_X
+            308 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_Y else KeyEvent.KEYCODE_BUTTON_L1
+            309 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
+            310 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            311 -> KeyEvent.KEYCODE_BUTTON_START
+            312 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            313 -> KeyEvent.KEYCODE_BUTTON_START
+            314 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            315 -> KeyEvent.KEYCODE_BUTTON_START
+            316 -> KEY_MENU_ACTION
+            317 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            318 -> KEY_MENU_ACTION
+            288 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_Y
+            289 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_A else KeyEvent.KEYCODE_BUTTON_B
+            290 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_B else KeyEvent.KEYCODE_BUTTON_A
+            291 -> KeyEvent.KEYCODE_BUTTON_X
+            292 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_Y else KeyEvent.KEYCODE_BUTTON_L1
+            293 -> if (system == ConsoleSystem.NES) KeyEvent.KEYCODE_BUTTON_START else KeyEvent.KEYCODE_BUTTON_R1
+            294 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            295 -> KeyEvent.KEYCODE_BUTTON_START
+            296 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            297 -> KeyEvent.KEYCODE_BUTTON_START
+            298 -> KeyEvent.KEYCODE_BUTTON_SELECT
+            299, 300, 301 -> KEY_MENU_ACTION
+            else -> null
+        }
     }
 
     fun isRealControllerDevice(dev: InputDevice?): Boolean {
@@ -194,13 +335,18 @@ object HardwareControllerConfig {
             nameLower.contains("uinput") ||
             nameLower.contains("gpio") ||
             nameLower.contains("sensor") ||
+            nameLower.contains("imu") ||
             nameLower.contains("touchpad") ||
             nameLower.contains("touchscreen") ||
             nameLower.contains("hdmi") ||
             nameLower.contains("cec") ||
             nameLower.contains("remote") ||
             nameLower.contains("ir_") ||
-            nameLower.contains("keypad")
+            nameLower.contains("keypad") ||
+            nameLower.contains("custom") ||
+            nameLower.contains("virtual") ||
+            nameLower.contains("qwerty") ||
+            nameLower.contains("mouse")
         ) {
             return false
         }
@@ -214,22 +360,30 @@ object HardwareControllerConfig {
     }
 
     /**
-     * Always assigns Port 0 (Player 1) to the first controller that actually sends input,
-     * so TV virtual/CEC devices in InputDevice.getDeviceIds() can never push Player 1 onto Port 1.
+     * Resolves player port (0 = Player 1, 1 = Player 2) according to Port1Priority.
+     * In default PHYSICAL_1P mode, ALL verified physical BT/USB controllers are locked to Port 0
+     * so custom/virtual/auxiliary sub-devices can NEVER bump a physical gamepad to Port 2!
      */
-    fun resolvePlayerPort(dev: InputDevice?): Int {
+    fun resolvePlayerPort(context: Context, dev: InputDevice?): Int {
+        val mode = getPort1Priority(context)
+        if (mode == Port1Priority.TOUCH_P1_PHYSICAL_P2) return 1
+        if (mode == Port1Priority.PHYSICAL_1P || mode == Port1Priority.PHYSICAL_P1_TOUCH_P2) {
+            return 0
+        }
+        // SWAP_PHYSICAL: second active real physical controller takes Port 0
         if (dev == null) return 0
         val identity = dev.descriptor?.takeIf { it.isNotBlank() } ?: "${dev.vendorId}:${dev.productId}:${dev.name}"
         synchronized(activeControllerKeys) {
             val existing = activeControllerKeys.indexOf(identity)
-            if (existing >= 0) {
-                return existing.coerceIn(0, 1)
-            }
-            if (activeControllerKeys.size < 2) {
+            val idx = if (existing >= 0) {
+                existing.coerceIn(0, 1)
+            } else if (activeControllerKeys.size < 2) {
                 activeControllerKeys.add(identity)
-                return (activeControllerKeys.size - 1).coerceIn(0, 1)
+                (activeControllerKeys.size - 1).coerceIn(0, 1)
+            } else {
+                0
             }
-            return 0
+            return if (activeControllerKeys.size >= 2) (1 - idx) else 0
         }
     }
 
@@ -266,7 +420,7 @@ object HardwareControllerConfig {
             KeyEvent.KEYCODE_BUTTON_THUMBL -> "L3 (Левый стик)"
             KeyEvent.KEYCODE_BUTTON_THUMBR -> "R3 (Правый стик)"
             KeyEvent.KEYCODE_BUTTON_START -> "Start / Options"
-            KeyEvent.KEYCODE_BUTTON_SELECT -> "Select / Share"
+            KeyEvent.KEYCODE_BUTTON_SELECT -> "Select / Create"
             KeyEvent.KEYCODE_BUTTON_MODE -> "Mode / PS / Home"
             KeyEvent.KEYCODE_BUTTON_1 -> "HID Кнопка 1 (□)"
             KeyEvent.KEYCODE_BUTTON_2 -> "HID Кнопка 2 (✕)"

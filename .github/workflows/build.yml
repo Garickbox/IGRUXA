@@ -22,19 +22,25 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Download Libretro Android cores (NES fceumm + Sega genesis_plus_gx)
+      - name: Download Libretro Android cores (NES fceumm + Sega genesis_plus_gx + PS1 pcsx_rearmed)
         run: |
-          set -e
+          set -euo pipefail
           for ABI in arm64-v8a armeabi-v7a; do
             mkdir -p "app/src/main/jniLibs/${ABI}"
             TMPDIR=$(mktemp -d)
-            curl -fSL "https://buildbot.libretro.com/nightly/android/latest/${ABI}/fceumm_libretro_android.so.zip" -o "${TMPDIR}/fceumm.zip"
-            unzip -o "${TMPDIR}/fceumm.zip" -d "${TMPDIR}/fce"
+
+            curl -fSL --retry 3 "https://buildbot.libretro.com/nightly/android/latest/${ABI}/fceumm_libretro_android.so.zip" -o "${TMPDIR}/fceumm.zip"
+            unzip -o "${TMPDIR}/fceumm.zip" -d "${TMPDIR}/fce" >/dev/null
             mv "${TMPDIR}/fce/fceumm_libretro_android.so" "app/src/main/jniLibs/${ABI}/libfceumm.so"
 
-            curl -fSL "https://buildbot.libretro.com/nightly/android/latest/${ABI}/genesis_plus_gx_libretro_android.so.zip" -o "${TMPDIR}/gpgx.zip"
-            unzip -o "${TMPDIR}/gpgx.zip" -d "${TMPDIR}/gpgx"
+            curl -fSL --retry 3 "https://buildbot.libretro.com/nightly/android/latest/${ABI}/genesis_plus_gx_libretro_android.so.zip" -o "${TMPDIR}/gpgx.zip"
+            unzip -o "${TMPDIR}/gpgx.zip" -d "${TMPDIR}/gpgx" >/dev/null
             mv "${TMPDIR}/gpgx/genesis_plus_gx_libretro_android.so" "app/src/main/jniLibs/${ABI}/libgenesis_plus_gx.so"
+
+            curl -fSL --retry 3 "https://buildbot.libretro.com/nightly/android/latest/${ABI}/pcsx_rearmed_libretro_android.so.zip" -o "${TMPDIR}/pcsx.zip"
+            unzip -o "${TMPDIR}/pcsx.zip" -d "${TMPDIR}/pcsx" >/dev/null
+            mv "${TMPDIR}/pcsx/pcsx_rearmed_libretro_android.so" "app/src/main/jniLibs/${ABI}/libpcsx_rearmed.so"
+
             rm -rf "${TMPDIR}"
           done
           ls -lh app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
@@ -89,8 +95,8 @@ jobs:
 
       - name: Build Signed Release APK
         run: |
-          VC=$((10 + ${{ github.run_number }}))
-          VN="1.9.${{ github.run_number }}"
+          VC=$((20 + ${{ github.run_number }}))
+          VN="2.0.${{ github.run_number }}"
           gradle assembleRelease -PversionCode="$VC" -PversionName="$VN" --no-daemon --stacktrace
 
       - name: Verify Signature and Prepare IGRUXA.apk
@@ -112,11 +118,13 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.9.${{ github.run_number }}
-          name: IGRUXA v1.9.${{ github.run_number }} (Signed Release)
+          tag_name: v2.0.${{ github.run_number }}
+          name: IGRUXA v2.0.${{ github.run_number }} (Unified 8-Bit + 16-Bit + PS1)
           files: IGRUXA.apk
           body: |
-            Подписанная Release-сборка IGRUXA (8-Bit NES/Dendy + 16-Bit Sega Mega Drive).
-            - Новый каталог из 174 отдельных игр прямо на GitHub (69 Dendy + 105 Sega): выбрал игру — скачал и сразу играешь, без архивов и старых сборок
-            - Супербыстрый HD-апскейл xBR 2× для ТВ по умолчанию (0% фризов, 60 FPS даже на слабом ТВ) + xBR 3× на выбор и CUT3 на телефоне
-            - Нативный подхват PS5 DualSense и BT/USB геймпадов на Android TV (Generic.kl, L2/R2, Port 0)
+            Единая сборка IGRUXA 2.0 (8-Bit Dendy/NES + 16-Bit Sega Mega Drive + PlayStation 1).
+            - Стартовый выбор приставки (8-Bit / 16-Bit / PS1) и отдельная оболочка для каждой консоли
+            - Телефон = Сервер (все ROM/ISO/BIOS/сохранения на телефоне), ТВ = лёгкий клиент («Мой IP — жду подключения!») с H.264 60 FPS стримом для всех 3 консолей
+            - Исправлен Порт 1 (физический геймпад №1 по умолчанию) + настройка приоритета портов прямо в оболочке консоли
+            - «Ромашка» по нажатию OK (▲▼ фильтр изображения в реальном времени, ◀▶ соотношение Авто/4:3/3:4/16:9/Растянуть/Заполнить) и меню паузы по Назад
+            - 197 игр в каталоге (включая порт Hollow Knight: Crossroads 16-Bit и 22 игры PS1 RUS)
