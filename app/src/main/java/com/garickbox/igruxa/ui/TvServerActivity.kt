@@ -1447,8 +1447,6 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         padHolder = FrameLayout(this).apply { setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS)) }
         container.addView(padHolder, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        mountGamepadForSystem(ConsoleSystem.NES)
-
         topPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1541,6 +1539,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             true
         }
         container.addView(chargerOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        mountGamepadForSystem(ConsoleSystem.NES)
         return container
     }
 
@@ -2432,6 +2431,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     }
 
     private fun refreshGamepadBadge() {
+        if (!::padStatusBadge.isInitialized) return
         val pads = HardwareControllerConfig.getConnectedControllers()
         val portMode = HardwareControllerConfig.getPort1Priority(this).shortLabel
         if (pads.isNotEmpty()) {
