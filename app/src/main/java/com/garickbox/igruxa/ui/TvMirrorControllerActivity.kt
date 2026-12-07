@@ -136,15 +136,16 @@ class TvMirrorControllerActivity : AppCompatActivity() {
                     titleBadge.text = "${st.system.badge} · ${st.title} → ${st.hostName}"
                 }
                 val audioTag = if (st.hasAudio) "Звук ТВ ✓" else "Видео"
+                val pingTag = if (st.rttMs > 0) " · ${st.rttMs} мс" else ""
                 statsBadge.text = if (st.fps > 0) {
-                    "${st.fps} FPS · ${String.format("%.1f", st.kbps / 1000.0)} Мбит/с · $audioTag"
+                    "${st.fps} FPS · ${String.format("%.1f", st.kbps / 1000.0)} Мбит$pingTag · $audioTag"
                 } else {
                     st.statusText
                 }
                 chargerStatsView.text =
                     "РЕЖИМ ЗАРЯДКИ (OLED 0%)\n\n" +
                         "${st.title.ifBlank { "IGRUXA Стрим" }} → ${st.hostName}\n" +
-                        "${if (st.fps > 0) "${st.fps} FPS · " else ""}$audioTag\n\n" +
+                        "${if (st.fps > 0) "${st.fps} FPS$pingTag · " else ""}$audioTag\n\n" +
                         "Геймпад активен · Home не прервёт игру\n" +
                         "Двойной тап по экрану — вернуть пульт"
                 if (st.errorMessage != null && !st.running && !errorShown) {

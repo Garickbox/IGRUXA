@@ -112,12 +112,15 @@ object TvProjectionProtocol {
     const val PKT_AUDIO_PCM: Byte = 3
     const val PKT_STOP: Byte = 4
     const val PKT_STATE_INFO: Byte = 5
+    const val PKT_AUDIO_ADPCM: Byte = 6
+    const val PKT_PING: Byte = 7
 
     // TV -> Phone reverse control commands over the mirror TCP connection
     const val CMD_CYCLE_SHADER: Byte = 11
     const val CMD_SAVE_STATE_1: Byte = 12
     const val CMD_LOAD_STATE_1: Byte = 13
     const val CMD_RESET_CONSOLE: Byte = 14
+    const val CMD_TELEMETRY: Byte = 15
 
     private const val NSD_TYPE = "_igruxa._tcp."
     private const val DISCOVERY_QUERY = "IGRUXA_DISCOVER_V1"
@@ -434,10 +437,10 @@ object TvProjectionProtocol {
         val sock = Socket()
         try {
             sock.tcpNoDelay = true
-            sock.sendBufferSize = 256 * 1024
+            sock.sendBufferSize = 48 * 1024
             sock.connect(InetSocketAddress(hostIp, port), 5000)
             sock.soTimeout = 5000
-            val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 65536))
+            val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 16384))
             val inp = DataInputStream(BufferedInputStream(sock.getInputStream()))
             out.writeInt(MAGIC_MIRROR)
             out.writeUTF(title)
@@ -566,10 +569,10 @@ object TvProjectionProtocol {
                         try {
                             client = server.accept()
                             client.tcpNoDelay = true
-                            client.receiveBufferSize = 256 * 1024
+                            client.receiveBufferSize = 64 * 1024
                             client.soTimeout = 15000
-                            val input = DataInputStream(BufferedInputStream(client.getInputStream(), 65536))
-                            val output = DataOutputStream(BufferedOutputStream(client.getOutputStream(), 8192))
+                            val input = DataInputStream(BufferedInputStream(client.getInputStream(), 32768))
+                            val output = DataOutputStream(BufferedOutputStream(client.getOutputStream(), 4096))
                             val magic = input.readInt()
                             when (magic) {
                                 MAGIC_PING -> {

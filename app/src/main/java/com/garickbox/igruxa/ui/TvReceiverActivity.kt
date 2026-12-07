@@ -29,6 +29,7 @@ import androidx.lifecycle.lifecycleScope
 import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.core.PadButtons
+import com.garickbox.igruxa.net.ImaAdpcmCodec
 import com.garickbox.igruxa.net.ManagedSocketLoop
 import com.garickbox.igruxa.net.MirrorStreamSession
 import com.garickbox.igruxa.net.TvProjectionProtocol
@@ -41,6 +42,8 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Ultra-lightweight TV Client:
@@ -507,12 +510,16 @@ class TvReceiverActivity : AppCompatActivity() {
         var decoderStarted = false
         var audioTrack: AudioTrack? = null
         var drainThread: Thread? = null
+        val lastFrameArrivedMs = AtomicLong(0L)
+        val tvDecodeDelayMs = AtomicInteger(0)
+        val skippedFramesWindow = AtomicInteger(0)
 
         try {
+            runCatching { session.socket.tcpNoDelay = true }
             if (session.hasAudio) {
                 val chMask = if (session.channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
                 val minBuf = AudioTrack.getMinBufferSize(session.sampleRate, chMask, AudioFormat.ENCODING_PCM_16BIT)
-                    .coerceAtLeast(3528)
+                    .coerceAtLeast(2048)
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -525,7 +532,7 @@ class TvReceiverActivity : AppCompatActivity() {
                 val builder = AudioTrack.Builder()
                     .setAudioAttributes(attrs)
                     .setAudioFormat(afmt)
-                    .setBufferSizeInBytes(minBuf * 2)
+                    .setBufferSizeInBytes(minBuf)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
@@ -542,6 +549,7 @@ class TvReceiverActivity : AppCompatActivity() {
                     if (csd != null && csd.isNotEmpty()) {
                         setByteBuffer("csd-0", ByteBuffer.wrap(csd))
                     }
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                     }
@@ -549,20 +557,40 @@ class TvReceiverActivity : AppCompatActivity() {
                 try {
                     dec.configure(fmt, surface, null, 0)
                 } catch (_: Throwable) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 0)
+                    val safeFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, session.width, session.height).apply {
+                        if (csd != null && csd.isNotEmpty()) {
+                            setByteBuffer("csd-0", ByteBuffer.wrap(csd))
+                        }
                     }
-                    dec.configure(fmt, surface, null, 0)
+                    dec.configure(safeFmt, surface, null, 0)
                 }
                 dec.start()
                 decoderStarted = true
                 drainThread = Thread {
                     val info = MediaCodec.BufferInfo()
+                    val nextInfo = MediaCodec.BufferInfo()
                     try {
                         while (mirrorActive.get() && !Thread.currentThread().isInterrupted) {
-                            val outIdx = dec.dequeueOutputBuffer(info, 12_000L)
+                            var outIdx = dec.dequeueOutputBuffer(info, 4_000L)
                             if (outIdx >= 0) {
+                                // Skip stale decoded frames if newer ones are already ready in TV decoder
+                                while (true) {
+                                    val newerIdx = dec.dequeueOutputBuffer(nextInfo, 0L)
+                                    if (newerIdx >= 0) {
+                                        dec.releaseOutputBuffer(outIdx, false)
+                                        skippedFramesWindow.incrementAndGet()
+                                        outIdx = newerIdx
+                                    } else {
+                                        break
+                                    }
+                                }
                                 dec.releaseOutputBuffer(outIdx, true)
+                                val arrived = lastFrameArrivedMs.get()
+                                if (arrived > 0L) {
+                                    val gap = (System.currentTimeMillis() - arrived).toInt().coerceIn(0, 1500)
+                                    val prev = tvDecodeDelayMs.get()
+                                    tvDecodeDelayMs.set(if (prev == 0) gap else (prev * 3 + gap) / 4)
+                                }
                             }
                         }
                     } catch (_: Throwable) {
@@ -570,6 +598,7 @@ class TvReceiverActivity : AppCompatActivity() {
                 }.apply {
                     name = "TvMirrorDecoderOut"
                     isDaemon = true
+                    priority = Thread.MAX_PRIORITY - 1
                     start()
                 }
                 return dec
@@ -603,8 +632,9 @@ class TvReceiverActivity : AppCompatActivity() {
                         val len = inp.readInt().coerceIn(0, 8 * 1024 * 1024)
                         val frame = ByteArray(len)
                         if (len > 0) inp.readFully(frame)
+                        lastFrameArrivedMs.set(System.currentTimeMillis())
                         val dec = ensureDecoderConfigured(null)
-                        val idx = dec.dequeueInputBuffer(25_000L)
+                        val idx = dec.dequeueInputBuffer(18_000L)
                         if (idx >= 0) {
                             val buf = dec.getInputBuffer(idx)
                             if (buf != null && buf.capacity() >= len) {
@@ -614,6 +644,8 @@ class TvReceiverActivity : AppCompatActivity() {
                             } else {
                                 dec.queueInputBuffer(idx, 0, 0, ptsUs, 0)
                             }
+                        } else {
+                            skippedFramesWindow.incrementAndGet()
                         }
                     }
                     TvProjectionProtocol.PKT_AUDIO_PCM -> {
@@ -622,6 +654,31 @@ class TvReceiverActivity : AppCompatActivity() {
                         if (len > 0) {
                             inp.readFully(pcm)
                             audioTrack?.write(pcm, 0, len, AudioTrack.WRITE_NON_BLOCKING)
+                        }
+                    }
+                    TvProjectionProtocol.PKT_AUDIO_ADPCM -> {
+                        val len = inp.readInt().coerceIn(0, 65536)
+                        val adpcm = ByteArray(len)
+                        if (len > 0) {
+                            inp.readFully(adpcm)
+                            val pcm = ImaAdpcmCodec.decodeMonoAdpcmToPcm(adpcm, len)
+                            if (pcm.isNotEmpty()) {
+                                audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+                            }
+                        }
+                    }
+                    TvProjectionProtocol.PKT_PING -> {
+                        val seq = inp.readInt()
+                        val delay = tvDecodeDelayMs.get().coerceIn(0, 30000)
+                        val skipped = skippedFramesWindow.getAndSet(0).coerceIn(0, 1000)
+                        runCatching {
+                            synchronized(session.output) {
+                                session.output.writeByte(TvProjectionProtocol.CMD_TELEMETRY.toInt())
+                                session.output.writeInt(seq)
+                                session.output.writeShort(delay)
+                                session.output.writeShort(skipped)
+                                session.output.flush()
+                            }
                         }
                     }
                     TvProjectionProtocol.PKT_STATE_INFO -> {
