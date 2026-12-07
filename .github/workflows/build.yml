@@ -22,7 +22,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Download Libretro Android cores (NES fceumm + Sega genesis_plus_gx + PS1 pcsx_rearmed)
+      - name: Download Libretro Android cores (NES + Sega + PS1 + PS2)
         run: |
           set -euo pipefail
           for ABI in arm64-v8a armeabi-v7a; do
@@ -40,6 +40,9 @@ jobs:
             curl -fSL --retry 3 "https://buildbot.libretro.com/nightly/android/latest/${ABI}/pcsx_rearmed_libretro_android.so.zip" -o "${TMPDIR}/pcsx.zip"
             unzip -o "${TMPDIR}/pcsx.zip" -d "${TMPDIR}/pcsx" >/dev/null
             mv "${TMPDIR}/pcsx/pcsx_rearmed_libretro_android.so" "app/src/main/jniLibs/${ABI}/libpcsx_rearmed.so"
+            curl -fSL --retry 3 "https://buildbot.libretro.com/nightly/android/latest/${ABI}/play_libretro_android.so.zip" -o "${TMPDIR}/play.zip"
+            unzip -o "${TMPDIR}/play.zip" -d "${TMPDIR}/play" >/dev/null
+            mv "${TMPDIR}/play/play_libretro_android.so" "app/src/main/jniLibs/${ABI}/libplay.so"
 
             rm -rf "${TMPDIR}"
           done
@@ -119,7 +122,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.0.${{ github.run_number }}
-          name: IGRUXA v2.0.${{ github.run_number }} (Unified 8-Bit + 16-Bit + PS1)
+          name: IGRUXA v2.1.${{ github.run_number }} (Unified 8-Bit + 16-Bit + PS1 + PS2)
           files: IGRUXA.apk
           body: |
             Единая сборка IGRUXA 2.0 (8-Bit Dendy/NES + 16-Bit Sega Mega Drive + PlayStation 1).

@@ -120,6 +120,51 @@ enum class ShaderPreset(
     }
 }
 
+enum class TvStreamQuality(
+    val id: String,
+    val width: Int,
+    val height: Int,
+    val bitrateBps: Int,
+    val shortLabel: String,
+    val description: String
+) {
+    FAST_LOW_PING(
+        id = "fast",
+        width = 480,
+        height = 360,
+        bitrateBps = 1_100_000,
+        shortLabel = "480×360 (Мин. пинг)",
+        description = "Минимальная задержка и нагрузка на слабый Wi-Fi 2.4 ГГц (60 FPS)"
+    ),
+    BALANCED(
+        id = "balanced",
+        width = 640,
+        height = 480,
+        bitrateBps = 1_800_000,
+        shortLabel = "640×480 (Баланс)",
+        description = "Оптимально: чёткая картинка и низкий пинг 60 FPS"
+    ),
+    CRISP(
+        id = "crisp",
+        width = 800,
+        height = 600,
+        bitrateBps = 2_600_000,
+        shortLabel = "800×600 (Чёткий)",
+        description = "Повышенная чёткость (лучше 5 ГГц Wi-Fi или точка доступа)"
+    );
+
+    fun next(): TvStreamQuality = when (this) {
+        FAST_LOW_PING -> BALANCED
+        BALANCED -> CRISP
+        CRISP -> FAST_LOW_PING
+    }
+
+    companion object {
+        fun fromId(id: String?, fallback: TvStreamQuality = BALANCED): TvStreamQuality =
+            entries.firstOrNull { it.id == id } ?: fallback
+    }
+}
+
 enum class TvRenderScale(
     val id: String,
     val maxHeight: Int,
@@ -193,12 +238,17 @@ object RetroHostHelper {
                     Variable("pcsx_rearmed_show_bios_bootlogo", "disabled")
                 )
             }
+            ConsoleSystem.PS2 -> {
+                if (getGlesVersion(context) < 3) {
+                    error("PS2 (Play!) требует OpenGL ES 3.0+, на устройстве только GLES 2.0")
+                }
+                emptyArray()
+            }
         }
-
-        val resolvedCorePath = if (rom.system == ConsoleSystem.PS1) {
-            ConsoleSystem.PS1.coreSoName
-        } else {
-            "libigruxa_upscale.so"
+        val resolvedCorePath = when (rom.system) {
+            ConsoleSystem.PS1 -> ConsoleSystem.PS1.coreSoName
+            ConsoleSystem.PS2 -> ConsoleSystem.PS2.coreSoName
+            ConsoleSystem.NES, ConsoleSystem.SEGA_MD -> "libigruxa_upscale.so"
         }
 
         return GLRetroViewData(context).apply {
@@ -281,6 +331,10 @@ object RetroHostHelper {
                     rv.setControllerType(0, t)
                     rv.setControllerType(1, t)
                 }
+                ConsoleSystem.PS2 -> {
+                    rv.setControllerType(0, 1)
+                    rv.setControllerType(1, 1)
+                }
                 ConsoleSystem.NES -> {
                     rv.setControllerType(0, 1)
                     rv.setControllerType(1, 1)
@@ -296,15 +350,19 @@ object RetroHostHelper {
     ) {
         val rv = retroView ?: return
         runCatching {
-            if (system == ConsoleSystem.PS1) {
-                rv.updateVariables(
-                    Variable(
-                        "pcsx_rearmed_neon_enhancement_enable",
-                        if (preset.ps1Neon2x) "enabled" else "disabled"
+            when (system) {
+                ConsoleSystem.PS1 -> {
+                    rv.updateVariables(
+                        Variable(
+                            "pcsx_rearmed_neon_enhancement_enable",
+                            if (preset.ps1Neon2x) "enabled" else "disabled"
+                        )
                     )
-                )
-            } else {
-                rv.updateVariables(Variable("igruxa_upscale", preset.cpuUpscaleVar))
+                }
+                ConsoleSystem.PS2 -> Unit
+                ConsoleSystem.NES, ConsoleSystem.SEGA_MD -> {
+                    rv.updateVariables(Variable("igruxa_upscale", preset.cpuUpscaleVar))
+                }
             }
         }
         rv.shader = preset.toConfig()
@@ -765,8 +823,10 @@ object RetroHostHelper {
         val h = (dm.heightPixels * 0.84f).toInt().coerceAtMost(UiKit.dp(context, 580))
         dialog.window?.setLayout(w, h)
         dialog.setOnDismissListener { onDismiss?.invoke() }
-        dialog.show()
-        targetFocusView?.let { v -> v.post { v.requestFocus() } }
+        if ((context as? Activity)?.let { it.isFinishing || it.isDestroyed } == true) return
+        runCatching { dialog.show() }.onSuccess {
+            targetFocusView?.let { v -> v.post { v.requestFocus() } }
+        }
     }
 
     fun showShaderPickerDialog(

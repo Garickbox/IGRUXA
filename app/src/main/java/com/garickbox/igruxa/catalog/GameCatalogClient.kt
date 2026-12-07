@@ -50,6 +50,7 @@ object GameCatalogClient {
     const val GAMEROMS_PS1_URL = "https://gameroms.ru/platforms/ps1"
 
     private val PS1_RELEASE_EXTS = setOf("chd", "pbp", "iso", "img", "cue", "m3u", "exe", "rom")
+    private val PS2_RELEASE_EXTS = setOf("cso", "isz", "elf")
 
     suspend fun fetchCatalog(
         context: Context,
@@ -245,6 +246,7 @@ object GameCatalogClient {
             val sysRaw = obj.optString("system", "").trim()
             val sys = when {
                 sysRaw.isNotEmpty() -> ConsoleSystem.fromId(sysRaw)
+                fileName.substringAfterLast('.', "").lowercase() in PS2_RELEASE_EXTS -> ConsoleSystem.PS2
                 url.contains("GAMES-PS1", ignoreCase = true) ||
                     obj.optString("id").startsWith("gr_") ||
                     fileName.substringAfterLast('.', "").lowercase() in setOf("chd", "pbp", "cue", "iso", "img") -> ConsoleSystem.PS1
@@ -288,6 +290,8 @@ object GameCatalogClient {
                 val size = a.optLong("size", 0L)
                 val detectedSys = when {
                     isBios -> ConsoleSystem.PS1
+                    ext in PS2_RELEASE_EXTS -> ConsoleSystem.PS2
+                    (ext == "iso" || ext == "chd") && size > 760L * 1024L * 1024L -> ConsoleSystem.PS2
                     ext in PS1_RELEASE_EXTS -> ConsoleSystem.PS1
                     ext == "zip" && size > 12L * 1024L * 1024L -> ConsoleSystem.PS1
                     else -> ConsoleSystem.fromExtension(ext, size) ?: continue

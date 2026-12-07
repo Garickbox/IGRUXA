@@ -37,6 +37,15 @@ enum class ConsoleSystem(
         coreSoName = "libpcsx_rearmed.so",
         accentHex = "#6366F1",
         extensions = setOf("chd", "pbp", "cue", "iso", "img", "ccd", "mdf", "toc", "m3u", "exe")
+    ),
+    PS2(
+        id = "ps2",
+        displayName = "PlayStation 2 (PS2)",
+        shortTitle = "PS2",
+        badge = "PS2",
+        coreSoName = "libplay.so",
+        accentHex = "#0EA5E9",
+        extensions = setOf("cso", "isz", "elf", "iso", "chd", "cue")
     );
 
     companion object {
@@ -44,13 +53,22 @@ enum class ConsoleSystem(
             "nes", "dendy" -> NES
             "md", "sega", "sega_md", "genesis" -> SEGA_MD
             "ps1", "psx", "psp" -> PS1
+            "ps2", "playstation2", "play" -> PS2
             else -> NES
         }
 
         fun fromExtension(ext: String, sizeBytes: Long = 0L): ConsoleSystem? {
             val clean = ext.lowercase().trimStart('.')
+            if (clean in setOf("cso", "isz", "elf")) return PS2
             if (clean == "bin") {
-                return if (sizeBytes > 8L * 1024L * 1024L) PS1 else SEGA_MD
+                return when {
+                    sizeBytes > 760L * 1024L * 1024L -> PS2
+                    sizeBytes > 8L * 1024L * 1024L -> PS1
+                    else -> SEGA_MD
+                }
+            }
+            if ((clean == "iso" || clean == "chd") && sizeBytes > 760L * 1024L * 1024L) {
+                return PS2
             }
             return entries.firstOrNull { clean in it.extensions }
         }

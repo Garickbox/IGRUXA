@@ -81,6 +81,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         private const val TV_PREFS = "igruxa_tv_prefs"
         private const val KEY_LAST_IP = "last_tv_ip"
         private const val KEY_LAST_NAME = "last_tv_name"
+        private const val KEY_STREAM_QUALITY = "tv_stream_quality_v1"
     }
 
     private enum class ShellTab {
@@ -101,6 +102,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     private lateinit var nesCardMeta: TextView
     private lateinit var segaCardMeta: TextView
     private lateinit var ps1CardMeta: TextView
+    private lateinit var ps2CardMeta: TextView
     private lateinit var pickerGamepadStatus: TextView
     private lateinit var firstConsoleCard: LinearLayout
 
@@ -174,6 +176,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     private var pendingTv: DiscoveredTv? = null
     private var pendingOpenRomId: String? = null
     private var currentStatus = MirrorHostStatus()
+    private var streamQuality = TvStreamQuality.BALANCED
     private var currentShader = ShaderPreset.XBR2
     private var padAlpha = 0.78f
     private var sixButtonSega = true
@@ -198,19 +201,27 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     private val captureRunnable = object : Runnable {
         override fun run() {
             if (!isFinishing && !isDestroyed &&
+                ::mirrorUiRoot.isInitialized && mirrorUiRoot.isAttachedToWindow &&
                 mirrorHostContainer.visibility == View.VISIBLE &&
                 ConsoleMirrorHostService.isCurrentlyRunning()
             ) {
                 captureMirrorFrame()
             }
-            uiHandler.postDelayed(this, 44L) // ~22 FPS smooth menu streaming
+            if (!isFinishing && !isDestroyed) {
+                uiHandler.postDelayed(this, 44L)
+            }
         }
     }
 
     private val audioProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
-        val tv = pendingTv ?: return@registerForActivityResult
+        val tv = pendingTv ?: run {
+            val tvPrefs = getSharedPreferences(TV_PREFS, MODE_PRIVATE)
+            val savedIp = tvPrefs.getString(KEY_LAST_IP, null)
+            val savedName = tvPrefs.getString(KEY_LAST_NAME, "Android TV") ?: "Android TV"
+            if (!savedIp.isNullOrBlank()) DiscoveredTv(savedIp, savedName) else null
+        } ?: return@registerForActivityResult
         startMirrorConnection(tv, res.resultCode, res.data)
     }
 
@@ -241,6 +252,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
 
         val prefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
         currentShader = ShaderPreset.fromId(prefs.getString("tv_shader_preset_v4", ShaderPreset.XBR2.id), ShaderPreset.XBR2)
+        streamQuality = TvStreamQuality.fromId(prefs.getString(KEY_STREAM_QUALITY, TvStreamQuality.BALANCED.id))
         padAlpha = prefs.getFloat("pad_alpha", 0.78f).coerceIn(0.25f, 1.0f)
         sixButtonSega = prefs.getBoolean("sega_6btn", true)
         dualShockMode = HardwareControllerConfig.isPs1DualShockEnabled(this)
@@ -288,6 +300,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        refreshLibrary()
         handleIncomingIntent(intent)
     }
 
@@ -393,12 +406,18 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                 val availH = bottom - top
                 if (availW > 0 && availH > 0 && ::mirrorUiRoot.isInitialized) {
                     val targetW = (availH * 1.48f).roundToInt().coerceIn(480, availW)
-                    val lp = mirrorUiRoot.layoutParams as FrameLayout.LayoutParams
+                    val lp = mirrorUiRoot.layoutParams as? FrameLayout.LayoutParams ?: return@addOnLayoutChangeListener
                     if (lp.width != targetW || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
-                        lp.width = targetW
-                        lp.height = ViewGroup.LayoutParams.MATCH_PARENT
-                        lp.gravity = Gravity.CENTER
-                        mirrorUiRoot.layoutParams = lp
+                        mirrorUiRoot.post {
+                            if (isFinishing || isDestroyed) return@post
+                            val curLp = mirrorUiRoot.layoutParams as? FrameLayout.LayoutParams ?: return@post
+                            if (curLp.width != targetW || curLp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                                curLp.width = targetW
+                                curLp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                                curLp.gravity = Gravity.CENTER
+                                mirrorUiRoot.layoutParams = curLp
+                            }
+                        }
                     }
                 }
             }
@@ -504,6 +523,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         ) { enterConsoleShell(ConsoleSystem.PS1) }
         ps1CardMeta = ps1Meta
         content.addView(ps1Card, cardMarginParams())
+
+        val (ps2Card, ps2Meta) = buildConsoleCard(
+            ConsoleSystem.PS2, UiKit.PS2_CYAN, "PS2",
+            "PLAYSTATION 2 (PS2)", "Play! GLES3 · Встроенный BIOS · .iso / .cso / .isz / .elf"
+        ) { enterConsoleShell(ConsoleSystem.PS2) }
+        ps2CardMeta = ps2Meta
+        content.addView(ps2Card, cardMarginParams())
 
         val footerCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -954,6 +980,25 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         ).apply {
             setOnClickListener { showInTreeShaderModal() }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        pauseButtonsContainer.addView(UiKit.makeHardwareButton(
+            this, "Стрим ТВ: ${streamQuality.shortLabel} (60 FPS)",
+            fillHex = "#10241D", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0", textSizeSp = 11f, padV = 8
+        ).apply {
+            setOnClickListener {
+                streamQuality = streamQuality.next()
+                getSharedPreferences("igruxa_prefs", MODE_PRIVATE).edit()
+                    .putString(KEY_STREAM_QUALITY, streamQuality.id).apply()
+                Toast.makeText(
+                    this@TvServerActivity,
+                    "${streamQuality.shortLabel}: переподключи ТВ для нового разрешения",
+                    Toast.LENGTH_SHORT
+                ).show()
+                rebuildPauseButtons()
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = gap
+        })
+
         fRow.addView(UiKit.makeHardwareButton(
             this, "OLED 0% экран",
             fillHex = "#090D16", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0", textSizeSp = 11f, padV = 8
@@ -981,7 +1026,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        if (sys == ConsoleSystem.PS1) {
+        if (sys == ConsoleSystem.PS1 || sys == ConsoleSystem.PS2) {
             val psRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             psRow.addView(UiKit.makeHardwareButton(
                 this, if (dualShockMode) "DualShock ✓" else "PS1 Digital", textSizeSp = 11f, padV = 8
@@ -1552,7 +1597,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         mountedPadSystem = system
         padHolder.removeAllViews()
         val hapticsLvl = getSharedPreferences("igruxa_prefs", MODE_PRIVATE).getInt("haptics_level", 2).coerceIn(0, 3)
-        if (system == ConsoleSystem.PS1) {
+        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
             classicPad = null
             ps1Pad = Ps1MultiTouchGamepadView(this).apply {
                 hapticsLevel = hapticsLvl
@@ -1894,6 +1939,9 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             putExtra(ConsoleMirrorHostService.EXTRA_HOST_IP, tv.hostIp)
             putExtra(ConsoleMirrorHostService.EXTRA_HOST_PORT, tv.tcpPort)
             putExtra(ConsoleMirrorHostService.EXTRA_HOST_NAME, tv.deviceName)
+            putExtra(ConsoleMirrorHostService.EXTRA_STREAM_WIDTH, streamQuality.width)
+            putExtra(ConsoleMirrorHostService.EXTRA_STREAM_HEIGHT, streamQuality.height)
+            putExtra(ConsoleMirrorHostService.EXTRA_INITIAL_BITRATE, streamQuality.bitrateBps)
             pendingOpenRomId?.let { putExtra(ConsoleMirrorHostService.EXTRA_ROM_ID, it) }
             pendingOpenRomId = null
             putExtra(ConsoleMirrorHostService.EXTRA_PROJ_CODE, projCode)
@@ -1975,18 +2023,28 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     }
 
     private fun captureMirrorFrame() {
+        if (isFinishing || isDestroyed || !mirrorUiRoot.isAttachedToWindow) return
         val w = mirrorUiRoot.width
         val h = mirrorUiRoot.height
         if (w <= 0 || h <= 0) return
-        val bmp = menuCaptureBitmap ?: Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888).also {
-            menuCaptureBitmap = it
-            menuCaptureCanvas = Canvas(it)
+        val cw = streamQuality.width
+        val ch = streamQuality.height
+        val existing = menuCaptureBitmap
+        val bmp = if (existing != null && !existing.isRecycled && existing.width == cw && existing.height == ch) {
+            existing
+        } else {
+            menuCaptureCanvas = null
+            existing?.recycle()
+            Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888).also {
+                menuCaptureBitmap = it
+                menuCaptureCanvas = Canvas(it)
+            }
         }
         val c = menuCaptureCanvas ?: return
         c.drawColor(Color.parseColor(UiKit.BG_CHASSIS))
         c.save()
-        c.scale(640f / w.toFloat(), 480f / h.toFloat())
-        mirrorUiRoot.draw(c)
+        c.scale(cw.toFloat() / w.toFloat(), ch.toFloat() / h.toFloat())
+        runCatching { mirrorUiRoot.draw(c) }
         c.restore()
         ConsoleMirrorHostService.activeHost?.submitMenuFrame(bmp)
     }
@@ -2110,14 +2168,19 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         val nesLocal = allLocalRoms.count { it.system == ConsoleSystem.NES }
         val mdLocal = allLocalRoms.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Local = allLocalRoms.count { it.system == ConsoleSystem.PS1 }
+        val ps2Local = allLocalRoms.count { it.system == ConsoleSystem.PS2 }
         val nesCat = allCatalogGames.count { it.system == ConsoleSystem.NES }
         val mdCat = allCatalogGames.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Cat = allCatalogGames.count { it.system == ConsoleSystem.PS1 }
-
+        val ps2Cat = allCatalogGames.count { it.system == ConsoleSystem.PS2 }
         nesCardMeta.text = "Моих: $nesLocal · Каталог: ${if (nesCat > 0) nesCat else 69}"
         segaCardMeta.text = "Моих: $mdLocal · Каталог: ${if (mdCat > 0) mdCat else 106}"
         val bios = BiosManager.getStatus(this)
         ps1CardMeta.text = "Моих: $ps1Local · ${bios.shortLabel()}"
+        if (::ps2CardMeta.isInitialized) {
+            val catTag = if (ps2Cat > 0) " · Каталог: $ps2Cat" else ""
+            ps2CardMeta.text = "Моих: $ps2Local$catTag · Встроенный HLE BIOS"
+        }
 
         val pads = HardwareControllerConfig.getConnectedControllers()
         val p1 = HardwareControllerConfig.getPort1Priority(this)
@@ -2167,6 +2230,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         val activeStroke = when (selectedConsole) {
             ConsoleSystem.NES -> UiKit.NES_RED
             ConsoleSystem.PS1 -> UiKit.PS_INDIGO
+            ConsoleSystem.PS2 -> UiKit.PS2_CYAN
             else -> UiKit.SEGA_BLUE
         }
         UiKit.styleHardwareButton(
@@ -2456,6 +2520,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         refreshGamepadBadge()
         refreshLibrary()
         RetroHostHelper.enableImmersiveFullscreen(this)
+        uiHandler.removeCallbacks(captureRunnable)
+        uiHandler.post(captureRunnable)
+    }
+
+    override fun onPause() {
+        uiHandler.removeCallbacks(captureRunnable)
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -2468,6 +2539,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         if (ConsoleMirrorHostService.remoteListener === this) {
             ConsoleMirrorHostService.remoteListener = null
         }
+        menuCaptureCanvas = null
         menuCaptureBitmap?.recycle()
         menuCaptureBitmap = null
         super.onDestroy()
@@ -2477,12 +2549,14 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         ConsoleSystem.NES -> UiKit.NES_RED
         ConsoleSystem.SEGA_MD -> UiKit.SEGA_BLUE
         ConsoleSystem.PS1 -> UiKit.PS_INDIGO
+        ConsoleSystem.PS2 -> UiKit.PS2_CYAN
     }
 
     private fun fillFor(sys: ConsoleSystem): String = when (sys) {
         ConsoleSystem.NES -> "#2C1416"
         ConsoleSystem.SEGA_MD -> "#132038"
         ConsoleSystem.PS1 -> "#1E1B4B"
+        ConsoleSystem.PS2 -> "#0B293D"
     }
 
     private fun makeSystemTagBg(ctx: android.content.Context, sys: ConsoleSystem): GradientDrawable {

@@ -65,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nesCardMeta: TextView
     private lateinit var segaCardMeta: TextView
     private lateinit var ps1CardMeta: TextView
+    private lateinit var ps2CardMeta: TextView
     private lateinit var pickerGamepadStatus: TextView
     private lateinit var firstConsoleCard: LinearLayout
 
@@ -349,7 +350,7 @@ class MainActivity : AppCompatActivity() {
         ).apply { isClickable = false; isFocusable = false })
         phoneCard.addView(phoneTop)
         phoneCard.addView(TextView(this).apply {
-            text = "Локальная игра на смартфоне: Dendy 8-Bit, Sega 16-Bit и PlayStation 1 с сенсорными кнопками или Bluetooth/USB геймпадами."
+            text = "Локальная игра на смартфоне: Dendy 8-Bit, Sega 16-Bit, PS1 и PS2 с сенсорными кнопками или Bluetooth/USB геймпадами."
             setTextColor(Color.parseColor("#BFDBFE"))
             textSize = 12f
             setPadding(0, UiKit.dp(context, 8), 0, 0)
@@ -480,6 +481,16 @@ class MainActivity : AppCompatActivity() {
         ) { enterConsoleShell(ConsoleSystem.PS1) }
         ps1CardMeta = ps1Meta
         content.addView(ps1Card, cardMarginParams())
+
+        val (ps2Card, ps2Meta) = buildConsoleChoiceCard(
+            system = ConsoleSystem.PS2,
+            accentHex = UiKit.PS2_CYAN,
+            badgeText = "PS2",
+            title = "PLAYSTATION 2 (PS2)",
+            subtitle = "Ядро Play! (GLES3) · встроенный HLE BIOS · .iso / .cso / .isz / .elf"
+        ) { enterConsoleShell(ConsoleSystem.PS2) }
+        ps2CardMeta = ps2Meta
+        content.addView(ps2Card, cardMarginParams())
 
         val utilCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -860,8 +871,10 @@ class MainActivity : AppCompatActivity() {
             ConsoleSystem.NES -> "Поиск Dendy: Contra, Battle City, Mario, Chip 'n Dale..."
             ConsoleSystem.SEGA_MD -> "Поиск Sega: Mortal Kombat, Sonic, Hollow Knight, Streets of Rage..."
             ConsoleSystem.PS1 -> "Поиск PS1: Tekken 3, Resident Evil, Silent Hill, Diablo..."
+            ConsoleSystem.PS2 -> "Поиск PS2: .iso / .cso / .isz / .elf..."
         }
         emptyStateDesc.text = when (system) {
+            ConsoleSystem.PS2 -> "Открой свой образ PS2 (.iso, .cso, .isz, .elf, .zip) через «+ ФАЙЛ» или проводник — игра добавится в библиотеку. Встроенный HLE BIOS уже активен!"
             ConsoleSystem.PS1 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS1 в один клик, либо открой файл (.chd, .pbp, .cue, .bin, .iso, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.SEGA_MD -> "Открой «КАТАЛОГ ИГР» и скачай игру Sega в один клик, либо открой файл (.md, .gen, .smd, .bin, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.NES -> "Открой «КАТАЛОГ ИГР» и скачай игру Dendy в один клик, либо открой файл (.nes, .fds, .zip) из проводника — он сразу добавится в список."
@@ -887,15 +900,19 @@ class MainActivity : AppCompatActivity() {
         val nesLocal = allLocalRoms.count { it.system == ConsoleSystem.NES }
         val mdLocal = allLocalRoms.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Local = allLocalRoms.count { it.system == ConsoleSystem.PS1 }
-
+        val ps2Local = allLocalRoms.count { it.system == ConsoleSystem.PS2 }
         val nesCat = allCatalogGames.count { it.system == ConsoleSystem.NES }
         val mdCat = allCatalogGames.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Cat = allCatalogGames.count { it.system == ConsoleSystem.PS1 }
-
+        val ps2Cat = allCatalogGames.count { it.system == ConsoleSystem.PS2 }
         nesCardMeta.text = "На телефоне: $nesLocal  ·  В каталоге: ${if (nesCat > 0) nesCat else 69}"
         segaCardMeta.text = "На телефоне: $mdLocal  ·  В каталоге: ${if (mdCat > 0) mdCat else 106}"
         val bios = BiosManager.getStatus(this)
         ps1CardMeta.text = "На телефоне: $ps1Local  ·  В каталоге: ${if (ps1Cat > 0) ps1Cat else 28}  ·  ${bios.shortLabel()}"
+        if (::ps2CardMeta.isInitialized) {
+            val catTag = if (ps2Cat > 0) "  ·  В каталоге: $ps2Cat" else ""
+            ps2CardMeta.text = "На телефоне: $ps2Local$catTag  ·  HLE BIOS ✓"
+        }
         pickerGamepadStatus.text = padSummary
     }
 
@@ -952,6 +969,7 @@ class MainActivity : AppCompatActivity() {
         val activeStroke = when (selectedConsole) {
             ConsoleSystem.NES -> UiKit.NES_RED
             ConsoleSystem.PS1 -> UiKit.PS_INDIGO
+            ConsoleSystem.PS2 -> UiKit.PS2_CYAN
             else -> UiKit.SEGA_BLUE
         }
         UiKit.styleHardwareButton(
@@ -1046,7 +1064,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Закрыть", null)
-            .show()
+            .let { dlg -> if (!isFinishing && !isDestroyed) runCatching { dlg.show() } }
     }
 
     private fun promptBiosUrlDialog() {
@@ -1076,7 +1094,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Отмена", null)
-            .show()
+            .let { urlDlg -> if (!isFinishing && !isDestroyed) runCatching { urlDlg.show() } }
     }
 
     private fun renderActiveList() {
@@ -1225,12 +1243,14 @@ class MainActivity : AppCompatActivity() {
         ConsoleSystem.NES -> UiKit.NES_RED
         ConsoleSystem.SEGA_MD -> UiKit.SEGA_BLUE
         ConsoleSystem.PS1 -> UiKit.PS_INDIGO
+        ConsoleSystem.PS2 -> UiKit.PS2_CYAN
     }
 
     private fun fillFor(sys: ConsoleSystem): String = when (sys) {
         ConsoleSystem.NES -> "#2C1416"
         ConsoleSystem.SEGA_MD -> "#132038"
         ConsoleSystem.PS1 -> "#1E1B4B"
+        ConsoleSystem.PS2 -> "#0B293D"
     }
 
     private fun makeSystemTagBg(ctx: android.content.Context, sys: ConsoleSystem): GradientDrawable {

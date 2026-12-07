@@ -23,6 +23,7 @@ object UiKit {
     const val NES_RED = "#E03E2D"
     const val SEGA_BLUE = "#3B82F6"
     const val PS_INDIGO = "#6366F1"
+    const val PS2_CYAN = "#0EA5E9"
     const val CORAL_RED = "#EF4444"
     const val AMBER = "#F59E0B"
     const val EMERALD = "#10B981"
