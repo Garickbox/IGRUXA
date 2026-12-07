@@ -37,6 +37,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class TvRemoteControllerActivity : AppCompatActivity() {
 
@@ -55,6 +56,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var editToolbar: LinearLayout
     private lateinit var editSelectedText: TextView
+    private lateinit var editAlphaBtn: TextView
 
     private val udpExecutor = Executors.newSingleThreadExecutor()
     @Volatile
@@ -66,6 +68,7 @@ class TvRemoteControllerActivity : AppCompatActivity() {
     private var playerIndex: Int = 0
     private var activeSystem: ConsoleSystem = ConsoleSystem.NES
     private var sixButtonSega: Boolean = true
+    private var padAlpha: Float = 0.78f
     private var usePhoneExternalPad: Boolean = false
     private var hideTouchPad: Boolean = false
     private var editToolbarAtTop: Boolean = false
@@ -89,11 +92,14 @@ class TvRemoteControllerActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS))
         }
 
-        val hapticsLvl = getSharedPreferences(MAIN_PREFS, MODE_PRIVATE).getInt("haptics_level", 2).coerceIn(0, 3)
+        val prefs = getSharedPreferences(MAIN_PREFS, MODE_PRIVATE)
+        val hapticsLvl = prefs.getInt("haptics_level", 2).coerceIn(0, 3)
+        padAlpha = prefs.getFloat("pad_alpha", 0.78f).coerceIn(0.25f, 1.0f)
 
         gamepadView = MultiTouchGamepadView(this).apply {
             fullPadMode = true
             hapticsLevel = hapticsLvl
+            overlayAlpha = padAlpha
             setSystem(activeSystem, sixButtonSega)
             statusBanner = "Не подключено к ТВ"
             onBitmaskChanged = { _, newMask ->
@@ -176,6 +182,20 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         val growBtn = UiKit.makeHardwareButton(this, "+", padH = 12, padV = 6, textSizeSp = 14f).apply {
             setOnClickListener { gamepadView.adjustSelectedScale(+0.08f) }
         }
+        editAlphaBtn = UiKit.makeHardwareButton(
+            this, "Прозр: ${(padAlpha * 100).roundToInt()}%",
+            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE",
+            padH = 9, padV = 6, textSizeSp = 11f
+        ).apply {
+            setOnClickListener {
+                val steps = floatArrayOf(0.25f, 0.40f, 0.55f, 0.70f, 0.85f, 1.0f)
+                val curPct = (padAlpha * 100).roundToInt()
+                padAlpha = steps.firstOrNull { (it * 100).roundToInt() > curPct + 3 } ?: steps.first()
+                getSharedPreferences(MAIN_PREFS, MODE_PRIVATE).edit().putFloat("pad_alpha", padAlpha).apply()
+                gamepadView.overlayAlpha = padAlpha
+                text = "Прозр: ${(padAlpha * 100).roundToInt()}%"
+            }
+        }
         val resetBtn = UiKit.makeHardwareButton(
             this, "Сброс",
             fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED,
@@ -205,13 +225,16 @@ class TvRemoteControllerActivity : AppCompatActivity() {
         bar.addView(shrinkBtn)
         bar.addView(growBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 5) })
+        bar.addView(editAlphaBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
         bar.addView(resetBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 8) })
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
         bar.addView(flipBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })
+        ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 5) })
         bar.addView(doneBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = UiKit.dp(this@TvRemoteControllerActivity, 6) })

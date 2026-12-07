@@ -281,7 +281,10 @@ object RetroHostHelper {
                     rv.setControllerType(0, t)
                     rv.setControllerType(1, t)
                 }
-                ConsoleSystem.NES -> Unit
+                ConsoleSystem.NES -> {
+                    rv.setControllerType(0, 1)
+                    rv.setControllerType(1, 1)
+                }
             }
         }
     }
@@ -313,7 +316,8 @@ object RetroHostHelper {
         containerH: Int,
         aspectMode: AspectMode,
         nativeW: Int = 4,
-        nativeH: Int = 3
+        nativeH: Int = 3,
+        isRawSurfaceStream: Boolean = false
     ) {
         val view = targetView ?: return
         if (containerW <= 0 || containerH <= 0) return
@@ -324,13 +328,38 @@ object RetroHostHelper {
             nativeW = nativeW,
             nativeH = nativeH
         )
-        val lp = (view.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
-        if (lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
-            lp.width = targetW
-            lp.height = targetH
+        if (isRawSurfaceStream) {
+            if (view.scaleX != 1f) view.scaleX = 1f
+            if (view.scaleY != 1f) view.scaleY = 1f
+            val lp = (view.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+            if (lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
+                lp.width = targetW
+                lp.height = targetH
+                lp.gravity = Gravity.CENTER
+                view.layoutParams = lp
+            }
+            return
+        }
+        // GLRetroView renders the core's native 4:3 frame inside its own GL viewport,
+        // so keeping its layout at native 4:3 fit and applying View scaleX/scaleY makes 3:4, 16:9, and Заполнить fill accurately.
+        val (baseW, baseH) = AspectMode.computeLayoutBounds(
+            mode = AspectMode.AUTO,
+            containerW = containerW,
+            containerH = containerH,
+            nativeW = nativeW,
+            nativeH = nativeH
+        )
+        val lp = (view.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(baseW, baseH, Gravity.CENTER)
+        if (lp.width != baseW || lp.height != baseH || lp.gravity != Gravity.CENTER) {
+            lp.width = baseW
+            lp.height = baseH
             lp.gravity = Gravity.CENTER
             view.layoutParams = lp
         }
+        val sx = (targetW.toFloat() / baseW.coerceAtLeast(1)).coerceIn(0.25f, 3.0f)
+        val sy = (targetH.toFloat() / baseH.coerceAtLeast(1)).coerceIn(0.25f, 3.0f)
+        if (abs(view.scaleX - sx) > 0.002f) view.scaleX = sx
+        if (abs(view.scaleY - sy) > 0.002f) view.scaleY = sy
     }
 
     private val appliedSurfaceSizes = java.util.WeakHashMap<GLRetroView, Pair<Int, Int>>()

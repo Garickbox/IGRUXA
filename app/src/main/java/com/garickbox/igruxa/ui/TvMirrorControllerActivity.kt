@@ -42,6 +42,7 @@ import com.garickbox.igruxa.service.MirrorHostStatus
 import com.swordfish.libretrodroid.GLRetroView
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class TvMirrorControllerActivity : AppCompatActivity() {
 
@@ -66,11 +67,13 @@ class TvMirrorControllerActivity : AppCompatActivity() {
     private lateinit var tvListContainer: LinearLayout
     private lateinit var connectStatusText: TextView
 
+    private lateinit var topPanel: LinearLayout
     private lateinit var titleBadge: TextView
     private lateinit var statsBadge: TextView
     private lateinit var padStatusBadge: TextView
     private lateinit var editToolbar: LinearLayout
     private lateinit var editSelectedText: TextView
+    private lateinit var editAlphaBtn: TextView
     private lateinit var chargerOverlay: FrameLayout
     private lateinit var chargerStatsView: TextView
 
@@ -81,6 +84,7 @@ class TvMirrorControllerActivity : AppCompatActivity() {
     private var prevTouchMask = 0
     private var prevPs1Mask = 0
     private var currentShader = ShaderPreset.XBR2
+    private var padAlpha = 0.78f
     private var sixButtonSega = true
     private var dualShockMode = true
     private var menuOpen = false
@@ -113,6 +117,7 @@ class TvMirrorControllerActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
         currentShader = ShaderPreset.fromId(prefs.getString("tv_shader_preset_v4", ShaderPreset.XBR2.id), ShaderPreset.XBR2)
+        padAlpha = prefs.getFloat("pad_alpha", 0.78f).coerceIn(0.25f, 1.0f)
         sixButtonSega = prefs.getBoolean("sega_6btn", true)
         dualShockMode = HardwareControllerConfig.isPs1DualShockEnabled(this)
 
@@ -228,54 +233,59 @@ class TvMirrorControllerActivity : AppCompatActivity() {
 
         mountGamepadForSystem(system)
 
-        val topPanel = LinearLayout(this).apply {
+        topPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(UiKit.dp(context, 12), UiKit.dp(context, 4), UiKit.dp(context, 12), UiKit.dp(context, 4))
+        }
+        val infoCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(UiKit.dp(context, 14), UiKit.dp(context, 8), UiKit.dp(context, 14), 0)
         }
         titleBadge = TextView(this).apply {
             text = activeRom?.let { "${it.system.badge} · ${it.title}" } ?: "IGRUXA Сервер"
-            textSize = 14f
+            textSize = 12f
+            isSingleLine = true
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
         }
         statsBadge = TextView(this).apply {
             text = "Подготовка трансляции..."
-            textSize = 11f
+            textSize = 10f
+            isSingleLine = true
             setTextColor(Color.parseColor(UiKit.EMERALD))
-            setPadding(0, UiKit.dp(context, 2), 0, UiKit.dp(context, 4))
         }
         padStatusBadge = TextView(this).apply {
             textSize = 10f
+            isSingleLine = true
             setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
-            setPadding(0, 0, 0, UiKit.dp(context, 6))
         }
-        topPanel.addView(titleBadge)
-        topPanel.addView(statsBadge)
-        topPanel.addView(padStatusBadge)
+        infoCol.addView(titleBadge)
+        infoCol.addView(statsBadge)
+        infoCol.addView(padStatusBadge)
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
         }
-        val gap = UiKit.dp(this, 8)
+        val gap = UiKit.dp(this, 6)
         btnRow.addView(
-            UiKit.makeHardwareButton(this, "OLED 0%", "#090D16", UiKit.EMERALD, textSizeSp = 11f, padH = 12, padV = 6).apply {
+            UiKit.makeHardwareButton(this, "OLED", "#090D16", UiKit.EMERALD, textSizeSp = 10f, padH = 9, padV = 5).apply {
                 setOnClickListener { setOledChargerMode(true) }
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = gap }
         )
         btnRow.addView(
-            UiKit.makeHardwareButton(this, "Меню", UiKit.SURFACE_KEY, system.accentHex, textSizeSp = 11f, padH = 12, padV = 6).apply {
+            UiKit.makeHardwareButton(this, "Меню", UiKit.SURFACE_KEY, system.accentHex, textSizeSp = 10f, padH = 10, padV = 5).apply {
                 setOnClickListener { openMirrorMenu() }
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = gap }
         )
         btnRow.addView(
-            UiKit.makeHardwareButton(this, "Стоп", "#2E1518", UiKit.NES_RED, textSizeSp = 11f, padH = 12, padV = 6).apply {
+            UiKit.makeHardwareButton(this, "Стоп", "#2E1518", UiKit.NES_RED, textSizeSp = 10f, padH = 9, padV = 5).apply {
                 setOnClickListener { stopAndExit() }
             }
         )
+        topPanel.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         topPanel.addView(btnRow)
         rootFrame.addView(
             topPanel,
@@ -339,6 +349,7 @@ class TvMirrorControllerActivity : AppCompatActivity() {
             classicPad = null
             ps1Pad = Ps1MultiTouchGamepadView(this).apply {
                 hapticsLevel = hapticsLvl
+                overlayAlpha = padAlpha
                 analogVisible = dualShockMode
                 onButtonsChanged = { mask ->
                     val host = ConsoleMirrorHostService.activeHost
@@ -372,6 +383,7 @@ class TvMirrorControllerActivity : AppCompatActivity() {
                     ).show()
                 }
                 onMenuPressed = { openMirrorMenu() }
+                onEditRequested = { startEditMode() }
                 onEditSelectionChanged = { label, scale ->
                     editSelectedText.text = "$label · ${(scale * 100).toInt()}%"
                 }
@@ -386,6 +398,7 @@ class TvMirrorControllerActivity : AppCompatActivity() {
             classicPad = MultiTouchGamepadView(this).apply {
                 fullPadMode = true
                 hapticsLevel = hapticsLvl
+                overlayAlpha = padAlpha
                 setSystem(system, sixButtonSega)
                 onBitmaskChanged = { prev, next ->
                     val host = ConsoleMirrorHostService.activeHost
@@ -621,6 +634,12 @@ class TvMirrorControllerActivity : AppCompatActivity() {
                 ps1Pad?.adjustSelectedScale(+0.08f)
             }
         }
+        editAlphaBtn = UiKit.makeHardwareButton(
+            this, "Прозр: ${(padAlpha * 100).roundToInt()}%",
+            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE", padH = 9, padV = 6, textSizeSp = 11f
+        ).apply {
+            setOnClickListener { cyclePadAlpha() }
+        }
         val resetBtn = UiKit.makeHardwareButton(
             this, "Сброс",
             fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED, padH = 10, padV = 6, textSizeSp = 12f
@@ -653,29 +672,48 @@ class TvMirrorControllerActivity : AppCompatActivity() {
         bar.addView(shrinkBtn)
         bar.addView(growBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@TvMirrorControllerActivity, 5) })
+        bar.addView(editAlphaBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = UiKit.dp(this@TvMirrorControllerActivity, 6) })
         bar.addView(resetBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@TvMirrorControllerActivity, 8) })
+        ).apply { marginStart = UiKit.dp(this@TvMirrorControllerActivity, 6) })
         bar.addView(flipBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@TvMirrorControllerActivity, 6) })
+        ).apply { marginStart = UiKit.dp(this@TvMirrorControllerActivity, 5) })
         bar.addView(doneBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = UiKit.dp(this@TvMirrorControllerActivity, 6) })
         return bar
     }
 
+    private fun cyclePadAlpha() {
+        val steps = floatArrayOf(0.25f, 0.40f, 0.55f, 0.70f, 0.85f, 1.0f)
+        val curPct = (padAlpha * 100).roundToInt()
+        val next = steps.firstOrNull { (it * 100).roundToInt() > curPct + 3 } ?: steps.first()
+        padAlpha = next
+        getSharedPreferences("igruxa_prefs", MODE_PRIVATE).edit().putFloat("pad_alpha", padAlpha).apply()
+        classicPad?.overlayAlpha = padAlpha
+        ps1Pad?.overlayAlpha = padAlpha
+        if (::editAlphaBtn.isInitialized) {
+            editAlphaBtn.text = "Прозр: ${(padAlpha * 100).roundToInt()}%"
+        }
+    }
+
     private fun startEditMode() {
+        topPanel.visibility = View.GONE
         editToolbar.visibility = View.VISIBLE
         classicPad?.enterEditMode()
         ps1Pad?.enterEditMode()
+        Toast.makeText(this, "Перетаскивай кнопки · два пальца или +/− размер", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopEditMode(save: Boolean) {
         classicPad?.exitEditMode(save)
         ps1Pad?.exitEditMode(save)
         editToolbar.visibility = View.GONE
+        topPanel.visibility = View.VISIBLE
     }
 
     private fun setOledChargerMode(enable: Boolean) {
@@ -693,16 +731,14 @@ class TvMirrorControllerActivity : AppCompatActivity() {
         val pads = HardwareControllerConfig.getConnectedControllers()
         val portMode = HardwareControllerConfig.getPort1Priority(this).shortLabel
         if (pads.isNotEmpty()) {
-            padStatusBadge.text = "Геймпад: ${pads.first()} · $portMode (<1 мс)"
+            padStatusBadge.text = "Геймпады (${pads.size}): ${pads.joinToString(", ")} · $portMode"
             padStatusBadge.setTextColor(Color.parseColor(UiKit.EMERALD))
-            classicPad?.alpha = 0.35f
-            ps1Pad?.alpha = 0.35f
         } else {
             padStatusBadge.text = "Сенсорный геймпад · $portMode"
             padStatusBadge.setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
-            classicPad?.alpha = 1.0f
-            ps1Pad?.alpha = 1.0f
         }
+        classicPad?.overlayAlpha = padAlpha
+        ps1Pad?.overlayAlpha = padAlpha
     }
 
     private fun openMirrorMenu() {
@@ -758,6 +794,14 @@ class TvMirrorControllerActivity : AppCompatActivity() {
             },
             RetroHostHelper.DarkMenuOption("Макет экранных кнопок", accentHex = UiKit.AMBER) {
                 startEditMode()
+            },
+            RetroHostHelper.DarkMenuOption(
+                "Прозрачность макета: ${(padAlpha * 100).roundToInt()}%",
+                subtitle = "Нажмите для переключения (25% — 100%)",
+                accentHex = UiKit.SEGA_BLUE
+            ) {
+                cyclePadAlpha()
+                Toast.makeText(this, "Прозрачность: ${(padAlpha * 100).roundToInt()}%", Toast.LENGTH_SHORT).show()
             }
         )
 

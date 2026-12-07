@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Zero catalog/ROM bloat on TV; Phone acts as the Server!
  * - Displays TV IP cleanly ("Мой IP: ..., жду подключения!")
  * - Decodes 60 FPS H.264 video + AudioTrack PCM stream from Phone (NES, Sega MD, PS1)
- * - OK button opens "Ромашка" (UP/DOWN = Filter live on phone, LEFT/RIGHT = Aspect Авто/4:3/3:4/16:9/Растянуть/Заполнить)
+ * - OK button opens "Ромашка" (UP/DOWN = Filter live on phone, LEFT/RIGHT = Aspect Авто/4:3/3:4/16:9/Заполнить)
  * - BACK opens Settings Menu (Save/Load on Phone, Reset, Aspect/Filter, Disconnect)
  */
 class TvReceiverActivity : AppCompatActivity() {
@@ -352,7 +352,8 @@ class TvReceiverActivity : AppCompatActivity() {
             containerH = ch,
             aspectMode = aspectMode,
             nativeW = mirrorAspectW,
-            nativeH = mirrorAspectH
+            nativeH = mirrorAspectH,
+            isRawSurfaceStream = true
         )
     }
 
@@ -782,7 +783,7 @@ class TvReceiverActivity : AppCompatActivity() {
             },
             RetroHostHelper.DarkMenuOption(
                 "Формат экрана: ${aspectMode.label}",
-                subtitle = "Авто / 4:3 / 3:4 / 16:9 / Растянуть / Заполнить",
+                subtitle = "Авто / 4:3 / 3:4 / 16:9 / Заполнить",
                 accentHex = UiKit.SEGA_BLUE
             ) {
                 aspectMode = aspectMode.step(+1)
@@ -852,7 +853,7 @@ class TvReceiverActivity : AppCompatActivity() {
             },
             RetroHostHelper.DarkMenuOption(
                 "Формат экрана: ${aspectMode.label}",
-                subtitle = "Авто / 4:3 / 3:4 / 16:9 / Растянуть / Заполнить"
+                subtitle = "Авто / 4:3 / 3:4 / 16:9 / Заполнить"
             ) {
                 aspectMode = aspectMode.step(+1)
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_ASPECT, aspectMode.id).apply()

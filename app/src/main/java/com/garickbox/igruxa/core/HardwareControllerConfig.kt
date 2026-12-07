@@ -14,15 +14,15 @@ enum class Port1Priority(
 ) {
     PHYSICAL_1P(
         id = "physical_1p",
-        shortLabel = "Порт 1: Физический ✓",
-        label = "Физический геймпад = Порт 1 (Рекомендуется)",
-        description = "Любой внешний BT/USB геймпад всегда управляет Игроком 1. Виртуальные и кастомные устройства не могут перехватить Порт 1."
+        shortLabel = "Порт 1 и 2: Физические ✓",
+        label = "Физические геймпады = Порт 1 и Порт 2 (Рекомендуется)",
+        description = "1-й BT/USB геймпад = Игрок 1, 2-й BT/USB геймпад = Игрок 2. Можно играть вдвоём на двух геймпадах!"
     ),
     PHYSICAL_P1_TOUCH_P2(
         id = "phys1_touch2",
         shortLabel = "Порт 1: BT · Порт 2: Экран",
         label = "Физический = Порт 1 · Экранный = Порт 2",
-        description = "Внешний геймпад всегда Игрок 1 (PS1/игры пускают без проблем), экранные кнопки управляют Игроком 2."
+        description = "1-й внешний геймпад — Игрок 1, экранные кнопки (или 2-й BT геймпад) — Игрок 2."
     ),
     TOUCH_P1_PHYSICAL_P2(
         id = "touch1_phys2",
@@ -361,40 +361,47 @@ object HardwareControllerConfig {
 
     /**
      * Resolves player port (0 = Player 1, 1 = Player 2) according to Port1Priority.
-     * In default PHYSICAL_1P mode, ALL verified physical BT/USB controllers are locked to Port 0
-     * so custom/virtual/auxiliary sub-devices can NEVER bump a physical gamepad to Port 2!
+     * Only verified real BT/USB controllers are registered in order so virtual/custom/CEC sub-devices
+     * never steal Port 0, while a 2nd real gamepad cleanly receives Port 1 (Player 2).
      */
     fun resolvePlayerPort(context: Context, dev: InputDevice?): Int {
         val mode = getPort1Priority(context)
-        if (mode == Port1Priority.TOUCH_P1_PHYSICAL_P2) return 1
-        if (mode == Port1Priority.PHYSICAL_1P || mode == Port1Priority.PHYSICAL_P1_TOUCH_P2) {
-            return 0
+        if (dev == null || !isRealControllerDevice(dev)) {
+            return if (mode == Port1Priority.TOUCH_P1_PHYSICAL_P2) 1 else 0
         }
-        // SWAP_PHYSICAL: second active real physical controller takes Port 0
-        if (dev == null) return 0
-        val identity = dev.descriptor?.takeIf { it.isNotBlank() } ?: "${dev.vendorId}:${dev.productId}:${dev.name}"
-        synchronized(activeControllerKeys) {
+        val identity = dev.descriptor?.takeIf { it.isNotBlank() }
+            ?: "${dev.id}:${dev.vendorId}:${dev.productId}:${dev.name}"
+        val idx = synchronized(activeControllerKeys) {
             val existing = activeControllerKeys.indexOf(identity)
-            val idx = if (existing >= 0) {
+            if (existing >= 0) {
                 existing.coerceIn(0, 1)
             } else if (activeControllerKeys.size < 2) {
                 activeControllerKeys.add(identity)
                 (activeControllerKeys.size - 1).coerceIn(0, 1)
             } else {
-                0
+                // Keep extra unknown input routing on Port 1 rather than overwriting Player 1
+                1
             }
-            return if (activeControllerKeys.size >= 2) (1 - idx) else 0
+        }
+        return when (mode) {
+            Port1Priority.PHYSICAL_1P -> idx
+            Port1Priority.PHYSICAL_P1_TOUCH_P2 -> idx
+            Port1Priority.TOUCH_P1_PHYSICAL_P2 -> 1
+            Port1Priority.SWAP_PHYSICAL -> if (activeControllerKeys.size >= 2) (1 - idx) else 0
         }
     }
 
     fun getConnectedControllers(): List<String> {
         val names = mutableListOf<String>()
+        val seenIds = mutableSetOf<Int>()
         for (id in InputDevice.getDeviceIds()) {
+            if (!seenIds.add(id)) continue
             val dev = InputDevice.getDevice(id) ?: continue
             if (isRealControllerDevice(dev)) {
-                val n = dev.name?.trim().orEmpty()
-                if (n.isNotEmpty() && n !in names) {
-                    names += n
+                val baseName = dev.name?.trim().orEmpty()
+                if (baseName.isNotEmpty()) {
+                    val sameCount = names.count { it == baseName || it.startsWith("$baseName (#") }
+                    names += if (sameCount == 0) baseName else "$baseName (#${sameCount + 1})"
                 }
             }
         }

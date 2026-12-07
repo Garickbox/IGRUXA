@@ -895,9 +895,8 @@ class MultiTouchGamepadView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val alphaInt = when {
-            editMode -> 235
-            fullPadMode -> 255
-            else -> (overlayAlpha * 255).toInt().coerceIn(50, 255)
+            editMode -> (overlayAlpha * 255).toInt().coerceIn(95, 255)
+            else -> (overlayAlpha * 255).toInt().coerceIn(55, 255)
         }
 
         if (fullPadMode) {

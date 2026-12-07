@@ -23,8 +23,7 @@ enum class AspectMode(
     RATIO_4_3("4_3", "4:3", 4f, 3f),
     RATIO_3_4("3_4", "3:4", 3f, 4f),
     RATIO_16_9("16_9", "16:9", 16f, 9f),
-    STRETCH("stretch", "Растянуть", 0f, 0f),
-    FILL("fill", "Заполнить", -1f, -1f);
+    FILL("fill", "Заполнить", 0f, 0f);
 
     fun step(delta: Int): AspectMode {
         val list = entries
@@ -33,8 +32,10 @@ enum class AspectMode(
     }
 
     companion object {
-        fun fromId(id: String?): AspectMode =
-            entries.firstOrNull { it.id == id } ?: AUTO
+        fun fromId(id: String?): AspectMode = when (id) {
+            "stretch", "fill" -> FILL
+            else -> entries.firstOrNull { it.id == id } ?: AUTO
+        }
 
         fun computeLayoutBounds(
             mode: AspectMode,
@@ -46,15 +47,7 @@ enum class AspectMode(
             if (containerW <= 0 || containerH <= 0) return containerW to containerH
             val srcAspect = if (nativeW > 0 && nativeH > 0) nativeW.toFloat() / nativeH.toFloat() else (4f / 3f)
             return when (mode) {
-                STRETCH -> containerW to containerH
-                FILL -> {
-                    val cAspect = containerW.toFloat() / containerH.toFloat()
-                    if (cAspect > srcAspect) {
-                        containerW to (containerW / srcAspect).roundToInt().coerceAtLeast(containerH)
-                    } else {
-                        (containerH * srcAspect).roundToInt().coerceAtLeast(containerW) to containerH
-                    }
-                }
+                FILL -> containerW to containerH
                 AUTO -> fitInside(containerW, containerH, srcAspect)
                 RATIO_4_3 -> fitInside(containerW, containerH, 4f / 3f)
                 RATIO_3_4 -> fitInside(containerW, containerH, 3f / 4f)
@@ -76,7 +69,7 @@ enum class AspectMode(
 /**
  * Floating "Ромашка" quick HUD triggered by OK (DPAD_CENTER / ENTER):
  *  - UP / DOWN: live-cycles Image Filter (ShaderPreset)
- *  - LEFT / RIGHT: live-cycles Screen Aspect (Авто, 4:3, 3:4, 16:9, Растянуть, Заполнить)
+ *  - LEFT / RIGHT: live-cycles Screen Aspect (Авто, 4:3, 3:4, 16:9, Заполнить)
  *  - OK or BACK: closes the HUD (or tap any petal on touch screens)
  */
 class DaisyQuickMenuOverlay(

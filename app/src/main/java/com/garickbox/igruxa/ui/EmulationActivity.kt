@@ -35,6 +35,7 @@ import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.LibretroDroid
+import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 
 class EmulationActivity : AppCompatActivity() {
@@ -73,6 +74,7 @@ class EmulationActivity : AppCompatActivity() {
 
     private lateinit var editToolbar: LinearLayout
     private lateinit var editSelectedText: TextView
+    private lateinit var editAlphaBtn: TextView
     private lateinit var pauseOverlay: FrameLayout
     private lateinit var pauseButtonsContainer: LinearLayout
     private lateinit var pauseTitleText: TextView
@@ -332,6 +334,7 @@ class EmulationActivity : AppCompatActivity() {
                     togglePs1DualShock()
                 }
                 onMenuPressed = { showPauseMenu() }
+                onEditRequested = { startEditMode() }
                 onHiddenScreenTapped = {
                     if (hideTouchWithPad) {
                         hideTouchWithPad = false
@@ -568,6 +571,12 @@ class EmulationActivity : AppCompatActivity() {
                 ps1Gamepad?.adjustSelectedScale(+0.08f)
             }
         }
+        editAlphaBtn = UiKit.makeHardwareButton(
+            this, "Прозр: ${(padAlpha * 100).roundToInt()}%",
+            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE", padH = 9, padV = 6, textSizeSp = 11f
+        ).apply {
+            setOnClickListener { cyclePadAlpha() }
+        }
         val resetBtn = UiKit.makeHardwareButton(
             this, "Сброс",
             fillHex = UiKit.SURFACE_KEY_ALT, textHex = UiKit.TEXT_MUTED, padH = 10, padV = 6, textSizeSp = 12f
@@ -595,13 +604,16 @@ class EmulationActivity : AppCompatActivity() {
         bar.addView(shrinkBtn)
         bar.addView(growBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = UiKit.dp(this@EmulationActivity, 5) })
+        bar.addView(editAlphaBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = UiKit.dp(this@EmulationActivity, 6) })
         bar.addView(resetBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@EmulationActivity, 8) })
+        ).apply { marginStart = UiKit.dp(this@EmulationActivity, 6) })
         bar.addView(flipBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = UiKit.dp(this@EmulationActivity, 6) })
+        ).apply { marginStart = UiKit.dp(this@EmulationActivity, 5) })
         bar.addView(doneBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { marginStart = UiKit.dp(this@EmulationActivity, 6) })
@@ -810,14 +822,27 @@ class EmulationActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = gap })
 
-            val vibBtn = UiKit.makeHardwareButton(this, "Виброотклик: ${hapticsLabel(hapticsLevel)}").apply {
+            val alphaAndVibRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val alphaBtn = UiKit.makeHardwareButton(
+                this, "Прозрачность: ${(padAlpha * 100).roundToInt()}%",
+                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE"
+            ).apply {
+                tag = "pad_alpha"
+                setOnClickListener {
+                    cyclePadAlpha()
+                    rebuildPauseButtons(activeRom, focusTag = "pad_alpha")
+                }
+            }
+            val vibBtn = UiKit.makeHardwareButton(this, "Вибро: ${hapticsLabel(hapticsLevel)}").apply {
                 tag = "haptics"
                 setOnClickListener {
                     cycleHaptics()
                     rebuildPauseButtons(activeRom, focusTag = "haptics")
                 }
             }
-            pauseButtonsContainer.addView(vibBtn, LinearLayout.LayoutParams(
+            alphaAndVibRow.addView(alphaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
+            alphaAndVibRow.addView(vibBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = gap })
+            pauseButtonsContainer.addView(alphaAndVibRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = gap })
         }
@@ -1178,6 +1203,19 @@ class EmulationActivity : AppCompatActivity() {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(KEY_HAPTICS_LVL, hapticsLevel).apply()
         classicGamepad?.hapticsLevel = hapticsLevel
         ps1Gamepad?.hapticsLevel = hapticsLevel
+    }
+
+    private fun cyclePadAlpha() {
+        val steps = floatArrayOf(0.25f, 0.40f, 0.55f, 0.70f, 0.85f, 1.0f)
+        val curPct = (padAlpha * 100).roundToInt()
+        val next = steps.firstOrNull { (it * 100).roundToInt() > curPct + 3 } ?: steps.first()
+        padAlpha = next
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putFloat(KEY_ALPHA, padAlpha).apply()
+        classicGamepad?.overlayAlpha = padAlpha
+        ps1Gamepad?.overlayAlpha = padAlpha
+        if (::editAlphaBtn.isInitialized) {
+            editAlphaBtn.text = "Прозр: ${(padAlpha * 100).roundToInt()}%"
+        }
     }
 
     private fun projectCurrentToTv(activeRom: RomEntry) {

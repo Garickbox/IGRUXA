@@ -43,7 +43,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val PREFS = "igruxa_catalog_prefs"
-        private const val KEY_CUSTOM_REPO = "custom_github_source"
         private const val KEY_LAST_CONSOLE = "last_selected_console"
     }
 
@@ -77,11 +76,7 @@ class MainActivity : AppCompatActivity() {
     // Console Shell library & catalog controls
     private lateinit var navMyGames: TextView
     private lateinit var navCatalog: TextView
-    private lateinit var libraryToolsBar: LinearLayout
     private lateinit var catalogBar: LinearLayout
-    private lateinit var srcGithubCatalog: TextView
-    private lateinit var srcGameRomsLive: TextView
-    private lateinit var srcCustom: TextView
     private lateinit var searchInput: EditText
     private lateinit var catalogStatusText: TextView
     private lateinit var emptyState: LinearLayout
@@ -93,58 +88,12 @@ class MainActivity : AppCompatActivity() {
 
     private var selectedConsole: ConsoleSystem? = null
     private var currentTab = MainTab.MY_GAMES
-    private var catalogSource = CatalogSource.GITHUB_CATALOG
     private var searchQuery = ""
 
     private var allLocalRoms: List<RomEntry> = emptyList()
     private var allCatalogGames: List<CatalogGame> = emptyList()
     private var downloadingId: String? = null
     private var downloadPercent: Int = 0
-
-    private val pickMultipleRomsLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (!uris.isNullOrEmpty()) {
-            val hint = selectedConsole
-            Toast.makeText(this, "Импортируем файлы...", Toast.LENGTH_SHORT).show()
-            lifecycleScope.launch {
-                val imported = withContext(Dispatchers.IO) {
-                    repo.importMultipleUris(uris, hintSystem = hint)
-                }
-                if (imported > 0) {
-                    Toast.makeText(this@MainActivity, "Добавлено игр: $imported", Toast.LENGTH_SHORT).show()
-                    switchMainTab(MainTab.MY_GAMES)
-                    refreshLibrary()
-                } else {
-                    val allowed = hint?.extensions?.joinToString(", ") { ".$it" }
-                        ?: ".nes, .md, .chd, .pbp, .cue, .bin, .zip"
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Не найдено поддерживаемых файлов ($allowed)",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
-    }
-
-    private val pickFolderLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { treeUri ->
-        if (treeUri != null) {
-            Toast.makeText(this, "Сканируем папку...", Toast.LENGTH_SHORT).show()
-            lifecycleScope.launch {
-                val imported = withContext(Dispatchers.IO) { repo.importFolderTree(treeUri) }
-                if (imported > 0) {
-                    Toast.makeText(this@MainActivity, "Импортировано из папки: $imported", Toast.LENGTH_SHORT).show()
-                    switchMainTab(MainTab.MY_GAMES)
-                    refreshLibrary()
-                } else {
-                    Toast.makeText(this@MainActivity, "В папке нет ROM/ISO/ZIP файлов", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
 
     private val pickBiosLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -210,8 +159,54 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshLibrary()
-        loadCatalog(CatalogSource.GITHUB_CATALOG)
+        loadCatalog()
         showConsolePicker()
+        handleIncomingViewIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingViewIntent(intent)
+    }
+
+    private fun handleIncomingViewIntent(srcIntent: Intent?) {
+        if (srcIntent?.action != Intent.ACTION_VIEW) return
+        val uri = srcIntent.data ?: return
+        srcIntent.action = null
+        Toast.makeText(this, "Открываем файл в IGRUXA...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) { repo.importFromViewUri(uri) }
+            res.onSuccess { outcome ->
+                when (outcome) {
+                    is RomRepository.ViewImportOutcome.BiosInstalled -> {
+                        Toast.makeText(this@MainActivity, outcome.message, Toast.LENGTH_LONG).show()
+                        enterConsoleShell(ConsoleSystem.PS1)
+                        updateConsolePickerCounts()
+                    }
+                    is RomRepository.ViewImportOutcome.Games -> {
+                        refreshLibrary()
+                        val first = outcome.entries.firstOrNull()
+                        if (first != null) {
+                            val msg = if (outcome.entries.size == 1) {
+                                "Добавлено: ${first.title} (${first.system.shortTitle})"
+                            } else {
+                                "Добавлено игр: ${outcome.entries.size} (${first.system.shortTitle})"
+                            }
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                            enterConsoleShell(first.system)
+                            switchMainTab(MainTab.MY_GAMES)
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Не удалось открыть файл: ${err.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     override fun onResume() {
@@ -313,7 +308,7 @@ class MainActivity : AppCompatActivity() {
             accentHex = UiKit.PS_INDIGO,
             badgeText = "PS1",
             title = "PLAYSTATION 1 (PSX)",
-            subtitle = "DualShock · .chd / .pbp / .cue / .zip · 28+ игр RUS и GameROMs Live"
+            subtitle = "DualShock · .chd / .pbp / .cue / .zip · 28 игр в каталоге"
         ) { enterConsoleShell(ConsoleSystem.PS1) }
         ps1CardMeta = ps1Meta
         content.addView(ps1Card, cardMarginParams())
@@ -592,65 +587,12 @@ class MainActivity : AppCompatActivity() {
         })
         shell.addView(mainTabsRow)
 
-        // Library import toolbar (+ Файл, + Папка, + URL)
-        libraryToolsBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, UiKit.dp(this@MainActivity, 8), 0, UiKit.dp(this@MainActivity, 6))
-        }
-        val addFilesBtn = UiKit.makeHardwareButton(
-            this, "+ Файл / ZIP",
-            fillHex = "#241416", strokeHex = UiKit.NES_RED, textHex = "#FCA5A5",
-            textSizeSp = 12f, padV = 8
-        ).apply {
-            setOnClickListener { pickMultipleRomsLauncher.launch(arrayOf("*/*")) }
-        }
-        val addFolderBtn = UiKit.makeHardwareButton(
-            this, "+ Папка",
-            fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN,
-            textSizeSp = 12f, padV = 8
-        ).apply {
-            setOnClickListener { pickFolderLauncher.launch(null) }
-        }
-        val addUrlBtn = UiKit.makeHardwareButton(
-            this, "+ Ссылка URL",
-            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE",
-            textSizeSp = 12f, padV = 8
-        ).apply {
-            setOnClickListener { promptDirectUrlDownload() }
-        }
-        libraryToolsBar.addView(addFilesBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
-        libraryToolsBar.addView(addFolderBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 6)
-        })
-        libraryToolsBar.addView(addUrlBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 6)
-        })
-        shell.addView(libraryToolsBar)
-
-        // Catalog sub-controls
+        // Catalog sub-controls (search + status, no redundant 3rd source tab row)
         catalogBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(0, UiKit.dp(this@MainActivity, 8), 0, UiKit.dp(this@MainActivity, 4))
         }
-        val srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        srcGithubCatalog = UiKit.makeHardwareButton(this, "Каталог IGRUXA", textSizeSp = 11f, padH = 8, padV = 7).apply {
-            setOnClickListener { loadCatalog(CatalogSource.GITHUB_CATALOG) }
-        }
-        srcGameRomsLive = UiKit.makeHardwareButton(this, "GameROMs PS1 Live", textSizeSp = 11f, padH = 8, padV = 7).apply {
-            setOnClickListener { loadCatalog(CatalogSource.GAMEROMS_PS1) }
-        }
-        srcCustom = UiKit.makeHardwareButton(this, "Свой репо", textSizeSp = 11f, padH = 8, padV = 7).apply {
-            setOnClickListener { promptCustomRepo() }
-        }
-        srcRow.addView(srcGithubCatalog, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
-        srcRow.addView(srcGameRomsLive, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 5)
-        })
-        srcRow.addView(srcCustom, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 5)
-        })
-        catalogBar.addView(srcRow)
 
         searchInput = EditText(this).apply {
             hint = "Поиск игры по названию или жанру..."
@@ -671,7 +613,7 @@ class MainActivity : AppCompatActivity() {
         }
         catalogBar.addView(searchInput, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = UiKit.dp(this@MainActivity, 7) })
+        ))
 
         catalogStatusText = TextView(this).apply {
             text = ""
@@ -694,7 +636,7 @@ class MainActivity : AppCompatActivity() {
                 setTypeface(null, Typeface.BOLD)
             })
             emptyStateDesc = TextView(context).apply {
-                text = "Добавь свои файлы кнопками выше или скачай в один клик из «КАТАЛОГ ИГР» — всё хранится только на телефоне."
+                text = "Открой «КАТАЛОГ ИГР» и скачай игру в один клик, либо открой ROM/ZIP-файл (.nes, .md, .gen, .chd, .pbp, .cue, .zip) из проводника — он сразу добавится в список."
                 setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
                 textSize = 13f
                 setPadding(0, UiKit.dp(context, 6), 0, UiKit.dp(context, 14))
@@ -769,13 +711,9 @@ class MainActivity : AppCompatActivity() {
             ConsoleSystem.PS1 -> "Поиск PS1: Tekken 3, Resident Evil, Silent Hill, Diablo..."
         }
         emptyStateDesc.text = when (system) {
-            ConsoleSystem.PS1 -> "Добавь .chd, .pbp, .cue/.bin, .iso или .zip архив с игрой PS1, либо открой «КАТАЛОГ ИГР» / GameROMs PS1 Live."
-            else -> "Добавь ROM/ZIP с телефона кнопками выше, либо открой «КАТАЛОГ ИГР» и скачай любую игру в один клик."
-        }
-
-        // Reset catalog source to unified JSON when moving out of GameROMs PS1 Live onto NES/Sega
-        if (system != ConsoleSystem.PS1 && catalogSource == CatalogSource.GAMEROMS_PS1) {
-            loadCatalog(CatalogSource.GITHUB_CATALOG)
+            ConsoleSystem.PS1 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS1 в один клик, либо открой файл (.chd, .pbp, .cue, .bin, .iso, .zip) из проводника — он сразу добавится в список."
+            ConsoleSystem.SEGA_MD -> "Открой «КАТАЛОГ ИГР» и скачай игру Sega в один клик, либо открой файл (.md, .gen, .smd, .bin, .zip) из проводника — он сразу добавится в список."
+            ConsoleSystem.NES -> "Открой «КАТАЛОГ ИГР» и скачай игру Dendy в один клик, либо открой файл (.nes, .fds, .zip) из проводника — он сразу добавится в список."
         }
 
         updateShellHeaderAndControllers()
@@ -823,11 +761,9 @@ class MainActivity : AppCompatActivity() {
                 dualShockBtn, ds,
                 accentFill = "#1E1B4B", accentStroke = UiKit.PS_INDIGO, accentText = "#E0E7FF"
             )
-            srcGameRomsLive.visibility = View.VISIBLE
         } else {
             shellBiosBtn.visibility = View.GONE
             dualShockBtn.visibility = View.GONE
-            srcGameRomsLive.visibility = View.GONE
         }
 
         val priority = HardwareControllerConfig.getPort1Priority(this)
@@ -848,13 +784,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchMainTab(tab: MainTab) {
         currentTab = tab
-        libraryToolsBar.visibility = if (tab == MainTab.MY_GAMES) View.VISIBLE else View.GONE
         catalogBar.visibility = if (tab == MainTab.CATALOG) View.VISIBLE else View.GONE
         recyclerView.adapter = if (tab == MainTab.MY_GAMES) localAdapter else catalogAdapter
         updateNavStyles()
         renderActiveList()
         if (tab == MainTab.CATALOG && allCatalogGames.isEmpty()) {
-            loadCatalog(catalogSource)
+            loadCatalog()
         }
     }
 
@@ -875,10 +810,6 @@ class MainActivity : AppCompatActivity() {
             accentFill = UiKit.SURFACE_KEY, accentStroke = activeStroke, accentText = UiKit.TEXT_MAIN,
             idleFill = UiKit.SURFACE_KEY_ALT, idleStroke = UiKit.SURFACE_KEY_ALT
         )
-
-        UiKit.styleHardwareButton(srcGithubCatalog, catalogSource == CatalogSource.GITHUB_CATALOG, "#2A2010", UiKit.AMBER, "#FDE68A")
-        UiKit.styleHardwareButton(srcGameRomsLive, catalogSource == CatalogSource.GAMEROMS_PS1, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
-        UiKit.styleHardwareButton(srcCustom, catalogSource == CatalogSource.CUSTOM, "#1F1B2E", "#8B5CF6", "#DDD6FE")
     }
 
     private fun refreshLibrary() {
@@ -888,16 +819,12 @@ class MainActivity : AppCompatActivity() {
         renderActiveList()
     }
 
-    private fun loadCatalog(source: CatalogSource) {
-        catalogSource = source
-        updateNavStyles()
+    private fun loadCatalog() {
         if (::catalogStatusText.isInitialized) {
-            catalogStatusText.text = "Загружаем (${source.label})..."
+            catalogStatusText.text = "Загружаем каталог..."
         }
-        val customSpec = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_CUSTOM_REPO, null)
-
         lifecycleScope.launch {
-            val res = GameCatalogClient.fetchCatalog(this@MainActivity, source, customSpec)
+            val res = GameCatalogClient.fetchCatalog(this@MainActivity, CatalogSource.GITHUB_CATALOG, null)
             res.onSuccess { list ->
                 allCatalogGames = list
                 updateConsolePickerCounts()
@@ -915,60 +842,6 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "Ошибка: ${err.message}", Toast.LENGTH_LONG).show()
             }
         }
-    }
-
-    private fun promptCustomRepo() {
-        val current = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_CUSTOM_REPO, "Garickbox/IGRUXA")
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT
-            setText(current)
-            hint = "owner/repo, gameroms.ru или https://.../games.json"
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Свой источник ROM на GitHub / URL")
-            .setMessage("Укажи репозиторий (например user/my-roms), gameroms.ru/platforms/ps1 или прямую ссылку на games.json:")
-            .setView(input)
-            .setPositiveButton("Загрузить") { _, _ ->
-                val spec = input.text.toString().trim()
-                if (spec.isNotEmpty()) {
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_CUSTOM_REPO, spec).apply()
-                    loadCatalog(CatalogSource.CUSTOM)
-                }
-            }
-            .setNegativeButton("Отмена", null)
-            .show()
-    }
-
-    private fun promptDirectUrlDownload() {
-        val sys = selectedConsole ?: ConsoleSystem.NES
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
-            hint = "https://.../game.zip (или .nes, .md, .chd, .pbp, BIOS .bin)"
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Скачать по прямой ссылке (${sys.displayName})")
-            .setMessage("Файл скачается сразу в память телефона и появится в «МОИ ИГРЫ»:")
-            .setView(input)
-            .setPositiveButton("Скачать") { _, _ ->
-                val url = input.text.toString().trim()
-                if (url.isEmpty()) return@setPositiveButton
-                val name = url.substringAfterLast('/').substringBefore('?').ifBlank { "download.zip" }
-                val fakeCatalogItem = CatalogGame(
-                    id = "url_${System.currentTimeMillis()}",
-                    title = name.substringBeforeLast('.').replace('_', ' '),
-                    system = sys,
-                    category = if ("scph" in name.lowercase() || "bios" in name.lowercase()) "bios" else "game",
-                    genre = "Прямая ссылка",
-                    sizeBytes = 0L,
-                    description = url,
-                    fileName = name,
-                    downloadUrl = url
-                )
-                switchMainTab(MainTab.CATALOG)
-                handleCatalogAction(fakeCatalogItem, toTv = false)
-            }
-            .setNegativeButton("Отмена", null)
-            .show()
     }
 
     private fun showPs1BiosDialog() {

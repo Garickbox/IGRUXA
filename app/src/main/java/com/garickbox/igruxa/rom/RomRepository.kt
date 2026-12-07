@@ -121,9 +121,66 @@ class RomRepository(private val context: Context) {
         }
     }
 
+    sealed class ViewImportOutcome {
+        data class Games(val entries: List<RomEntry>) : ViewImportOutcome()
+        data class BiosInstalled(val message: String) : ViewImportOutcome()
+    }
+
     fun importFromUri(uri: Uri): Result<RomEntry> = runCatching {
         importMultipleOrPs1(listOf(uri)).firstOrNull()
             ?: error("Не найдено поддерживаемых ROM-файлов")
+    }
+
+    fun importFromViewUri(uri: Uri): Result<ViewImportOutcome> = runCatching {
+        val displayName = sanitizeFileName(resolveDisplayName(uri) ?: "game.bin")
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        val declaredSize = resolveSizeBytes(uri)
+
+        if (ext != "zip" && ext !in ConsoleSystem.PS1.extensions && ConsoleSystem.fromExtension(ext, declaredSize) == null) {
+            if (!((ext == "bin" || ext == "rom") && (declaredSize == 524288L || declaredSize == 4194304L))) {
+                error("Формат .$ext не поддерживается")
+            }
+        }
+
+        if (ext == "zip") {
+            val entries = importSingleUri(uri, hintSystem = null)
+            return@runCatching ViewImportOutcome.Games(entries)
+        }
+
+        if (ext in ConsoleSystem.PS1.extensions || (ext == "bin" && declaredSize > 8L * 1024L * 1024L)) {
+            val entries = importSingleUri(uri, hintSystem = ConsoleSystem.PS1)
+            return@runCatching ViewImportOutcome.Games(entries)
+        }
+
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Не удалось прочитать файл")
+        if (bytes.isEmpty()) error("Файл пуст")
+
+        if ((ext == "bin" || ext == "rom") && (bytes.size == 524288 || bytes.size == 4194304)) {
+            if (BiosManager.inspectBiosBytes(bytes, displayName) != null) {
+                val installed = BiosManager.installBiosBytes(context, bytes, displayName).getOrThrow()
+                return@runCatching ViewImportOutcome.BiosInstalled(
+                    "Установлен BIOS: ${installed.canonicalName} (${installed.regionLabel})"
+                )
+            }
+        }
+
+        val system = ConsoleSystem.fromExtension(ext, bytes.size.toLong())
+            ?: error("Неподдерживаемый формат .$ext")
+        if (system == ConsoleSystem.PS1) {
+            val id = "ps1_" + UUID.randomUUID().toString().take(8)
+            val gameDir = File(romsDir, id).apply { mkdirs() }
+            val entry = try {
+                File(gameDir, displayName).writeBytes(bytes)
+                finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName)
+            } catch (t: Throwable) {
+                gameDir.deleteRecursively()
+                throw t
+            }
+            return@runCatching ViewImportOutcome.Games(listOf(entry))
+        }
+        val imported = persistCartridgeBatch(listOf(Triple(displayName, bytes, system)))
+        ViewImportOutcome.Games(imported)
     }
 
     fun importBytes(fileName: String, bytes: ByteArray): Result<RomEntry> = runCatching {
@@ -200,7 +257,11 @@ class RomRepository(private val context: Context) {
             }
         }
 
-        if (hintSystem == ConsoleSystem.PS1 || ext in ConsoleSystem.PS1.extensions) {
+        val declaredSize = resolveSizeBytes(uri)
+        if (hintSystem == ConsoleSystem.PS1 ||
+            ext in ConsoleSystem.PS1.extensions ||
+            (ext == "bin" && declaredSize > 8L * 1024L * 1024L)
+        ) {
             val id = "ps1_" + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
             return try {
@@ -683,6 +744,24 @@ class RomRepository(private val context: Context) {
             }
         }
         return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    private fun resolveSizeBytes(uri: Uri): Long {
+        if (uri.scheme == "file") {
+            uri.path?.let { p ->
+                val f = File(p)
+                if (f.exists()) return f.length()
+            }
+        }
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                val col = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (col >= 0 && cursor.moveToFirst() && !cursor.isNull(col)) {
+                    return cursor.getLong(col)
+                }
+            }
+        }
+        return 0L
     }
 
     private fun sanitizeFileName(raw: String): String =

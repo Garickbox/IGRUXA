@@ -45,6 +45,62 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.nes" />
+                <data android:pathPattern=".*\\.NES" />
+                <data android:pathPattern=".*\\.fds" />
+                <data android:pathPattern=".*\\.unf" />
+                <data android:pathPattern=".*\\.unif" />
+                <data android:pathPattern=".*\\.md" />
+                <data android:pathPattern=".*\\.MD" />
+                <data android:pathPattern=".*\\.gen" />
+                <data android:pathPattern=".*\\.GEN" />
+                <data android:pathPattern=".*\\.smd" />
+                <data android:pathPattern=".*\\.SMD" />
+                <data android:pathPattern=".*\\.sms" />
+                <data android:pathPattern=".*\\.gg" />
+                <data android:pathPattern=".*\\.sg" />
+                <data android:pathPattern=".*\\.bin" />
+                <data android:pathPattern=".*\\.BIN" />
+                <data android:pathPattern=".*\\.chd" />
+                <data android:pathPattern=".*\\.CHD" />
+                <data android:pathPattern=".*\\.pbp" />
+                <data android:pathPattern=".*\\.PBP" />
+                <data android:pathPattern=".*\\.cue" />
+                <data android:pathPattern=".*\\.CUE" />
+                <data android:pathPattern=".*\\.iso" />
+                <data android:pathPattern=".*\\.ISO" />
+                <data android:pathPattern=".*\\.img" />
+                <data android:pathPattern=".*\\.IMG" />
+                <data android:pathPattern=".*\\.ccd" />
+                <data android:pathPattern=".*\\.m3u" />
+                <data android:pathPattern=".*\\.M3U" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\.ZIP" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/x-nes-rom" />
+                <data android:mimeType="application/x-genesis-rom" />
+                <data android:mimeType="application/x-sega-cd-rom" />
+                <data android:mimeType="application/x-cd-image" />
+                <data android:mimeType="application/x-iso9660-image" />
+                <data android:mimeType="application/x-cue" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
 
         <activity

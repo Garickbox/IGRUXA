@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
@@ -11,6 +12,8 @@ import android.graphics.RectF
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
+import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -20,7 +23,10 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-class Ps1MultiTouchGamepadView(context: Context) : View(context) {
+class Ps1MultiTouchGamepadView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : View(context, attrs) {
 
     enum class ZoneId(
         val label: String,
@@ -28,23 +34,25 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         val defaultNy: Float,
         val baseRadiusFraction: Float
     ) {
-        DPAD("D-PAD", 0.14f, 0.56f, 0.125f),
-        LEFT_STICK("L-STICK", 0.28f, 0.78f, 0.088f),
-        RIGHT_STICK("R-STICK", 0.72f, 0.78f, 0.088f),
-        FACE("△ ○ ✕ □", 0.86f, 0.56f, 0.125f),
-        L1("L1", 0.10f, 0.21f, 0.056f),
-        L2("L2", 0.22f, 0.15f, 0.056f),
-        R1("R1", 0.90f, 0.21f, 0.056f),
-        R2("R2", 0.78f, 0.15f, 0.056f),
-        SELECT("SELECT", 0.37f, 0.11f, 0.048f),
+        DPAD("D-PAD", 0.14f, 0.57f, 0.125f),
+        LEFT_STICK("L-STICK", 0.29f, 0.79f, 0.088f),
+        RIGHT_STICK("R-STICK", 0.71f, 0.79f, 0.088f),
+        FACE("△ ○ ✕ □", 0.86f, 0.57f, 0.125f),
+        L1("L1", 0.10f, 0.22f, 0.056f),
+        L2("L2", 0.22f, 0.16f, 0.056f),
+        R1("R1", 0.90f, 0.22f, 0.056f),
+        R2("R2", 0.78f, 0.16f, 0.056f),
+        SELECT("SELECT", 0.36f, 0.11f, 0.048f),
         ANALOG("ANALOG", 0.50f, 0.11f, 0.046f),
-        START("START", 0.63f, 0.11f, 0.048f),
-        MENU("МЕНЮ", 0.50f, 0.21f, 0.042f)
+        START("START", 0.64f, 0.11f, 0.048f),
+        MENU("МЕНЮ", 0.42f, 0.22f, 0.042f),
+        EDIT("МАКЕТ", 0.58f, 0.22f, 0.042f)
     }
 
     var onButtonsChanged: ((mask: Int) -> Unit)? = null
     var onAnalogChanged: ((lx: Float, ly: Float, rx: Float, ry: Float) -> Unit)? = null
     var onMenuPressed: (() -> Unit)? = null
+    var onEditRequested: (() -> Unit)? = null
     var onAnalogTogglePressed: (() -> Unit)? = null
     var onHiddenScreenTapped: (() -> Unit)? = null
     var onEditSelectionChanged: ((label: String, scale: Float) -> Unit)? = null
@@ -58,9 +66,9 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
             invalidate()
         }
 
-    var overlayAlpha: Float = 0.85f
+    var overlayAlpha: Float = 0.78f
         set(value) {
-            field = value.coerceIn(0.2f, 1f)
+            field = value.coerceIn(0.25f, 1.0f)
             invalidate()
         }
 
@@ -97,8 +105,10 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
     private val activePointerZones = mutableMapOf<Int, Pair<ZoneId, Int>>()
     private var dragZone: ZoneId? = null
     private var selectedEditZone: ZoneId = ZoneId.DPAD
-    private var dragLastX = 0f
-    private var dragLastY = 0f
+    private var dragOffsetX = 0f
+    private var dragOffsetY = 0f
+    private var pinchStartDist = 0f
+    private var pinchStartScale = 1f
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -107,9 +117,32 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(45, 148, 163, 184)
+        strokeWidth = 1.5f
+    }
+    private val editRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F59E0B")
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+        pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+    }
+    private val editHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#94A3B8")
+        textAlign = Paint.Align.CENTER
+    }
+    private val reticleRect = RectF()
+    private val trianglePath = Path()
 
-    @Suppress("DEPRECATION")
-    private val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    private val vibrator: Vibrator? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }.getOrNull()
 
     init {
         isFocusable = false
@@ -117,9 +150,21 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         loadLayout()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (!editMode) {
+            loadLayout()
+        }
+    }
+
+    private fun orientPrefix(): String =
+        if (height > width * 0.92f) "port_" else "land_"
+
     fun enterEditMode() {
         editMode = true
         resetInputState()
+        dragZone = null
+        pinchStartDist = 0f
         selectedEditZone = ZoneId.DPAD
         onEditSelectionChanged?.invoke(selectedEditZone.label, scales[selectedEditZone] ?: 1.0f)
         invalidate()
@@ -129,6 +174,7 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         if (save) saveLayout() else loadLayout()
         editMode = false
         dragZone = null
+        pinchStartDist = 0f
         invalidate()
     }
 
@@ -137,12 +183,23 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         val cur = scales[z] ?: 1.0f
         val next = (cur + delta).coerceIn(0.65f, 1.55f)
         scales[z] = next
+        saveLayout()
         onEditSelectionChanged?.invoke(z.label, next)
         invalidate()
     }
 
     fun resetCustomLayout() {
-        prefs.edit().clear().apply()
+        val prefix = orientPrefix()
+        val e = prefs.edit()
+        ZoneId.entries.forEach { z ->
+            e.remove("$prefix${z.name}_x")
+            e.remove("$prefix${z.name}_y")
+            e.remove("$prefix${z.name}_s")
+            e.remove("${z.name}_x")
+            e.remove("${z.name}_y")
+            e.remove("${z.name}_s")
+        }
+        e.apply()
         loadLayout()
         onEditSelectionChanged?.invoke(selectedEditZone.label, scales[selectedEditZone] ?: 1.0f)
     }
@@ -161,10 +218,16 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
     }
 
     fun loadLayout() {
+        val prefix = orientPrefix()
+        val isPortrait = height > width * 0.92f
         ZoneId.entries.forEach { z ->
-            val nx = prefs.getFloat("${z.name}_x", z.defaultNx).coerceIn(0.05f, 0.95f)
-            val ny = prefs.getFloat("${z.name}_y", z.defaultNy).coerceIn(0.06f, 0.94f)
-            val sc = prefs.getFloat("${z.name}_s", 1.0f).coerceIn(0.65f, 1.55f)
+            val fallbackNx = z.defaultNx
+            val fallbackNy = if (isPortrait) (0.12f + z.defaultNy * 0.80f).coerceIn(0.08f, 0.92f) else z.defaultNy
+            val hasScoped = prefs.contains("$prefix${z.name}_x")
+            val keyBase = if (hasScoped) "$prefix${z.name}" else z.name
+            val nx = prefs.getFloat("${keyBase}_x", fallbackNx).coerceIn(0.05f, 0.95f)
+            val ny = prefs.getFloat("${keyBase}_y", fallbackNy).coerceIn(0.06f, 0.94f)
+            val sc = prefs.getFloat("${keyBase}_s", 1.0f).coerceIn(0.65f, 1.55f)
             centers[z] = PointF(nx, ny)
             scales[z] = sc
         }
@@ -172,13 +235,14 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
     }
 
     fun saveLayout() {
+        val prefix = orientPrefix()
         val e = prefs.edit()
         ZoneId.entries.forEach { z ->
             centers[z]?.let {
-                e.putFloat("${z.name}_x", it.x)
-                e.putFloat("${z.name}_y", it.y)
+                e.putFloat("$prefix${z.name}_x", it.x)
+                e.putFloat("$prefix${z.name}_y", it.y)
             }
-            e.putFloat("${z.name}_s", scales[z] ?: 1.0f)
+            e.putFloat("$prefix${z.name}_s", scales[z] ?: 1.0f)
         }
         e.apply()
     }
@@ -193,19 +257,40 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         return ref * z.baseRadiusFraction * (scales[z] ?: 1.0f) * 1.45f
     }
 
+    private fun isShoulderZone(z: ZoneId): Boolean =
+        z == ZoneId.L1 || z == ZoneId.L2 || z == ZoneId.R1 || z == ZoneId.R2
+
+    private fun isPillZone(z: ZoneId): Boolean =
+        z == ZoneId.SELECT || z == ZoneId.ANALOG || z == ZoneId.START || z == ZoneId.MENU || z == ZoneId.EDIT
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
-        val alphaInt = (overlayAlpha * 255).toInt().coerceIn(40, 255)
+        val alphaInt = when {
+            editMode -> (overlayAlpha * 255).toInt().coerceIn(95, 255)
+            else -> (overlayAlpha * 255).toInt().coerceIn(55, 255)
+        }
 
-        statusBanner?.takeIf { it.isNotBlank() }?.let { banner ->
-            textPaint.color = Color.argb(190, 148, 163, 184)
-            textPaint.textSize = min(width, height) * 0.025f
-            canvas.drawText(banner, width / 2f, height * 0.045f, textPaint)
+        if (editMode) {
+            drawAlignmentGrid(canvas)
+            editHintPaint.textSize = (min(width, height) * 0.030f).coerceIn(18f, 28f)
+            editHintPaint.alpha = 215
+            canvas.drawText(
+                "ТЯНИ ЛЮБУЮ КНОПКУ ПАЛЬЦЕМ · ДВА ПАЛЬЦА — РАЗМЕР",
+                width * 0.5f,
+                height * 0.34f,
+                editHintPaint
+            )
+        } else {
+            statusBanner?.takeIf { it.isNotBlank() }?.let { banner ->
+                textPaint.color = Color.argb(190, 148, 163, 184)
+                textPaint.textSize = min(width, height) * 0.025f
+                canvas.drawText(banner, width / 2f, height - 18f, textPaint)
+            }
         }
 
         if (hideTouchControls && !editMode) {
-            drawPillButton(canvas, ZoneId.MENU, "МЕНЮ", false, "#6366F1", alphaInt)
+            drawPillButton(canvas, ZoneId.MENU, "МЕНЮ", false, "#0EA5E9", alphaInt)
             return
         }
 
@@ -221,15 +306,47 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         drawShoulder(canvas, ZoneId.R2, "R2", Ps1Buttons.BIT_R2, alphaInt)
         drawPillButton(canvas, ZoneId.SELECT, "SELECT", (currentMask and Ps1Buttons.BIT_SELECT) != 0, "#334155", alphaInt)
         drawPillButton(canvas, ZoneId.ANALOG, if (analogVisible) "ANALOG" else "DIGI", analogVisible, "#6366F1", alphaInt)
-        drawPillButton(canvas, ZoneId.START, "START", (currentMask and Ps1Buttons.BIT_START) != 0, "#334155", alphaInt)
-        drawPillButton(canvas, ZoneId.MENU, "МЕНЮ", false, "#0EA5E9", alphaInt)
+        drawPillButton(canvas, ZoneId.START, "START", (currentMask and Ps1Buttons.BIT_START) != 0, "#10B981", alphaInt)
+        drawPillButton(canvas, ZoneId.MENU, "МЕНЮ", false, "#F59E0B", alphaInt)
+        drawPillButton(canvas, ZoneId.EDIT, "МАКЕТ", editMode, "#38BDF8", alphaInt)
 
         if (editMode) {
-            val c = zoneCenterPx(selectedEditZone)
-            val r = zoneRadiusPx(selectedEditZone)
-            strokePaint.color = Color.parseColor("#F59E0B")
-            strokePaint.strokeWidth = 4f
-            canvas.drawCircle(c.x, c.y, r + 6f, strokePaint)
+            drawSelectionReticle(canvas, selectedEditZone)
+        }
+    }
+
+    private fun drawAlignmentGrid(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        for (c in 1 until 8) {
+            val x = w * c / 8f
+            canvas.drawLine(x, 0f, x, h, gridPaint)
+        }
+        for (r in 1 until 5) {
+            val y = h * r / 5f
+            canvas.drawLine(0f, y, w, y, gridPaint)
+        }
+    }
+
+    private fun drawSelectionReticle(canvas: Canvas, zone: ZoneId) {
+        val c = zoneCenterPx(zone)
+        val r = zoneRadiusPx(zone)
+        when {
+            isShoulderZone(zone) -> {
+                val hw = r * 1.24f
+                val hh = r * 0.62f
+                reticleRect.set(c.x - hw, c.y - hh, c.x + hw, c.y + hh)
+                canvas.drawRoundRect(reticleRect, r * 0.40f, r * 0.40f, editRingPaint)
+            }
+            isPillZone(zone) -> {
+                val hw = r * 1.44f
+                val hh = r * 0.58f
+                reticleRect.set(c.x - hw, c.y - hh, c.x + hw, c.y + hh)
+                canvas.drawRoundRect(reticleRect, hh, hh, editRingPaint)
+            }
+            else -> {
+                canvas.drawCircle(c.x, c.y, r * 1.14f, editRingPaint)
+            }
         }
     }
 
@@ -249,7 +366,7 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
             Quad(arm, 0f, Ps1Buttons.BIT_RIGHT, "▶")
         )
         for (d in dirs) {
-            val pressed = (currentMask and d.bit) != 0
+            val pressed = !editMode && (currentMask and d.bit) != 0
             bgPaint.color = Color.argb(
                 if (pressed) alphaInt else (alphaInt * 0.72f).toInt(),
                 if (pressed) 99 else 30,
@@ -286,7 +403,7 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         color: Int,
         alphaInt: Int
     ) {
-        val pressed = (currentMask and bit) != 0
+        val pressed = !editMode && (currentMask and bit) != 0
         bgPaint.color = Color.argb(if (pressed) alphaInt else (alphaInt * 0.75f).toInt(), 24, 30, 48)
         canvas.drawCircle(cx, cy, radius, bgPaint)
         strokePaint.color = Color.argb(alphaInt, Color.red(color), Color.green(color), Color.blue(color))
@@ -303,13 +420,12 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
                 canvas.drawLine(cx + s, cy - s, cx - s, cy + s, symbolPaint)
             }
             "T" -> {
-                val p = Path().apply {
-                    moveTo(cx, cy - s)
-                    lineTo(cx + s, cy + s * 0.85f)
-                    lineTo(cx - s, cy + s * 0.85f)
-                    close()
-                }
-                canvas.drawPath(p, symbolPaint)
+                trianglePath.reset()
+                trianglePath.moveTo(cx, cy - s)
+                trianglePath.lineTo(cx + s, cy + s * 0.85f)
+                trianglePath.lineTo(cx - s, cy + s * 0.85f)
+                trianglePath.close()
+                canvas.drawPath(trianglePath, symbolPaint)
             }
         }
     }
@@ -334,7 +450,7 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         val c = zoneCenterPx(zone)
         val r = zoneRadiusPx(zone)
         val rect = RectF(c.x - r * 1.15f, c.y - r * 0.52f, c.x + r * 1.15f, c.y + r * 0.52f)
-        val pressed = (currentMask and bit) != 0
+        val pressed = !editMode && (currentMask and bit) != 0
         bgPaint.color = Color.argb(
             if (pressed) alphaInt else (alphaInt * 0.72f).toInt(),
             if (pressed) 99 else 24,
@@ -405,6 +521,11 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
                     onMenuPressed?.invoke()
                     return true
                 }
+                if (hit == ZoneId.EDIT) {
+                    pulseHaptic()
+                    onEditRequested?.invoke()
+                    return true
+                }
                 if (hit == ZoneId.ANALOG) {
                     pulseHaptic()
                     onAnalogTogglePressed?.invoke()
@@ -455,51 +576,108 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
     }
 
     private fun handleEditTouch(event: MotionEvent): Boolean {
+        val w = max(width, 1).toFloat()
+        val h = max(height, 1).toFloat()
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val hit = hitTestZone(event.x, event.y)
                 if (hit != null) {
                     dragZone = hit
                     selectedEditZone = hit
+                    val pos = zoneCenterPx(hit)
+                    dragOffsetX = pos.x - event.x
+                    dragOffsetY = pos.y - event.y
+                    pulseHaptic()
                     onEditSelectionChanged?.invoke(hit.label, scales[hit] ?: 1.0f)
+                    invalidate()
                 }
-                dragLastX = event.x
-                dragLastY = event.y
-                invalidate()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount >= 2) {
+                    pinchStartDist = hypot(
+                        event.getX(1) - event.getX(0),
+                        event.getY(1) - event.getY(0)
+                    ).coerceAtLeast(20f)
+                    pinchStartScale = scales[selectedEditZone] ?: 1.0f
+                    dragZone = null
+                }
             }
             MotionEvent.ACTION_MOVE -> {
-                val z = dragZone ?: return true
-                val dx = (event.x - dragLastX) / max(width, 1)
-                val dy = (event.y - dragLastY) / max(height, 1)
-                val cur = centers[z] ?: PointF(z.defaultNx, z.defaultNy)
-                centers[z] = PointF((cur.x + dx).coerceIn(0.05f, 0.95f), (cur.y + dy).coerceIn(0.06f, 0.94f))
-                dragLastX = event.x
-                dragLastY = event.y
-                invalidate()
+                if (event.pointerCount >= 2 && pinchStartDist > 0f) {
+                    val dist = hypot(
+                        event.getX(1) - event.getX(0),
+                        event.getY(1) - event.getY(0)
+                    )
+                    val ratio = dist / pinchStartDist
+                    val nextScale = (pinchStartScale * ratio).coerceIn(0.65f, 1.55f)
+                    scales[selectedEditZone] = nextScale
+                    onEditSelectionChanged?.invoke(selectedEditZone.label, nextScale)
+                    invalidate()
+                } else {
+                    val z = dragZone ?: return true
+                    val nx = ((event.x + dragOffsetX) / w).coerceIn(0.05f, 0.95f)
+                    val ny = ((event.y + dragOffsetY) / h).coerceIn(0.06f, 0.94f)
+                    centers[z] = PointF(nx, ny)
+                    invalidate()
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (dragZone != null) saveLayout()
+                if (dragZone != null || pinchStartDist > 0f) saveLayout()
                 dragZone = null
+                pinchStartDist = 0f
             }
         }
         return true
     }
 
     private fun hitTestZone(x: Float, y: Float): ZoneId? {
-        val candidates = if (analogVisible || editMode) {
-            ZoneId.entries
-        } else {
-            ZoneId.entries.filter { it != ZoneId.LEFT_STICK && it != ZoneId.RIGHT_STICK }
+        val ordered = buildList {
+            // Check compact pills & shoulders first so large D-pad/Face clusters don't shadow them
+            add(ZoneId.MENU)
+            add(ZoneId.EDIT)
+            add(ZoneId.SELECT)
+            add(ZoneId.ANALOG)
+            add(ZoneId.START)
+            add(ZoneId.L1)
+            add(ZoneId.L2)
+            add(ZoneId.R1)
+            add(ZoneId.R2)
+            if (analogVisible || editMode) {
+                add(ZoneId.LEFT_STICK)
+                add(ZoneId.RIGHT_STICK)
+            }
+            add(ZoneId.DPAD)
+            add(ZoneId.FACE)
         }
         var best: ZoneId? = null
         var bestDist = Float.MAX_VALUE
-        for (z in candidates) {
+        for (z in ordered) {
             val c = zoneCenterPx(z)
-            val r = zoneRadiusPx(z) * 1.25f
-            val dist = hypot(x - c.x, y - c.y)
-            if (dist <= r && dist < bestDist) {
-                bestDist = dist
-                best = z
+            val r = zoneRadiusPx(z)
+            val hit = when {
+                isShoulderZone(z) -> {
+                    val hw = r * (if (editMode) 1.38f else 1.28f)
+                    val hh = r * (if (editMode) 0.85f else 0.72f)
+                    abs(x - c.x) <= hw && abs(y - c.y) <= hh
+                }
+                isPillZone(z) -> {
+                    val hw = r * (if (editMode) 1.55f else 1.45f)
+                    val hh = r * (if (editMode) 0.85f else 0.72f)
+                    abs(x - c.x) <= hw && abs(y - c.y) <= hh
+                }
+                else -> {
+                    hypot(x - c.x, y - c.y) <= r * 1.22f
+                }
+            }
+            if (hit) {
+                // Immediately prioritize rectangular pills/shoulders if inside their bounds
+                if (isPillZone(z) || isShoulderZone(z)) return z
+                val dist = hypot(x - c.x, y - c.y)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    best = z
+                }
             }
         }
         return best
@@ -580,9 +758,9 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
         if (hapticsLevel <= 0) return
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         val amp = when (hapticsLevel) {
-            1 -> 35
-            2 -> 75
-            else -> 130
+            1 -> 90
+            2 -> 170
+            else -> 240
         }
         val dur = when (hapticsLevel) {
             1 -> 10L
@@ -590,7 +768,11 @@ class Ps1MultiTouchGamepadView(context: Context) : View(context) {
             else -> 20L
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(dur, amp)) }
+            val vib = vibrator ?: return
+            runCatching {
+                val finalAmp = if (vib.hasAmplitudeControl()) amp else VibrationEffect.DEFAULT_AMPLITUDE
+                vib.vibrate(VibrationEffect.createOneShot(dur, finalAmp))
+            }
         }
     }
 
