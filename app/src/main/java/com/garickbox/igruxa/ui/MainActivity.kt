@@ -362,13 +362,13 @@ class MainActivity : AppCompatActivity() {
         }
         utilBtnRow.addView(remapAllBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
         utilBtnRow.addView(legacyRemoteBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
-            marginStart = UiKit.dp(context, 8)
+            marginStart = UiKit.dp(this@MainActivity, 8)
         })
         utilCard.addView(utilBtnRow)
 
         content.addView(utilCard, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = UiKit.dp(context, 4) })
+        ).apply { topMargin = UiKit.dp(this@MainActivity, 4) })
 
         scroll.addView(content)
         return scroll
@@ -564,15 +564,15 @@ class MainActivity : AppCompatActivity() {
         }
         padBtnRow.addView(port1CycleBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.45f))
         padBtnRow.addView(dualShockBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
-            marginStart = UiKit.dp(context, 6)
+            marginStart = UiKit.dp(this@MainActivity, 6)
         })
         padBtnRow.addView(padRemapBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f).apply {
-            marginStart = UiKit.dp(context, 6)
+            marginStart = UiKit.dp(this@MainActivity, 6)
         })
         padCard.addView(padBtnRow)
         shell.addView(padCard, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = UiKit.dp(context, 8) })
+        ).apply { bottomMargin = UiKit.dp(this@MainActivity, 8) })
 
         // Primary segmented switch: МОИ ИГРЫ | КАТАЛОГ ИГР
         val mainTabsRow = LinearLayout(this).apply {

@@ -388,10 +388,12 @@ class TvMirrorControllerActivity : AppCompatActivity() {
                 hapticsLevel = hapticsLvl
                 setSystem(system, sixButtonSega)
                 onBitmaskChanged = { prev, next ->
-                    val host = ConsoleMirrorHostService.activeHost ?: return@apply
-                    val port = HardwareControllerConfig.resolveTouchPort(this@TvMirrorControllerActivity)
-                    PadButtons.dispatchDelta(prev, next) { action, keyCode ->
-                        host.sendKeyEvent(action, keyCode, port)
+                    val host = ConsoleMirrorHostService.activeHost
+                    if (host != null) {
+                        val port = HardwareControllerConfig.resolveTouchPort(this@TvMirrorControllerActivity)
+                        PadButtons.dispatchDelta(prev, next) { action, keyCode ->
+                            host.sendKeyEvent(action, keyCode, port)
+                        }
                     }
                 }
                 onMenuRequested = { openMirrorMenu() }
