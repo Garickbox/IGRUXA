@@ -121,6 +121,9 @@ object TvProjectionProtocol {
     const val CMD_LOAD_STATE_1: Byte = 13
     const val CMD_RESET_CONSOLE: Byte = 14
     const val CMD_TELEMETRY: Byte = 15
+    const val CMD_REMOTE_KEY: Byte = 16
+    const val CMD_REMOTE_MOTION: Byte = 17
+    const val CMD_TOGGLE_PAUSE_MENU: Byte = 18
 
     private const val NSD_TYPE = "_igruxa._tcp."
     private const val DISCOVERY_QUERY = "IGRUXA_DISCOVER_V1"

@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -40,18 +41,20 @@ import com.swordfish.libretrodroid.GLRetroView
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 /**
  * Ultra-lightweight TV Client:
- * - Zero catalog/ROM bloat on TV; Phone acts as the Server!
- * - Displays TV IP cleanly ("Мой IP: ..., жду подключения!")
- * - Decodes 60 FPS H.264 video + AudioTrack PCM stream from Phone (NES, Sega MD, PS1)
- * - OK button opens "Ромашка" (UP/DOWN = Filter live on phone, LEFT/RIGHT = Aspect Авто/4:3/3:4/16:9/Заполнить)
- * - BACK opens Settings Menu (Save/Load on Phone, Reset, Aspect/Filter, Disconnect)
+ * - Launches directly into "Мой IP: ..., жду подключения!"
+ * - Receives persistent H.264 stream (both Menu Shell AND Active Games) + IMA-ADPCM Audio from Phone
+ * - Never drops P-frames after static frames (blocks safely on decoder input slots & measures true decode queue latency)
+ * - Unconditionally intercepts PS / Mode button & Select+Start -> sends CMD_TOGGLE_PAUSE_MENU to Phone
+ * - Forwards TV remote & paired gamepad controls to Phone during Menu and Gameplay seamlessly
  */
 class TvReceiverActivity : AppCompatActivity() {
 
@@ -100,11 +103,28 @@ class TvReceiverActivity : AppCompatActivity() {
     private var surfaceReady = false
     @Volatile
     private var surfaceLatch = CountDownLatch(1)
+    @Volatile
+    private var mirrorInMenu = true
+    @Volatile
     private var mirrorAspectW = 4
+    @Volatile
     private var mirrorAspectH = 3
-    private var mirrorSystem = ConsoleSystem.PS1
+    @Volatile
+    private var mirrorSystem = ConsoleSystem.NES
+    @Volatile
     private var mirrorFilterLabel = "xBR 2×"
+    @Volatile
+    private var mirrorTitle = ""
+
+    private var menuHatDirX = 0
+    private var menuHatDirY = 0
+    private var reverseTxExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val hideHudRunnable = Runnable {
+        if (!daisyMenu.isShowing && mirrorActive.get()) {
+            hudBadge.visibility = View.GONE
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,6 +152,10 @@ class TvReceiverActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 when {
                     daisyMenu.isShowing -> daisyMenu.hide()
+                    mirrorActive.get() && mirrorInMenu -> {
+                        sendReverseKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0)
+                        sendReverseKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0)
+                    }
                     mirrorActive.get() -> showMirrorSettingsMenu()
                     currentRom != null -> showTvPauseMenu()
                     else -> finish()
@@ -173,7 +197,9 @@ class TvReceiverActivity : AppCompatActivity() {
                     surfaceLatch = CountDownLatch(1)
                 }
             })
-            setOnClickListener { toggleDaisyQuickMenu() }
+            setOnClickListener {
+                if (!mirrorInMenu) toggleDaisyQuickMenu()
+            }
         }
         mirrorContainer.addView(
             mirrorSurfaceView,
@@ -267,11 +293,11 @@ class TvReceiverActivity : AppCompatActivity() {
             addView(ipInfoText)
 
             addView(TextView(context).apply {
-                text = "Все игры, сохранения и геймпады — на телефоне.\n" +
-                    "Открой IGRUXA на смартфоне в этой же Wi-Fi сети и нажми «НА ТВ».\n\n" +
-                    "Во время игры на ТВ:\n" +
-                    "OK — «Ромашка» (▲▼ Фильтр картинки · ◀▶ Формат экрана)\n" +
-                    "Назад — меню настроек и сохранений"
+                text = "Открой IGRUXA на телефоне и выбери «ИГРАТЬ НА ЭКРАНЕ (ТВ)».\n" +
+                    "После подключения всё меню выбора консолей, каталог и игры сразу появятся здесь!\n\n" +
+                    "Управление на ТВ:\n" +
+                    "PS (или Select+Start) — Меню консоли / Переключение игр\n" +
+                    "OK (в игре с пульта) — «Ромашка» (Фильтр и Формат)"
                 setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
                 textSize = 14f
                 gravity = Gravity.CENTER
@@ -471,13 +497,26 @@ class TvReceiverActivity : AppCompatActivity() {
         }
     }
 
+    private fun dequeueInputSlotBlocking(dec: MediaCodec): Int {
+        while (mirrorActive.get() && !Thread.currentThread().isInterrupted) {
+            val idx = dec.dequeueInputBuffer(12_000L)
+            if (idx >= 0) return idx
+        }
+        return -1
+    }
+
     private fun handleMirrorStream(session: MirrorStreamSession) {
         stopCurrentMirrorSession()
         activeMirrorSession = session
         mirrorActive.set(true)
-        mirrorAspectW = if (session.width > 0) session.width else 4
-        mirrorAspectH = if (session.height > 0) session.height else 3
+        mirrorAspectW = 4
+        mirrorAspectH = 3
         mirrorSystem = ConsoleSystem.fromId(session.systemId)
+        mirrorTitle = session.title
+        mirrorInMenu = true
+        menuHatDirX = 0
+        menuHatDirY = 0
+        HardwareControllerConfig.resetActivePorts()
 
         runOnUiThread {
             retroView?.let { old ->
@@ -489,12 +528,11 @@ class TvReceiverActivity : AppCompatActivity() {
             }
             waitingLayout.visibility = View.GONE
             mirrorContainer.visibility = View.VISIBLE
-            hudBadge.text = "${mirrorSystem.badge} · ${session.title} · OK — Ромашка"
+            hudBadge.text = "Телефон подключён · PS — Меню консоли"
             hudBadge.visibility = View.VISIBLE
             updateMirrorSurfaceBounds()
-            uiHandler.postDelayed({
-                if (mirrorActive.get() && !daisyMenu.isShowing) hudBadge.visibility = View.GONE
-            }, 4500L)
+            uiHandler.removeCallbacks(hideHudRunnable)
+            uiHandler.postDelayed(hideHudRunnable, 4000L)
         }
 
         if (!surfaceReady) {
@@ -510,7 +548,8 @@ class TvReceiverActivity : AppCompatActivity() {
         var decoderStarted = false
         var audioTrack: AudioTrack? = null
         var drainThread: Thread? = null
-        val lastFrameArrivedMs = AtomicLong(0L)
+        val queuedFrameTimesMs = ArrayDeque<Long>(24)
+        val queueLock = Any()
         val tvDecodeDelayMs = AtomicInteger(0)
         val skippedFramesWindow = AtomicInteger(0)
 
@@ -578,6 +617,9 @@ class TvReceiverActivity : AppCompatActivity() {
                                     val newerIdx = dec.dequeueOutputBuffer(nextInfo, 0L)
                                     if (newerIdx >= 0) {
                                         dec.releaseOutputBuffer(outIdx, false)
+                                        synchronized(queueLock) {
+                                            if (queuedFrameTimesMs.isNotEmpty()) queuedFrameTimesMs.removeFirst()
+                                        }
                                         skippedFramesWindow.incrementAndGet()
                                         outIdx = newerIdx
                                     } else {
@@ -585,7 +627,9 @@ class TvReceiverActivity : AppCompatActivity() {
                                     }
                                 }
                                 dec.releaseOutputBuffer(outIdx, true)
-                                val arrived = lastFrameArrivedMs.get()
+                                val arrived = synchronized(queueLock) {
+                                    if (queuedFrameTimesMs.isNotEmpty()) queuedFrameTimesMs.removeFirst() else 0L
+                                }
                                 if (arrived > 0L) {
                                     val gap = (System.currentTimeMillis() - arrived).toInt().coerceIn(0, 1500)
                                     val prev = tvDecodeDelayMs.get()
@@ -616,7 +660,7 @@ class TvReceiverActivity : AppCompatActivity() {
                             ensureDecoderConfigured(cfg)
                         } else if (cfg.isNotEmpty()) {
                             val dec = decoder ?: continue
-                            val idx = dec.dequeueInputBuffer(15_000L)
+                            val idx = dequeueInputSlotBlocking(dec)
                             if (idx >= 0) {
                                 dec.getInputBuffer(idx)?.apply {
                                     clear()
@@ -632,20 +676,23 @@ class TvReceiverActivity : AppCompatActivity() {
                         val len = inp.readInt().coerceIn(0, 8 * 1024 * 1024)
                         val frame = ByteArray(len)
                         if (len > 0) inp.readFully(frame)
-                        lastFrameArrivedMs.set(System.currentTimeMillis())
+                        val arrivedMs = System.currentTimeMillis()
                         val dec = ensureDecoderConfigured(null)
-                        val idx = dec.dequeueInputBuffer(18_000L)
+                        // Block cleanly for a free decoder input slot rather than dropping P-frames!
+                        val idx = dequeueInputSlotBlocking(dec)
                         if (idx >= 0) {
                             val buf = dec.getInputBuffer(idx)
                             if (buf != null && buf.capacity() >= len) {
                                 buf.clear()
                                 buf.put(frame)
+                                synchronized(queueLock) {
+                                    if (queuedFrameTimesMs.size > 32) queuedFrameTimesMs.removeFirst()
+                                    queuedFrameTimesMs.addLast(arrivedMs)
+                                }
                                 dec.queueInputBuffer(idx, 0, len, ptsUs, flags)
                             } else {
                                 dec.queueInputBuffer(idx, 0, 0, ptsUs, 0)
                             }
-                        } else {
-                            skippedFramesWindow.incrementAndGet()
                         }
                     }
                     TvProjectionProtocol.PKT_AUDIO_PCM -> {
@@ -671,15 +718,7 @@ class TvReceiverActivity : AppCompatActivity() {
                         val seq = inp.readInt()
                         val delay = tvDecodeDelayMs.get().coerceIn(0, 30000)
                         val skipped = skippedFramesWindow.getAndSet(0).coerceIn(0, 1000)
-                        runCatching {
-                            synchronized(session.output) {
-                                session.output.writeByte(TvProjectionProtocol.CMD_TELEMETRY.toInt())
-                                session.output.writeInt(seq)
-                                session.output.writeShort(delay)
-                                session.output.writeShort(skipped)
-                                session.output.flush()
-                            }
-                        }
+                        sendReverseTelemetry(seq, delay, skipped)
                     }
                     TvProjectionProtocol.PKT_STATE_INFO -> {
                         val sysId = inp.readUTF()
@@ -688,14 +727,32 @@ class TvReceiverActivity : AppCompatActivity() {
                         inp.readInt() // discCount
                         inp.readInt() // curDisc
                         inp.readBoolean() // dualShockMode
+                        val inMenu = inp.readBoolean()
+                        val aw = inp.readInt().coerceAtLeast(1)
+                        val ah = inp.readInt().coerceAtLeast(1)
+                        val titleStr = inp.readUTF()
+
                         mirrorSystem = ConsoleSystem.fromId(sysId)
                         shaderPreset = ShaderPreset.fromId(shaderId, shaderPreset)
                         mirrorFilterLabel = shortLabel.ifBlank {
                             DaisyQuickMenuOverlay.shortFilterName(shaderPreset, mirrorSystem)
                         }
+                        val aspectChanged = (mirrorAspectW != aw || mirrorAspectH != ah)
+                        mirrorInMenu = inMenu
+                        mirrorAspectW = aw
+                        mirrorAspectH = ah
+                        mirrorTitle = titleStr
+
                         runOnUiThread {
+                            if (aspectChanged) updateMirrorSurfaceBounds()
                             if (daisyMenu.isShowing) {
                                 daisyMenu.updateState(mirrorFilterLabel, aspectMode.label)
+                            }
+                            if (titleStr.isNotBlank() && !inMenu) {
+                                hudBadge.text = "${mirrorSystem.badge} · $titleStr · PS — Меню · OK — Ромашка"
+                                hudBadge.visibility = View.VISIBLE
+                                uiHandler.removeCallbacks(hideHudRunnable)
+                                uiHandler.postDelayed(hideHudRunnable, 4000L)
                             }
                         }
                     }
@@ -726,17 +783,71 @@ class TvReceiverActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendReverseCommand(cmd: Byte, arg: Byte? = null) {
+    private fun sendReverseTelemetry(seq: Int, delay: Int, skipped: Int) {
         val session = activeMirrorSession ?: return
-        Thread {
-            runCatching {
-                synchronized(session.output) {
-                    session.output.writeByte(cmd.toInt())
-                    if (arg != null) session.output.writeByte(arg.toInt())
-                    session.output.flush()
+        runCatching {
+            reverseTxExecutor.execute {
+                runCatching {
+                    synchronized(session.output) {
+                        session.output.writeByte(TvProjectionProtocol.CMD_TELEMETRY.toInt())
+                        session.output.writeInt(seq)
+                        session.output.writeShort(delay)
+                        session.output.writeShort(skipped)
+                        session.output.flush()
+                    }
                 }
             }
-        }.start()
+        }
+    }
+
+    private fun sendReverseCommand(cmd: Byte, arg: Byte? = null) {
+        val session = activeMirrorSession ?: return
+        runCatching {
+            reverseTxExecutor.execute {
+                runCatching {
+                    synchronized(session.output) {
+                        session.output.writeByte(cmd.toInt())
+                        if (arg != null) session.output.writeByte(arg.toInt())
+                        session.output.flush()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendReverseKey(action: Int, keyCode: Int, port: Int) {
+        val session = activeMirrorSession ?: return
+        runCatching {
+            reverseTxExecutor.execute {
+                runCatching {
+                    synchronized(session.output) {
+                        session.output.writeByte(TvProjectionProtocol.CMD_REMOTE_KEY.toInt())
+                        session.output.writeByte(action)
+                        session.output.writeInt(keyCode)
+                        session.output.writeByte(port)
+                        session.output.flush()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendReverseMotion(port: Int, source: Int, x: Float, y: Float) {
+        val session = activeMirrorSession ?: return
+        runCatching {
+            reverseTxExecutor.execute {
+                runCatching {
+                    synchronized(session.output) {
+                        session.output.writeByte(TvProjectionProtocol.CMD_REMOTE_MOTION.toInt())
+                        session.output.writeByte(port)
+                        session.output.writeInt(source)
+                        session.output.writeFloat(x)
+                        session.output.writeFloat(y)
+                        session.output.flush()
+                    }
+                }
+            }
+        }
     }
 
     private fun stopCurrentMirrorSession() {
@@ -784,11 +895,78 @@ class TvReceiverActivity : AppCompatActivity() {
         Toast.makeText(this, "Запущено на ТВ: ${rom.title}", Toast.LENGTH_SHORT).show()
     }
 
+    private fun isSystemAudioOrPowerKey(keyCode: Int): Boolean =
+        keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_MUTE ||
+            keyCode == KeyEvent.KEYCODE_MUTE ||
+            keyCode == KeyEvent.KEYCODE_POWER ||
+            keyCode == KeyEvent.KEYCODE_SLEEP ||
+            keyCode == KeyEvent.KEYCODE_WAKEUP
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (daisyMenu.isShowing && daisyMenu.handleKeyEvent(event)) {
             return true
         }
-        if (!menuVisible && (mirrorActive.get() || currentRom != null)) {
+        if (HardwareControllerConfig.isDedicatedPsOrModeKey(event)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (mirrorActive.get() && !menuVisible) {
+                    sendReverseCommand(TvProjectionProtocol.CMD_TOGGLE_PAUSE_MENU)
+                } else if (currentRom != null && !menuVisible) {
+                    showTvPauseMenu()
+                }
+            }
+            return true
+        }
+        if (HardwareControllerConfig.checkMenuChord(this, mirrorSystem, event)) {
+            if (mirrorActive.get() && !menuVisible) {
+                sendReverseCommand(TvProjectionProtocol.CMD_TOGGLE_PAUSE_MENU)
+            } else if (currentRom != null && !menuVisible) {
+                showTvPauseMenu()
+            }
+            return true
+        }
+
+        if (!menuVisible && mirrorActive.get()) {
+            val action = event.action
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_INFO) {
+                    showMirrorSettingsMenu()
+                    return true
+                }
+            }
+
+            if (mirrorInMenu) {
+                if (isSystemAudioOrPowerKey(event.keyCode) || event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    return super.dispatchKeyEvent(event)
+                }
+                if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
+                    sendReverseKey(action, event.keyCode, 0)
+                    return true
+                }
+            } else {
+                val isPad = HardwareControllerConfig.isRealControllerDevice(event.device) ||
+                    KeyEvent.isGamepadButton(event.keyCode)
+                if (!isPad && action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                    (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                        event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                ) {
+                    toggleDaisyQuickMenu()
+                    return true
+                }
+                if (isPad) {
+                    val handled = RetroHostHelper.handleHardwareKeyCallback(
+                        context = this,
+                        system = mirrorSystem,
+                        event = event,
+                        onKey = { a, kc, port -> sendReverseKey(a, kc, port) },
+                        onPauseCombo = { sendReverseCommand(TvProjectionProtocol.CMD_TOGGLE_PAUSE_MENU) }
+                    )
+                    if (handled) return true
+                }
+            }
+        } else if (!menuVisible && currentRom != null) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
                     event.keyCode == KeyEvent.KEYCODE_ENTER ||
@@ -798,21 +976,72 @@ class TvReceiverActivity : AppCompatActivity() {
                     return true
                 }
                 if (event.keyCode == KeyEvent.KEYCODE_MENU) {
-                    if (mirrorActive.get()) showMirrorSettingsMenu() else showTvPauseMenu()
+                    showTvPauseMenu()
                     return true
                 }
             }
             val rom = currentRom
-            if (rom != null && !mirrorActive.get()) {
-                if (RetroHostHelper.handleHardwareKey(this, retroView, rom.system, event) { showTvPauseMenu() }) {
-                    return true
-                }
+            if (rom != null && RetroHostHelper.handleHardwareKey(this, retroView, rom.system, event) { showTvPauseMenu() }) {
+                return true
             }
         }
         return super.dispatchKeyEvent(event)
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (mirrorActive.get() && !menuVisible && !daisyMenu.isShowing) {
+            if (mirrorInMenu) {
+                if (HardwareControllerConfig.isRealControllerDevice(event.device) &&
+                    ((event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+                        (event.source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD)
+                ) {
+                    val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+                    val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+                    val lx = event.getAxisValue(MotionEvent.AXIS_X)
+                    val ly = event.getAxisValue(MotionEvent.AXIS_Y)
+                    val rawX = if (abs(hatX) > 0.35f) hatX else lx
+                    val rawY = if (abs(hatY) > 0.35f) hatY else ly
+                    val dirX = when {
+                        rawX < -0.55f -> -1
+                        rawX > 0.55f -> 1
+                        else -> 0
+                    }
+                    val dirY = when {
+                        rawY < -0.55f -> -1
+                        rawY > 0.55f -> 1
+                        else -> 0
+                    }
+                    if (dirX != menuHatDirX) {
+                        if (menuHatDirX == -1) sendReverseKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT, 0)
+                        if (menuHatDirX == 1) sendReverseKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
+                        if (dirX == -1) sendReverseKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, 0)
+                        if (dirX == 1) sendReverseKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
+                        menuHatDirX = dirX
+                    }
+                    if (dirY != menuHatDirY) {
+                        if (menuHatDirY == -1) sendReverseKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_UP, 0)
+                        if (menuHatDirY == 1) sendReverseKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_DOWN, 0)
+                        if (dirY == -1) sendReverseKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP, 0)
+                        if (dirY == 1) sendReverseKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0)
+                        menuHatDirY = dirY
+                    }
+                    return true
+                }
+            } else {
+                if (RetroHostHelper.handleHardwareMotionCallback(
+                        context = this,
+                        system = mirrorSystem,
+                        event = event,
+                        dualShockMode = true,
+                        onMotion = { s, x, y, p -> sendReverseMotion(p, s, x, y) },
+                        onKey = { a, kc, p -> sendReverseKey(a, kc, p) },
+                        onPauseCombo = { sendReverseCommand(TvProjectionProtocol.CMD_TOGGLE_PAUSE_MENU) }
+                    )
+                ) {
+                    return true
+                }
+            }
+        }
         val rom = currentRom
         if (rom != null && !menuVisible && !daisyMenu.isShowing &&
             RetroHostHelper.handleHardwareMotion(this, retroView, rom.system, event) { showTvPauseMenu() }
@@ -827,9 +1056,16 @@ class TvReceiverActivity : AppCompatActivity() {
         menuVisible = true
         daisyMenu.hide()
         var openingSub = false
-        val sessionTitle = activeMirrorSession?.title ?: "Стрим с телефона"
+        val sessionTitle = mirrorTitle.ifBlank { activeMirrorSession?.title ?: "Стрим с телефона" }
         val opts = listOf(
-            RetroHostHelper.DarkMenuOption("Продолжить просмотр", accentHex = UiKit.EMERALD) {},
+            RetroHostHelper.DarkMenuOption("Продолжить", accentHex = UiKit.EMERALD) {},
+            RetroHostHelper.DarkMenuOption(
+                "Открыть меню консоли (Окно №2 / Пауза)",
+                subtitle = "Быстрый переход к выбору игр, консолей и настройкам",
+                accentHex = UiKit.EMERALD
+            ) {
+                sendReverseCommand(TvProjectionProtocol.CMD_TOGGLE_PAUSE_MENU)
+            },
             RetroHostHelper.DarkMenuOption(
                 "Открыть «Ромашку» (OK)",
                 subtitle = "▲▼ Фильтр картинки · ◀▶ Формат: ${aspectMode.label}",
@@ -873,7 +1109,7 @@ class TvReceiverActivity : AppCompatActivity() {
         RetroHostHelper.showDarkActionDialog(
             context = this,
             title = "$sessionTitle · Настройки ТВ",
-            subtitle = "Телефон = Сервер (${mirrorSystem.badge}) · Лёгкий клиент ТВ",
+            subtitle = "Телефон = Сервер (${mirrorSystem.badge}) · Единая сессия без разрывов",
             accentHex = mirrorSystem.accentHex,
             options = opts,
             onDismiss = { if (!openingSub) menuVisible = false }
@@ -1014,8 +1250,10 @@ class TvReceiverActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        uiHandler.removeCallbacks(hideHudRunnable)
         stopCurrentMirrorSession()
         stopNetworkReceivers()
+        runCatching { reverseTxExecutor.shutdownNow() }
         runCatching { multicastLock?.release() }
         super.onDestroy()
     }

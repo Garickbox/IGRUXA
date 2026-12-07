@@ -67,10 +67,47 @@ object HardwareControllerConfig {
     // Tracks verified real physical controllers in order of actual input so virtual/custom/CEC devices never steal Port 0.
     private val activeControllerKeys = mutableListOf<String>()
 
+    @Volatile
+    private var selectDown = false
+    @Volatile
+    private var startDown = false
+
     fun resetActivePorts() {
         synchronized(activeControllerKeys) {
             activeControllerKeys.clear()
         }
+        resetMenuChord()
+    }
+
+    fun resetMenuChord() {
+        selectDown = false
+        startDown = false
+    }
+
+    fun isDedicatedPsOrModeKey(event: KeyEvent): Boolean {
+        return event.keyCode == KeyEvent.KEYCODE_BUTTON_MODE ||
+            event.keyCode == KeyEvent.KEYCODE_BUTTON_13 ||
+            event.scanCode == 316
+    }
+
+    fun checkMenuChord(context: Context, system: ConsoleSystem, event: KeyEvent): Boolean {
+        val action = event.action
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
+        val isCtrl = isRealControllerDevice(event.device) || KeyEvent.isGamepadButton(event.keyCode)
+        if (!isCtrl) return false
+
+        val resolved = resolveKey(context, system, event.keyCode, event.scanCode)
+        val isSelect = event.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT ||
+            event.scanCode == 314 ||
+            resolved == KeyEvent.KEYCODE_BUTTON_SELECT
+        val isStart = event.keyCode == KeyEvent.KEYCODE_BUTTON_START ||
+            event.scanCode == 315 ||
+            resolved == KeyEvent.KEYCODE_BUTTON_START
+
+        val down = action == KeyEvent.ACTION_DOWN
+        if (isSelect) selectDown = down
+        if (isStart) startDown = down
+        return down && event.repeatCount == 0 && (isSelect || isStart) && selectDown && startDown
     }
 
     fun getPort1Priority(context: Context): Port1Priority {
@@ -112,7 +149,7 @@ object HardwareControllerConfig {
         GamepadSlot("nes_b_alt", "Дубль B (Круг ○)", "По умолчанию: Круг (○)", KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_B),
         GamepadSlot("nes_start", "START", "По умолчанию: Options / Start", KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_START),
         GamepadSlot("nes_select", "SELECT", "По умолчанию: Create / Select / L2", KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_SELECT),
-        GamepadSlot("nes_menu", "Пауза / Меню", "По умолчанию: Правый стик (R3) или PS", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_THUMBR),
+        GamepadSlot("nes_menu", "Пауза / Меню", "По умолчанию: PS / R3 / Select+Start", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_THUMBR),
         GamepadSlot("nes_up", "Крестовина Вверх", "Доп. кнопка (крестовина/стик работают сами)", KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_UP),
         GamepadSlot("nes_down", "Крестовина Вниз", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN),
         GamepadSlot("nes_left", "Крестовина Влево", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_LEFT),
@@ -128,7 +165,7 @@ object HardwareControllerConfig {
         GamepadSlot("md_z", "Sega Z (6-btn)", "По умолчанию: R1", KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_BUTTON_R1),
         GamepadSlot("md_start", "START", "По умолчанию: Options / Start", KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_START),
         GamepadSlot("md_mode", "MODE", "По умолчанию: Create / Select", KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_SELECT),
-        GamepadSlot("md_menu", "Пауза / Меню", "По умолчанию: Правый стик (R3) или PS", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_THUMBR),
+        GamepadSlot("md_menu", "Пауза / Меню", "По умолчанию: PS / R3 / Select+Start", KEY_MENU_ACTION, KeyEvent.KEYCODE_BUTTON_THUMBR),
         GamepadSlot("md_up", "Крестовина Вверх", "Доп. кнопка (крестовина/стик работают сами)", KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_UP),
         GamepadSlot("md_down", "Крестовина Вниз", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_DOWN),
         GamepadSlot("md_left", "Крестовина Влево", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_LEFT),

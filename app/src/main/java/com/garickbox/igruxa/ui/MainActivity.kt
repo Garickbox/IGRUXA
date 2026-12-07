@@ -9,6 +9,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -34,6 +35,7 @@ import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
+import com.garickbox.igruxa.service.ConsoleMirrorHostService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,7 +55,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var repo: RomRepository
 
-    // Root views toggling between Step 1 (Console Picker) and Step 2 (Console Shell)
+    // Window №1 (Launch Mode Picker) + Phone Branch (Window №2 Console Picker + Console Shell)
+    private lateinit var modeScreen: ScrollView
+    private lateinit var modeGamepadStatus: TextView
     private lateinit var pickerScreen: ScrollView
     private lateinit var shellScreen: LinearLayout
 
@@ -86,6 +90,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var localAdapter: RomAdapter
     private lateinit var catalogAdapter: CatalogAdapter
 
+    private var phoneBranchActive = false
     private var selectedConsole: ConsoleSystem? = null
     private var currentTab = MainTab.MY_GAMES
     private var searchQuery = ""
@@ -141,11 +146,13 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (selectedConsole != null) {
-                    showConsolePicker()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                when {
+                    selectedConsole != null -> showConsolePicker()
+                    phoneBranchActive -> showModePicker()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
                 }
             }
         })
@@ -160,7 +167,7 @@ class MainActivity : AppCompatActivity() {
 
         refreshLibrary()
         loadCatalog()
-        showConsolePicker()
+        showModePicker()
         handleIncomingViewIntent(intent)
     }
 
@@ -181,8 +188,16 @@ class MainActivity : AppCompatActivity() {
                 when (outcome) {
                     is RomRepository.ViewImportOutcome.BiosInstalled -> {
                         Toast.makeText(this@MainActivity, outcome.message, Toast.LENGTH_LONG).show()
-                        enterConsoleShell(ConsoleSystem.PS1)
-                        updateConsolePickerCounts()
+                        if (ConsoleMirrorHostService.isCurrentlyRunning()) {
+                            startActivity(
+                                Intent(this@MainActivity, TvServerActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                    .putExtra(TvServerActivity.EXTRA_OPEN_SYSTEM_ID, ConsoleSystem.PS1.id)
+                            )
+                        } else {
+                            enterConsoleShell(ConsoleSystem.PS1)
+                            updateConsolePickerCounts()
+                        }
                     }
                     is RomRepository.ViewImportOutcome.Games -> {
                         refreshLibrary()
@@ -194,8 +209,16 @@ class MainActivity : AppCompatActivity() {
                                 "Добавлено игр: ${outcome.entries.size} (${first.system.shortTitle})"
                             }
                             Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                            enterConsoleShell(first.system)
-                            switchMainTab(MainTab.MY_GAMES)
+                            if (ConsoleMirrorHostService.isCurrentlyRunning()) {
+                                startActivity(
+                                    Intent(this@MainActivity, TvServerActivity::class.java)
+                                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                        .putExtra(TvServerActivity.EXTRA_LAUNCH_ROM_ID, first.id)
+                                )
+                            } else {
+                                enterConsoleShell(first.system)
+                                switchMainTab(MainTab.MY_GAMES)
+                            }
                         }
                     }
                 }
@@ -216,72 +239,217 @@ class MainActivity : AppCompatActivity() {
         updateShellHeaderAndControllers()
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (HardwareControllerConfig.isDedicatedPsOrModeKey(event)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                when {
+                    selectedConsole != null -> showConsolePicker()
+                    phoneBranchActive -> showModePicker()
+                }
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun buildRootUi(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS))
         }
 
+        modeScreen = buildModePickerScreen()
         pickerScreen = buildConsolePickerScreen()
         shellScreen = buildConsoleShellScreen()
 
+        root.addView(modeScreen, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(pickerScreen, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(shellScreen, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         return root
     }
 
     // -------------------------------------------------------------------------
-    // STEP 1: PHONE CONSOLE PICKER (8-BIT / 16-BIT / PS1)
+    // WINDOW №1: MODE PICKER (TV HOST vs PHONE LOCAL)
+    // -------------------------------------------------------------------------
+    private fun buildModePickerScreen(): ScrollView {
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, UiKit.dp(context, 8), 0, UiKit.dp(context, 14))
+        }
+
+        content.addView(TextView(this).apply {
+            text = "IGRUXA"
+            setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+            textSize = 28f
+            letterSpacing = 0.08f
+            setTypeface(null, Typeface.BOLD)
+        })
+        content.addView(TextView(this).apply {
+            text = "ВЫБЕРИ РЕЖИМ РАБОТЫ"
+            setTextColor(Color.parseColor(UiKit.AMBER))
+            textSize = 11f
+            letterSpacing = 0.08f
+            typeface = Typeface.MONOSPACE
+            setPadding(0, UiKit.dp(context, 2), 0, UiKit.dp(context, 16))
+        })
+
+        // Choice 1: Play on TV
+        val tvCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            background = UiKit.makeCardDrawable(context, fillHex = "#10241D", accentHex = UiKit.EMERALD, radiusDp = 12)
+            setPadding(UiKit.dp(context, 18), UiKit.dp(context, 16), UiKit.dp(context, 16), UiKit.dp(context, 16))
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, TvServerActivity::class.java))
+            }
+        }
+        val tvTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        tvTop.addView(TextView(this).apply {
+            text = "ИГРАТЬ НА ЭКРАНЕ (ТВ)"
+            setTextColor(Color.parseColor("#D1FAE5"))
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        tvTop.addView(UiKit.makeHardwareButton(
+            this, "ПОДКЛЮЧИТЬ →",
+            fillHex = "#133528", strokeHex = UiKit.EMERALD, textHex = "#D1FAE5",
+            textSizeSp = 11f, padH = 10, padV = 6
+        ).apply { isClickable = false; isFocusable = false })
+        tvCard.addView(tvTop)
+        tvCard.addView(TextView(this).apply {
+            text = "Подключиться к телевизору один раз — меню выбора приставок, каталог и сами игры транслируются на ТВ без обрывов при смене игр. Управлять можно и с телефона, и с пульта/геймпада ТВ."
+            setTextColor(Color.parseColor("#A7F3D0"))
+            textSize = 12f
+            setPadding(0, UiKit.dp(context, 8), 0, 0)
+        })
+        content.addView(tvCard, cardMarginParams())
+
+        // Choice 2: Play on Phone (pure local mode, zero TV mentions inside)
+        val phoneCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            background = UiKit.makeCardDrawable(context, fillHex = "#111B2E", accentHex = UiKit.SEGA_BLUE, radiusDp = 12)
+            setPadding(UiKit.dp(context, 18), UiKit.dp(context, 16), UiKit.dp(context, 16), UiKit.dp(context, 16))
+            setOnClickListener { showConsolePicker() }
+        }
+        val phoneTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        phoneTop.addView(TextView(this).apply {
+            text = "ИГРАТЬ НА ТЕЛЕФОНЕ"
+            setTextColor(Color.parseColor("#DBEAFE"))
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        phoneTop.addView(UiKit.makeHardwareButton(
+            this, "ОТКРЫТЬ →",
+            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE",
+            textSizeSp = 11f, padH = 10, padV = 6
+        ).apply { isClickable = false; isFocusable = false })
+        phoneCard.addView(phoneTop)
+        phoneCard.addView(TextView(this).apply {
+            text = "Локальная игра на смартфоне: Dendy 8-Bit, Sega 16-Bit и PlayStation 1 с сенсорными кнопками или Bluetooth/USB геймпадами."
+            setTextColor(Color.parseColor("#BFDBFE"))
+            textSize = 12f
+            setPadding(0, UiKit.dp(context, 8), 0, 0)
+        })
+        content.addView(phoneCard, cardMarginParams())
+
+        // Controller & Receiver footer card
+        val utilCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_PANEL, accentHex = UiKit.BORDER_ACTIVE, radiusDp = 12)
+            setPadding(UiKit.dp(context, 14), UiKit.dp(context, 12), UiKit.dp(context, 14), UiKit.dp(context, 12))
+        }
+        modeGamepadStatus = TextView(this).apply {
+            text = "Геймпад и Порт 1: проверка..."
+            setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, UiKit.dp(context, 10))
+        }
+        utilCard.addView(modeGamepadStatus)
+
+        val utilRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        utilRow.addView(UiKit.makeHardwareButton(
+            this, "Порт 1 / Кнопки геймпада",
+            fillHex = "#1E1B4B", strokeHex = UiKit.PS_INDIGO, textHex = "#E0E7FF",
+            textSizeSp = 11f, padV = 9
+        ).apply {
+            setOnClickListener {
+                ControllerRemapDialog.show(this@MainActivity, ConsoleSystem.PS1) {
+                    updateConsolePickerCounts()
+                    updateShellHeaderAndControllers()
+                }
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
+
+        utilRow.addView(UiKit.makeHardwareButton(
+            this, "ТВ-Приёмник",
+            fillHex = UiKit.SURFACE_KEY_ALT, strokeHex = UiKit.BORDER_SUBTLE, textHex = UiKit.TEXT_MUTED,
+            textSizeSp = 11f, padV = 9
+        ).apply {
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, TvReceiverActivity::class.java))
+            }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f).apply {
+            marginStart = UiKit.dp(this@MainActivity, 8)
+        })
+        utilCard.addView(utilRow)
+        content.addView(utilCard)
+
+        scroll.addView(content)
+        return scroll
+    }
+
+    // -------------------------------------------------------------------------
+    // PHONE BRANCH ONLY: CONSOLE PICKER (8-BIT / 16-BIT / PS1) — ZERO TV UI
     // -------------------------------------------------------------------------
     private fun buildConsolePickerScreen(): ScrollView {
         val scroll = ScrollView(this).apply {
             isFillViewport = true
+            visibility = View.GONE
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 12))
         }
 
-        // Top Brand + Role pill
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, UiKit.dp(context, 12))
         }
-        val brandCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val backModeBtn = UiKit.makeHardwareButton(
+            this, "← Режим",
+            fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN,
+            textSizeSp = 12f, padH = 11, padV = 8
+        ).apply {
+            setOnClickListener { showModePicker() }
+        }
+        val brandCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(UiKit.dp(context, 10), 0, 0, 0)
+        }
         brandCol.addView(TextView(this).apply {
-            text = "IGRUXA"
+            text = "IGRUXA · НА ТЕЛЕФОНЕ"
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
-            textSize = 24f
-            letterSpacing = 0.08f
+            textSize = 20f
+            letterSpacing = 0.05f
             setTypeface(null, Typeface.BOLD)
         })
         brandCol.addView(TextView(this).apply {
-            text = "ТЕЛЕФОН-СЕРВЕР · ВЫБЕРИ ПРИСТАВКУ"
-            setTextColor(Color.parseColor(UiKit.AMBER))
+            text = "ВЫБЕРИ ПРИСТАВКУ"
+            setTextColor(Color.parseColor(UiKit.SEGA_BLUE))
             textSize = 10f
             letterSpacing = 0.06f
             typeface = Typeface.MONOSPACE
         })
-
-        val tvHostBtn = UiKit.makeHardwareButton(
-            this, "РЕЖИМ ТВ-ПРИЁМНИКА",
-            fillHex = UiKit.SURFACE_KEY_ALT,
-            strokeHex = UiKit.BORDER_ACTIVE,
-            textHex = UiKit.TEXT_MAIN,
-            textSizeSp = 11f,
-            padH = 11,
-            padV = 8
-        ).apply {
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, TvReceiverActivity::class.java))
-            }
-        }
+        header.addView(backModeBtn)
         header.addView(brandCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(tvHostBtn)
         content.addView(header)
 
-        // 3 Big Console Cards
         val (nesCard, nesMeta) = buildConsoleChoiceCard(
             system = ConsoleSystem.NES,
             accentHex = UiKit.NES_RED,
@@ -313,7 +481,6 @@ class MainActivity : AppCompatActivity() {
         ps1CardMeta = ps1Meta
         content.addView(ps1Card, cardMarginParams())
 
-        // Port 1 & Phone-Server / TV-Client quick card
         val utilCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_PANEL, accentHex = UiKit.EMERALD, radiusDp = 12)
@@ -324,18 +491,11 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, UiKit.dp(context, 10))
         }
         utilCard.addView(pickerGamepadStatus)
-        utilCard.addView(TextView(this).apply {
-            text = "Все игры, ISO/ROM и сохранения хранятся на телефоне — при нажатии «НА ТВ» видео и звук транслируются на телевизор без загрузки его памяти."
-            setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
-            textSize = 11f
-            setPadding(0, UiKit.dp(context, 4), 0, UiKit.dp(context, 10))
-        })
-
-        val utilBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val remapAllBtn = UiKit.makeHardwareButton(
-            this, "Порт 1 / Кнопки",
+        utilCard.addView(UiKit.makeHardwareButton(
+            this, "Порт 1 / Настройка кнопок геймпада",
             fillHex = "#1E1B4B", strokeHex = UiKit.PS_INDIGO, textHex = "#E0E7FF",
             textSizeSp = 12f, padV = 9
         ).apply {
@@ -345,22 +505,7 @@ class MainActivity : AppCompatActivity() {
                     updateShellHeaderAndControllers()
                 }
             }
-        }
-        val legacyRemoteBtn = UiKit.makeHardwareButton(
-            this, "Wi-Fi Пульт ТВ",
-            fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN,
-            textSizeSp = 12f, padV = 9
-        ).apply {
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, TvRemoteControllerActivity::class.java))
-            }
-        }
-        utilBtnRow.addView(remapAllBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
-        utilBtnRow.addView(legacyRemoteBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 8)
         })
-        utilCard.addView(utilBtnRow)
-
         content.addView(utilCard, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = UiKit.dp(this@MainActivity, 4) })
@@ -442,7 +587,7 @@ class MainActivity : AppCompatActivity() {
     ).apply { bottomMargin = UiKit.dp(this@MainActivity, 10) }
 
     // -------------------------------------------------------------------------
-    // STEP 2: CONSOLE SHELL (SELECTED CONSOLE + PORT 1 BAR + LIBRARY + CATALOG)
+    // PHONE BRANCH ONLY: CONSOLE SHELL — ZERO TV BUTTONS OR MENTIONS
     // -------------------------------------------------------------------------
     private fun buildConsoleShellScreen(): LinearLayout {
         val shell = LinearLayout(this).apply {
@@ -450,7 +595,6 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
-        // Top Bar: [← Приставки] [BADGE TITLE] [BIOS / ТВ]
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -498,7 +642,6 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(shellBiosBtn)
         shell.addView(topBar)
 
-        // Explicit Port 1 & Controller Config Bar right on the Console Shell screen
         val padCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_PANEL, accentHex = UiKit.BORDER_ACTIVE, radiusDp = 9)
@@ -569,7 +712,6 @@ class MainActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = UiKit.dp(this@MainActivity, 8) })
 
-        // Primary segmented switch: МОИ ИГРЫ | КАТАЛОГ ИГР
         val mainTabsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = UiKit.makeCardDrawable(this@MainActivity, fillHex = UiKit.SURFACE_KEY_ALT, radiusDp = 8)
@@ -587,7 +729,6 @@ class MainActivity : AppCompatActivity() {
         })
         shell.addView(mainTabsRow)
 
-        // Catalog sub-controls (search + status, no redundant 3rd source tab row)
         catalogBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -624,7 +765,6 @@ class MainActivity : AppCompatActivity() {
         catalogBar.addView(catalogStatusText)
         shell.addView(catalogBar)
 
-        // Empty state card
         emptyState = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = UiKit.makeCardDrawable(this@MainActivity, accentHex = UiKit.AMBER)
@@ -655,7 +795,6 @@ class MainActivity : AppCompatActivity() {
 
         localAdapter = RomAdapter(
             onPlayPhone = { rom -> launchPhone(rom) },
-            onProjectToTv = { rom -> launchTvStream(rom) },
             onDelete = { rom ->
                 AlertDialog.Builder(this)
                     .setTitle("Удалить «${rom.title}»?")
@@ -673,8 +812,7 @@ class MainActivity : AppCompatActivity() {
             isDownloaded = { game -> findDownloadedMatch(game) != null },
             isDownloading = { game -> downloadingId == game.id },
             getProgress = { downloadPercent },
-            onDownloadOrPlay = { game -> handleCatalogAction(game, toTv = false) },
-            onProjectToTv = { game -> handleCatalogAction(game, toTv = true) }
+            onDownloadOrPlay = { game -> handleCatalogAction(game) }
         )
 
         recyclerView = RecyclerView(this).apply {
@@ -689,8 +827,19 @@ class MainActivity : AppCompatActivity() {
         return shell
     }
 
-    private fun showConsolePicker() {
+    private fun showModePicker() {
+        phoneBranchActive = false
         selectedConsole = null
+        modeScreen.visibility = View.VISIBLE
+        pickerScreen.visibility = View.GONE
+        shellScreen.visibility = View.GONE
+        updateConsolePickerCounts()
+    }
+
+    private fun showConsolePicker() {
+        phoneBranchActive = true
+        selectedConsole = null
+        modeScreen.visibility = View.GONE
         pickerScreen.visibility = View.VISIBLE
         shellScreen.visibility = View.GONE
         updateConsolePickerCounts()
@@ -698,8 +847,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enterConsoleShell(system: ConsoleSystem) {
+        phoneBranchActive = true
         selectedConsole = system
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_LAST_CONSOLE, system.id).apply()
+        modeScreen.visibility = View.GONE
         pickerScreen.visibility = View.GONE
         shellScreen.visibility = View.VISIBLE
 
@@ -722,6 +873,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateConsolePickerCounts() {
+        val pads = HardwareControllerConfig.getConnectedControllers()
+        val p1 = HardwareControllerConfig.getPort1Priority(this)
+        val padSummary = if (pads.isNotEmpty()) {
+            "Подключён геймпад: ${pads.joinToString(", ")} · ${p1.shortLabel}"
+        } else {
+            "${p1.shortLabel} · Внешний BT/USB геймпад не обнаружен"
+        }
+        if (::modeGamepadStatus.isInitialized) {
+            modeGamepadStatus.text = padSummary
+        }
         if (!::nesCardMeta.isInitialized) return
         val nesLocal = allLocalRoms.count { it.system == ConsoleSystem.NES }
         val mdLocal = allLocalRoms.count { it.system == ConsoleSystem.SEGA_MD }
@@ -735,14 +896,7 @@ class MainActivity : AppCompatActivity() {
         segaCardMeta.text = "На телефоне: $mdLocal  ·  В каталоге: ${if (mdCat > 0) mdCat else 106}"
         val bios = BiosManager.getStatus(this)
         ps1CardMeta.text = "На телефоне: $ps1Local  ·  В каталоге: ${if (ps1Cat > 0) ps1Cat else 28}  ·  ${bios.shortLabel()}"
-
-        val pads = HardwareControllerConfig.getConnectedControllers()
-        val p1 = HardwareControllerConfig.getPort1Priority(this)
-        pickerGamepadStatus.text = if (pads.isNotEmpty()) {
-            "Подключён геймпад: ${pads.joinToString(", ")} · ${p1.shortLabel}"
-        } else {
-            "${p1.shortLabel} · Внешний BT/USB геймпад не обнаружен"
-        }
+        pickerGamepadStatus.text = padSummary
     }
 
     private fun updateShellHeaderAndControllers() {
@@ -959,11 +1113,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleCatalogAction(game: CatalogGame, toTv: Boolean) {
+    private fun handleCatalogAction(game: CatalogGame) {
         if (game.category != "bios") {
             val existing = findDownloadedMatch(game)
             if (existing != null) {
-                if (toTv) launchTvStream(existing) else launchPhone(existing)
+                launchPhone(existing)
                 return
             }
         }
@@ -1043,7 +1197,7 @@ class MainActivity : AppCompatActivity() {
                     refreshLibrary()
                     val entry = entries.first()
                     catalogStatusText.text = "Готово: ${entry.title}"
-                    if (toTv) launchTvStream(entry) else launchPhone(entry)
+                    launchPhone(entry)
                 }.onFailure { err ->
                     downloadingId = null
                     catalogAdapter.notifyDataSetChanged()
@@ -1064,13 +1218,6 @@ class MainActivity : AppCompatActivity() {
         startActivity(
             Intent(this, EmulationActivity::class.java)
                 .putExtra(EmulationActivity.EXTRA_ROM_ID, rom.id)
-        )
-    }
-
-    private fun launchTvStream(rom: RomEntry) {
-        startActivity(
-            Intent(this, TvMirrorControllerActivity::class.java)
-                .putExtra(TvMirrorControllerActivity.EXTRA_ROM_ID, rom.id)
         )
     }
 
@@ -1097,7 +1244,6 @@ class MainActivity : AppCompatActivity() {
 
     private inner class RomAdapter(
         private val onPlayPhone: (RomEntry) -> Unit,
-        private val onProjectToTv: (RomEntry) -> Unit,
         private val onDelete: (RomEntry) -> Unit
     ) : RecyclerView.Adapter<RomAdapter.Holder>() {
 
@@ -1114,7 +1260,6 @@ class MainActivity : AppCompatActivity() {
             val title: TextView,
             val subtitle: TextView,
             val playBtn: TextView,
-            val tvBtn: TextView,
             val delBtn: TextView
         ) : RecyclerView.ViewHolder(card)
 
@@ -1161,13 +1306,8 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val playBtn = UiKit.makeHardwareButton(
-                ctx, "ИГРАТЬ",
+                ctx, "ИГРАТЬ ▶",
                 fillHex = "#133528", strokeHex = UiKit.EMERALD, textHex = "#D1FAE5",
-                textSizeSp = 12f, padV = 8
-            )
-            val tvBtn = UiKit.makeHardwareButton(
-                ctx, "НА ТВ",
-                fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN,
                 textSizeSp = 12f, padV = 8
             )
             val delBtn = UiKit.makeHardwareButton(
@@ -1176,16 +1316,13 @@ class MainActivity : AppCompatActivity() {
                 textSizeSp = 14f, padH = 0, padV = 7
             )
 
-            btnRow.addView(playBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
-            btnRow.addView(tvBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply {
-                marginStart = UiKit.dp(ctx, 8)
-            })
+            btnRow.addView(playBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             btnRow.addView(delBtn, LinearLayout.LayoutParams(UiKit.dp(ctx, 42), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = UiKit.dp(ctx, 8)
             })
             card.addView(btnRow)
 
-            return Holder(card, badge, title, subtitle, playBtn, tvBtn, delBtn)
+            return Holder(card, badge, title, subtitle, playBtn, delBtn)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -1197,7 +1334,6 @@ class MainActivity : AppCompatActivity() {
             val discText = if (item.discCount > 1) " · ${item.discCount} дисков" else ""
             holder.subtitle.text = "${item.system.displayName} · ${item.formattedSize()}$discText · ${item.fileName}"
             holder.playBtn.setOnClickListener { onPlayPhone(item) }
-            holder.tvBtn.setOnClickListener { onProjectToTv(item) }
             holder.delBtn.setOnClickListener { onDelete(item) }
         }
 
@@ -1208,8 +1344,7 @@ class MainActivity : AppCompatActivity() {
         private val isDownloaded: (CatalogGame) -> Boolean,
         private val isDownloading: (CatalogGame) -> Boolean,
         private val getProgress: () -> Int,
-        private val onDownloadOrPlay: (CatalogGame) -> Unit,
-        private val onProjectToTv: (CatalogGame) -> Unit
+        private val onDownloadOrPlay: (CatalogGame) -> Unit
     ) : RecyclerView.Adapter<CatalogAdapter.Holder>() {
 
         private var items: List<CatalogGame> = emptyList()
@@ -1225,8 +1360,7 @@ class MainActivity : AppCompatActivity() {
             val title: TextView,
             val meta: TextView,
             val desc: TextView,
-            val actionBtn: TextView,
-            val tvBtn: TextView
+            val actionBtn: TextView
         ) : RecyclerView.ViewHolder(card)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -1272,23 +1406,12 @@ class MainActivity : AppCompatActivity() {
             }
             card.addView(desc)
 
-            val btnRow = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
             val actionBtn = UiKit.makeHardwareButton(ctx, "СКАЧАТЬ", textSizeSp = 12f, padV = 8)
-            val tvBtn = UiKit.makeHardwareButton(
-                ctx, "НА ТВ",
-                fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN,
-                textSizeSp = 12f, padV = 8
-            )
-            btnRow.addView(actionBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f))
-            btnRow.addView(tvBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
-                marginStart = UiKit.dp(ctx, 8)
-            })
-            card.addView(btnRow)
+            card.addView(actionBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
 
-            return Holder(card, badge, title, meta, desc, actionBtn, tvBtn)
+            return Holder(card, badge, title, meta, desc, actionBtn)
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -1307,7 +1430,6 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "${game.genre} · ${game.fileName}"
             }
-            holder.tvBtn.visibility = if (isBios) View.GONE else View.VISIBLE
 
             when {
                 loading -> {
@@ -1320,7 +1442,7 @@ class MainActivity : AppCompatActivity() {
                     UiKit.styleHardwareButton(holder.actionBtn, true, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
                 }
                 downloaded -> {
-                    holder.actionBtn.text = "ИГРАТЬ"
+                    holder.actionBtn.text = "ИГРАТЬ ▶"
                     UiKit.styleHardwareButton(holder.actionBtn, true, "#133528", UiKit.EMERALD, "#D1FAE5")
                 }
                 else -> {
@@ -1330,7 +1452,6 @@ class MainActivity : AppCompatActivity() {
             }
 
             holder.actionBtn.setOnClickListener { onDownloadOrPlay(game) }
-            holder.tvBtn.setOnClickListener { onProjectToTv(game) }
         }
 
         override fun getItemCount(): Int = items.size

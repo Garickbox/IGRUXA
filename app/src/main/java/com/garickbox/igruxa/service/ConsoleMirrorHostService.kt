@@ -10,6 +10,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -27,9 +30,13 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES20
+import android.opengl.GLES30
+import android.opengl.GLUtils
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.view.Surface
 import androidx.core.app.NotificationCompat
@@ -48,7 +55,7 @@ import com.garickbox.igruxa.rom.RomRepository
 import com.garickbox.igruxa.ui.DaisyQuickMenuOverlay
 import com.garickbox.igruxa.ui.RetroHostHelper
 import com.garickbox.igruxa.ui.ShaderPreset
-import com.garickbox.igruxa.ui.TvMirrorControllerActivity
+import com.garickbox.igruxa.ui.TvServerActivity
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.LibretroDroid
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +65,8 @@ import java.io.DataOutputStream
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -65,13 +74,23 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
-import kotlin.system.exitProcess
+
+interface MirrorRemoteHostListener {
+    fun onRemoteMenuKey(action: Int, keyCode: Int)
+    fun onRemoteTogglePauseMenu()
+    fun onMirrorDisconnected(reason: String?)
+}
 
 data class MirrorHostStatus(
     val running: Boolean = false,
+    val connected: Boolean = false,
+    val inMenu: Boolean = true,
+    val gameLoaded: Boolean = false,
+    val gamePaused: Boolean = false,
     val title: String = "",
     val system: ConsoleSystem = ConsoleSystem.NES,
     val hostName: String = "",
+    val hostIp: String = "",
     val fps: Int = 0,
     val kbps: Int = 0,
     val rttMs: Int = 0,
@@ -82,7 +101,7 @@ data class MirrorHostStatus(
     val sixButtonSega: Boolean = true,
     val dualShockMode: Boolean = true,
     val shaderPreset: ShaderPreset = ShaderPreset.XBR2,
-    val statusText: String = "Ожидание запуска...",
+    val statusText: String = "Ожидание подключения...",
     val errorMessage: String? = null
 )
 
@@ -111,6 +130,9 @@ class ConsoleMirrorHostService : Service() {
         @Volatile
         var activeHost: ConsoleMirrorHostService? = null
             private set
+
+        @Volatile
+        var remoteListener: MirrorRemoteHostListener? = null
 
         private val _status = MutableStateFlow(MirrorHostStatus())
         val status: StateFlow<MirrorHostStatus> = _status
@@ -150,7 +172,19 @@ class ConsoleMirrorHostService : Service() {
     private var healthyStreak = 0
 
     private var repo: RomRepository? = null
+    @Volatile
     private var currentRom: RomEntry? = null
+    @Volatile
+    private var activeSystem: ConsoleSystem = ConsoleSystem.NES
+    @Volatile
+    private var menuTitle: String = "Выбор игры / приставки"
+    @Volatile
+    private var showMenuUi: Boolean = true
+    @Volatile
+    private var gameLoaded: Boolean = false
+    @Volatile
+    private var gamePaused: Boolean = false
+
     private var hostIp = ""
     private var hostPort = TvProjectionProtocol.TCP_CONTROL_PORT
     private var hostName = "Android TV"
@@ -175,13 +209,35 @@ class ConsoleMirrorHostService : Service() {
     private var senderThread: Thread? = null
     private var audioThread: Thread? = null
     private var commandThread: Thread? = null
+
+    @Volatile
     private var callbackView: GLRetroView? = null
+    @Volatile
+    private var callbackOwner: LifecycleOwner? = null
+    @Volatile
+    private var callbackRegistry: LifecycleRegistry? = null
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var activeGlesVersion = 2
     private var lastConfigSent: ByteArray? = null
     private val cleaned = AtomicBoolean(false)
+
+    // Menu mirror quad state (GLThread-owned GL resources + synchronized staging Bitmap)
+    private val menuBitmapLock = Any()
+    private var stagingMenuBitmap: Bitmap? = null
+    private var activeUploadBitmap: Bitmap? = null
+    @Volatile
+    private var menuFrameDirty = false
+    private var menuProgram = 0
+    private var menuTextureId = 0
+    private var menuPosLoc = -1
+    private var menuTexLoc = -1
+    private var menuSamplerLoc = -1
+    private var menuTexInitialized = false
+    private var quadVertBuf: FloatBuffer? = null
+    private var quadUvBuf: FloatBuffer? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -193,7 +249,7 @@ class ConsoleMirrorHostService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopMirrorAndExit()
+            stopMirrorAndDisconnect()
             return START_NOT_STICKY
         }
 
@@ -208,13 +264,22 @@ class ConsoleMirrorHostService : Service() {
         @Suppress("DEPRECATION")
         val projData: Intent? = intent?.getParcelableExtra(EXTRA_PROJ_DATA)
 
-        val localRepo = RomRepository(this)
-        repo = localRepo
-        val found = localRepo.listRoms().firstOrNull { it.id == romId }
-        if (found == null || !found.fileExists() || hostIp.isBlank()) {
-            _status.value = MirrorHostStatus(running = false, errorMessage = "Игра или IP телевизора не найдены")
+        if (hostIp.isBlank()) {
+            _status.value = MirrorHostStatus(
+                running = false,
+                connected = false,
+                errorMessage = "IP телевизора не указан"
+            )
             stopSelf()
             return START_NOT_STICKY
+        }
+
+        val localRepo = RomRepository(this)
+        repo = localRepo
+        val found = if (romId.isNotBlank()) {
+            localRepo.listRoms().firstOrNull { it.id == romId && it.fileExists() }
+        } else {
+            null
         }
 
         val mainPrefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
@@ -226,16 +291,31 @@ class ConsoleMirrorHostService : Service() {
         dualShockMode = HardwareControllerConfig.isPs1DualShockEnabled(this)
 
         currentRom = found
+        activeSystem = found?.system ?: ConsoleSystem.NES
+        menuTitle = found?.title ?: "Меню IGRUXA · Окно №2"
+        showMenuUi = found == null
+        gameLoaded = false
+        gamePaused = false
+        cleaned.set(false)
+
         startSafeForeground(found, withProjection = false)
         if (streaming.getAndSet(true)) {
+            if (found != null) {
+                loadGame(found)
+            }
             return START_NOT_STICKY
         }
 
         _status.value = MirrorHostStatus(
             running = true,
-            title = found.title,
-            system = found.system,
+            connected = false,
+            inMenu = showMenuUi,
+            gameLoaded = false,
+            gamePaused = false,
+            title = menuTitle,
+            system = activeSystem,
             hostName = hostName,
+            hostIp = hostIp,
             sixButtonSega = sixButtonSega,
             dualShockMode = dualShockMode,
             shaderPreset = shaderPreset,
@@ -246,26 +326,29 @@ class ConsoleMirrorHostService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startSafeForeground(rom: RomEntry, withProjection: Boolean) {
-        val openIntent = Intent(this, TvMirrorControllerActivity::class.java).apply {
+    private fun startSafeForeground(rom: RomEntry?, withProjection: Boolean) {
+        val openIntent = Intent(this, TvServerActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
-            putExtra(TvMirrorControllerActivity.EXTRA_ROM_ID, rom.id)
-            putExtra(TvMirrorControllerActivity.EXTRA_HOST_IP, hostIp)
-            putExtra(TvMirrorControllerActivity.EXTRA_HOST_NAME, hostName)
+            putExtra(TvServerActivity.EXTRA_HOST_IP, hostIp)
+            putExtra(TvServerActivity.EXTRA_HOST_PORT, hostPort)
+            putExtra(TvServerActivity.EXTRA_HOST_NAME, hostName)
         }
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val contentPi = PendingIntent.getActivity(this, 10, openIntent, piFlags)
         val stopIntent = Intent(this, ConsoleMirrorHostService::class.java).apply { action = ACTION_STOP }
         val stopPi = PendingIntent.getService(this, 11, stopIntent, piFlags)
 
+        val contentLabel = rom?.let { "${it.system.badge}: ${it.title} · Пульт на телефоне" }
+            ?: "Меню выбора игр и консолей на ТВ"
+
         val notif: Notification = NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("IGRUXA · Стрим на $hostName")
-            .setContentText("${rom.system.badge}: ${rom.title} · Геймпад на телефоне")
+            .setContentTitle("IGRUXA · ТВ: $hostName")
+            .setContentText(contentLabel)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentPi)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Остановить", stopPi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отключить ТВ", stopPi)
             .build()
 
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -317,7 +400,7 @@ class ConsoleMirrorHostService : Service() {
         }
     }
 
-    private fun launchMirrorEngine(rom: RomEntry, projCode: Int, projData: Intent?) {
+    private fun launchMirrorEngine(initialRom: RomEntry?, projCode: Int, projData: Intent?) {
         val bootThread = Thread {
             try {
                 val wantsAudio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
@@ -326,7 +409,7 @@ class ConsoleMirrorHostService : Service() {
                 var audioReady = false
                 if (wantsAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     runCatching {
-                        startSafeForeground(rom, withProjection = true)
+                        startSafeForeground(initialRom, withProjection = true)
                         val mpm = getSystemService(MediaProjectionManager::class.java)
                         mediaProjection = mpm?.getMediaProjection(projCode, projData!!)
                         audioReady = setupAudioCapture()
@@ -337,11 +420,13 @@ class ConsoleMirrorHostService : Service() {
                     error("Не удалось запустить аппаратный H.264 кодек на телефоне")
                 }
 
+                val handshakeTitle = initialRom?.title ?: menuTitle
+                val handshakeSysId = (initialRom?.system ?: activeSystem).id
                 val (sock, inp, out) = TvProjectionProtocol.openMirrorHandshake(
                     hostIp = hostIp,
                     port = hostPort,
-                    title = rom.title,
-                    systemId = rom.system.id,
+                    title = handshakeTitle,
+                    systemId = handshakeSysId,
                     width = streamW,
                     height = streamH,
                     fps = 60,
@@ -353,20 +438,35 @@ class ConsoleMirrorHostService : Service() {
                 inStream = inp
                 outStream = out
 
+                _status.value = _status.value.copy(
+                    running = true,
+                    connected = true,
+                    hasAudio = audioReady,
+                    inMenu = showMenuUi || initialRom == null,
+                    statusText = if (initialRom == null) {
+                        "Подключено к $hostName · Меню на ТВ"
+                    } else {
+                        "Запуск ${initialRom.title} на $hostName..."
+                    }
+                )
+
                 startSenderThread()
                 startEncoderDrainThread()
-                startReverseCommandThread(rom)
+                startReverseCommandThread()
                 if (audioReady) {
                     startAudioStreamThread()
                 }
-                startEmulationGlThread(rom, audioReady)
+                startUnifiedGlThread(initialRom, audioReady)
             } catch (t: Throwable) {
+                val errMsg = t.message ?: "Не удалось подключиться к $hostName ($hostIp)"
                 if (streaming.get()) {
                     _status.value = _status.value.copy(
                         running = false,
-                        errorMessage = t.message ?: "Не удалось подключиться к $hostName ($hostIp)"
+                        connected = false,
+                        errorMessage = errMsg
                     )
                 }
+                remoteListener?.onMirrorDisconnected(errMsg)
                 cleanupResources()
             }
         }
@@ -384,7 +484,7 @@ class ConsoleMirrorHostService : Service() {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                         setInteger(MediaFormat.KEY_PRIORITY, 0)
                         if (useLowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -404,6 +504,16 @@ class ConsoleMirrorHostService : Service() {
             }
         }
         return false
+    }
+
+    private fun requestSyncFrame() {
+        val enc = videoEncoder ?: return
+        runCatching {
+            val params = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            enc.setParameters(params)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -439,18 +549,34 @@ class ConsoleMirrorHostService : Service() {
         }.getOrDefault(false)
     }
 
+    private fun isSilentPcm(buf: ByteArray, len: Int): Boolean {
+        var i = 0
+        while (i + 1 < len) {
+            val lo = buf[i].toInt() and 0xFF
+            val hi = buf[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            if (sample > 140 || sample < -140) return false
+            i += 2
+        }
+        return true
+    }
+
     private fun startAudioStreamThread() {
         val rec = audioRecord ?: return
         audioThread = Thread {
             val adpcmState = ImaAdpcmCodec.EncoderState()
             try {
                 rec.startRecording()
-                // 20 ms chunks at 44.1kHz stereo 16-bit (3528 bytes) -> ~445 bytes IMA-ADPCM (~178 kbps)
+                // 20 ms chunks at 44.1kHz stereo 16-bit (3528 bytes) -> ~445 bytes IMA-ADPCM
                 val chunk = ByteArray(3528)
                 while (streaming.get()) {
                     val n = rec.read(chunk, 0, chunk.size)
                     val aligned = n and 3.inv()
                     if (aligned > 0) {
+                        val inMenuNow = showMenuUi || !gameLoaded || gamePaused
+                        if (inMenuNow && isSilentPcm(chunk, aligned)) {
+                            continue
+                        }
                         val encoded = ImaAdpcmCodec.encodeStereoPcmToMonoAdpcm(chunk, aligned, adpcmState)
                         if (encoded.isNotEmpty()) {
                             enqueuePacket(TvProjectionProtocol.PKT_AUDIO_ADPCM, 0, 0L, encoded, encoded.size)
@@ -497,11 +623,14 @@ class ConsoleMirrorHostService : Service() {
                 }
             } catch (t: Throwable) {
                 if (streaming.get()) {
+                    val msg = "Соединение с ТВ прервано: ${t.message}"
                     _status.value = _status.value.copy(
                         running = false,
-                        errorMessage = "Соединение с ТВ прервано: ${t.message}"
+                        connected = false,
+                        errorMessage = msg
                     )
                     streaming.set(false)
+                    remoteListener?.onMirrorDisconnected(msg)
                 }
             }
         }.apply {
@@ -567,7 +696,7 @@ class ConsoleMirrorHostService : Service() {
                             kbps = kbps,
                             rttMs = rtt,
                             targetKbps = currentBitrate / 1000,
-                            statusText = "Стрим на $hostName · $fps FPS · ${String.format("%.1f", kbps / 1000.0)} Мбит/с · ${rtt} мс"
+                            statusText = "ТВ $hostName · $fps FPS · ${String.format("%.1f", kbps / 1000.0)} Мбит/с · ${rtt} мс"
                         )
                         statStartMs = now
                         framesInSec = 0
@@ -576,11 +705,14 @@ class ConsoleMirrorHostService : Service() {
                 }
             } catch (t: Throwable) {
                 if (streaming.get()) {
+                    val msg = "Ошибка видеопотока: ${t.message}"
                     _status.value = _status.value.copy(
                         running = false,
-                        errorMessage = "Ошибка видеопотока: ${t.message}"
+                        connected = false,
+                        errorMessage = msg
                     )
                     streaming.set(false)
+                    remoteListener?.onMirrorDisconnected(msg)
                 }
             }
         }.apply {
@@ -591,7 +723,6 @@ class ConsoleMirrorHostService : Service() {
     }
 
     private fun runAdaptiveController(enc: MediaCodec, nowMs: Long) {
-        // Send lightweight RTT/telemetry ping
         val seq = pingSeqCounter.incrementAndGet()
         lastPingSentSeq.set(seq)
         lastPingSentMs.set(nowMs)
@@ -651,7 +782,7 @@ class ConsoleMirrorHostService : Service() {
         }
     }
 
-    private fun startReverseCommandThread(rom: RomEntry) {
+    private fun startReverseCommandThread() {
         val inp = inStream ?: return
         commandThread = Thread {
             try {
@@ -668,13 +799,13 @@ class ConsoleMirrorHostService : Service() {
                             applyShaderPreset(next)
                         }
                         TvProjectionProtocol.CMD_SAVE_STATE_1 -> {
-                            saveStateSlot(1) {}
+                            if (gameLoaded) saveStateSlot(1) {}
                         }
                         TvProjectionProtocol.CMD_LOAD_STATE_1 -> {
-                            loadStateSlot(1) {}
+                            if (gameLoaded) loadStateSlot(1) {}
                         }
                         TvProjectionProtocol.CMD_RESET_CONSOLE -> {
-                            resetConsole()
+                            if (gameLoaded) resetConsole()
                         }
                         TvProjectionProtocol.CMD_TELEMETRY -> {
                             val seq = inp.readInt()
@@ -689,6 +820,28 @@ class ConsoleMirrorHostService : Service() {
                                 lastTvSkipped.addAndGet(tvSkipped)
                             }
                         }
+                        TvProjectionProtocol.CMD_REMOTE_KEY -> {
+                            val action = inp.readByte().toInt()
+                            val keyCode = inp.readInt()
+                            val port = inp.readByte().toInt().coerceIn(0, 1)
+                            if (showMenuUi || !gameLoaded || gamePaused) {
+                                remoteListener?.onRemoteMenuKey(action, keyCode)
+                            } else {
+                                sendKeyEvent(action, keyCode, port)
+                            }
+                        }
+                        TvProjectionProtocol.CMD_REMOTE_MOTION -> {
+                            val port = inp.readByte().toInt().coerceIn(0, 1)
+                            val source = inp.readInt()
+                            val x = inp.readFloat()
+                            val y = inp.readFloat()
+                            if (!showMenuUi && gameLoaded && !gamePaused) {
+                                sendMotionEvent(source, x, y, port)
+                            }
+                        }
+                        TvProjectionProtocol.CMD_TOGGLE_PAUSE_MENU -> {
+                            remoteListener?.onRemoteTogglePauseMenu()
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -698,22 +851,27 @@ class ConsoleMirrorHostService : Service() {
             isDaemon = true
             start()
         }
-        sendStateInfoToTv(rom)
+        sendStateInfoToTv()
     }
 
-    private fun sendStateInfoToTv(rom: RomEntry) {
+    private fun sendStateInfoToTv() {
         val out = outStream ?: return
         val st = _status.value
-        val shortLabel = DaisyQuickMenuOverlay.shortFilterName(shaderPreset, rom.system)
+        val sys = currentRom?.system ?: activeSystem
+        val shortLabel = DaisyQuickMenuOverlay.shortFilterName(shaderPreset, sys)
         runCatching {
             synchronized(sendLock) {
                 out.writeByte(TvProjectionProtocol.PKT_STATE_INFO.toInt())
-                out.writeUTF(rom.system.id)
+                out.writeUTF(sys.id)
                 out.writeUTF(shaderPreset.id)
                 out.writeUTF(shortLabel)
                 out.writeInt(st.discCount)
                 out.writeInt(st.currentDisc)
                 out.writeBoolean(st.dualShockMode)
+                out.writeBoolean(st.inMenu)
+                out.writeInt(4)
+                out.writeInt(3)
+                out.writeUTF(st.title)
                 out.flush()
             }
         }
@@ -746,7 +904,6 @@ class ConsoleMirrorHostService : Service() {
     private fun enqueuePacket(type: Byte, flags: Int, ptsUs: Long, data: ByteArray, length: Int) {
         if (!streaming.get()) return
         if (type == TvProjectionProtocol.PKT_AUDIO_ADPCM || type == TvProjectionProtocol.PKT_AUDIO_PCM) {
-            // Keep audio drift under ~100 ms when Wi-Fi stalls
             if (pendingAudioPackets.get() >= 5) return
             pendingAudioPackets.incrementAndGet()
         } else if (type == TvProjectionProtocol.PKT_VIDEO_FRAME) {
@@ -788,70 +945,22 @@ class ConsoleMirrorHostService : Service() {
         }
     }
 
-    private fun startEmulationGlThread(rom: RomEntry, hasAudio: Boolean) {
-        val localRepo = repo ?: return
+    private fun startUnifiedGlThread(initialRom: RomEntry?, hasAudio: Boolean) {
         glThread = Thread({
             try {
                 val glesVersion = RetroHostHelper.getGlesVersion(this@ConsoleMirrorHostService)
                 initEgl(glesVersion)
-                val data = RetroHostHelper.buildRetroViewData(
-                    context = this@ConsoleMirrorHostService,
-                    repo = localRepo,
-                    rom = rom,
-                    shaderPreset = shaderPreset,
-                    sixButtonSega = sixButtonSega,
-                    rumbleEnabled = false
-                )
+                initMenuQuadGl()
 
-                var createdView: GLRetroView? = null
-                var createdOwner: LifecycleOwner? = null
-                val initLatch = CountDownLatch(1)
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    runCatching {
-                        val owner = object : LifecycleOwner {
-                            private val reg = LifecycleRegistry(this).apply { currentState = Lifecycle.State.CREATED }
-                            override val lifecycle: Lifecycle get() = reg
-                        }
-                        createdOwner = owner
-                        createdView = GLRetroView(this@ConsoleMirrorHostService, data)
-                    }
-                    initLatch.countDown()
+                if (initialRom != null) {
+                    loadGameOnGlThread(initialRom, hasAudio)
+                } else {
+                    sendStateInfoToTv()
+                    requestSyncFrame()
                 }
-                initLatch.await(3L, TimeUnit.SECONDS)
-                val view = createdView ?: error("Не удалось создать GLRetroView")
-                val dummyOwner = createdOwner ?: error("Не удалось создать LifecycleOwner")
 
-                view.onCreate(dummyOwner)
-                callbackView = view
-
-                LibretroDroid.loadGameFromPath(rom.filePath)
-                data.saveRAMState?.let {
-                    LibretroDroid.unserializeSRAM(it)
-                    data.saveRAMState = null
-                }
-                LibretroDroid.onSurfaceCreated()
-                LibretroDroid.onSurfaceChanged(streamW, streamH)
-
-                applyControllerTypeOnGlThread(rom.system)
-                LibretroDroid.resume()
-
-                val discs = if (rom.system == ConsoleSystem.PS1) {
-                    runCatching { LibretroDroid.availableDisks() }.getOrDefault(1).coerceAtLeast(1)
-                } else 1
-                val curDisc = if (rom.system == ConsoleSystem.PS1) {
-                    runCatching { LibretroDroid.currentDisk() + 1 }.getOrDefault(1)
-                } else 1
-
-                _status.value = _status.value.copy(
-                    running = true,
-                    hasAudio = hasAudio,
-                    discCount = discs,
-                    currentDisc = curDisc,
-                    statusText = "Трансляция на $hostName активна"
-                )
-                sendStateInfoToTv(rom)
-
-                val frameNs = 16_683_350L
+                val gameFrameNs = 16_683_350L
+                val menuFrameNs = 40_000_000L // ~25 FPS crisp menu mirror
                 var nextFrameAtNs = System.nanoTime()
                 var frameIndex = 0L
 
@@ -860,24 +969,47 @@ class ConsoleMirrorHostService : Service() {
                         val task = controlQueue.poll() ?: break
                         runCatching { task.run() }
                     }
-                    GLES20.glViewport(0, 0, streamW, streamH)
-                    LibretroDroid.step(view)
 
-                    val divider = videoSwapDivider.coerceIn(1, 3)
-                    val networkBusy = pendingVideoBytes.get() > 110_000
-                    if ((frameIndex % divider == 0L) && !networkBusy) {
+                    val activeView = callbackView
+                    val renderingMenu = showMenuUi || !gameLoaded || gamePaused || activeView == null
+
+                    if (renderingMenu) {
+                        drawMenuQuadOnGlThread()
                         val ptsNs = System.nanoTime()
                         EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
                         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
-                    }
-                    frameIndex++
+                        menuFrameDirty = false
 
-                    nextFrameAtNs += frameNs
-                    val sleepNs = nextFrameAtNs - System.nanoTime()
-                    if (sleepNs > 1_000_000L) {
-                        Thread.sleep(sleepNs / 1_000_000L, (sleepNs % 1_000_000L).toInt())
-                    } else if (sleepNs < -frameNs * 4L) {
+                        val deadlineNs = ptsNs + menuFrameNs
+                        while (streaming.get() && System.nanoTime() < deadlineNs && !menuFrameDirty) {
+                            while (true) {
+                                val task = controlQueue.poll() ?: break
+                                runCatching { task.run() }
+                            }
+                            if (showMenuUi.not() && gameLoaded && !gamePaused && callbackView != null) break
+                            Thread.sleep(6L)
+                        }
                         nextFrameAtNs = System.nanoTime()
+                    } else {
+                        GLES20.glViewport(0, 0, streamW, streamH)
+                        LibretroDroid.step(activeView!!)
+
+                        val divider = videoSwapDivider.coerceIn(1, 3)
+                        val networkBusy = pendingVideoBytes.get() > 110_000
+                        if ((frameIndex % divider == 0L) && !networkBusy) {
+                            val ptsNs = System.nanoTime()
+                            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
+                            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+                        }
+                        frameIndex++
+
+                        nextFrameAtNs += gameFrameNs
+                        val sleepNs = nextFrameAtNs - System.nanoTime()
+                        if (sleepNs > 1_000_000L) {
+                            Thread.sleep(sleepNs / 1_000_000L, (sleepNs % 1_000_000L).toInt())
+                        } else if (sleepNs < -gameFrameNs * 4L) {
+                            nextFrameAtNs = System.nanoTime()
+                        }
                     }
                 }
 
@@ -885,13 +1017,16 @@ class ConsoleMirrorHostService : Service() {
                     val task = controlQueue.poll() ?: break
                     runCatching { task.run() }
                 }
-                saveSramBlockingOnGlThread()
+                unloadActiveGameOnGlThread()
             } catch (t: Throwable) {
                 if (streaming.get()) {
+                    val msg = t.message ?: "Ошибка эмуляции ${activeSystem.badge}"
                     _status.value = _status.value.copy(
                         running = false,
-                        errorMessage = t.message ?: "Ошибка эмуляции ${rom.system.badge}"
+                        connected = false,
+                        errorMessage = msg
                     )
+                    remoteListener?.onMirrorDisconnected(msg)
                 }
             } finally {
                 cleanupResources()
@@ -899,6 +1034,238 @@ class ConsoleMirrorHostService : Service() {
         }, "GLThread-IgruxaMirror") // MUST start with "GLThread" for GLRetroView.runOnEmulationThread
         glThread?.priority = Thread.MAX_PRIORITY
         glThread?.start()
+    }
+
+    private fun loadGameOnGlThread(rom: RomEntry, hasAudio: Boolean = _status.value.hasAudio) {
+        val localRepo = repo ?: return
+        unloadActiveGameOnGlThread()
+
+        val mainPrefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
+        sixButtonSega = mainPrefs.getBoolean("sega_6btn", true)
+        dualShockMode = HardwareControllerConfig.isPs1DualShockEnabled(this)
+
+        val data = RetroHostHelper.buildRetroViewData(
+            context = this,
+            repo = localRepo,
+            rom = rom,
+            shaderPreset = shaderPreset,
+            sixButtonSega = sixButtonSega,
+            rumbleEnabled = false
+        )
+
+        var createdView: GLRetroView? = null
+        var createdOwner: LifecycleOwner? = null
+        var createdReg: LifecycleRegistry? = null
+        val initLatch = CountDownLatch(1)
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                lateinit var reg: LifecycleRegistry
+                val owner = object : LifecycleOwner {
+                    override val lifecycle: Lifecycle get() = reg
+                }
+                reg = LifecycleRegistry(owner).apply {
+                    currentState = Lifecycle.State.CREATED
+                }
+                createdOwner = owner
+                createdReg = reg
+                createdView = GLRetroView(this@ConsoleMirrorHostService, data)
+            }
+            initLatch.countDown()
+        }
+        initLatch.await(3L, TimeUnit.SECONDS)
+        val view = createdView ?: error("Не удалось создать GLRetroView")
+        val dummyOwner = createdOwner ?: error("Не удалось создать LifecycleOwner")
+
+        view.onCreate(dummyOwner)
+        callbackView = view
+        callbackOwner = dummyOwner
+        callbackRegistry = createdReg
+        currentRom = rom
+        activeSystem = rom.system
+        menuTitle = rom.title
+
+        LibretroDroid.loadGameFromPath(rom.filePath)
+        data.saveRAMState?.let {
+            LibretroDroid.unserializeSRAM(it)
+            data.saveRAMState = null
+        }
+        LibretroDroid.onSurfaceCreated()
+        LibretroDroid.onSurfaceChanged(streamW, streamH)
+
+        applyControllerTypeOnGlThread(rom.system)
+        LibretroDroid.resume()
+
+        val discs = if (rom.system == ConsoleSystem.PS1) {
+            runCatching { LibretroDroid.availableDisks() }.getOrDefault(1).coerceAtLeast(1)
+        } else 1
+        val curDisc = if (rom.system == ConsoleSystem.PS1) {
+            runCatching { LibretroDroid.currentDisk() + 1 }.getOrDefault(1)
+        } else 1
+
+        gameLoaded = true
+        gamePaused = false
+        showMenuUi = false
+        _status.value = _status.value.copy(
+            running = true,
+            connected = true,
+            inMenu = false,
+            gameLoaded = true,
+            gamePaused = false,
+            title = rom.title,
+            system = rom.system,
+            hasAudio = hasAudio,
+            discCount = discs,
+            currentDisc = curDisc,
+            sixButtonSega = sixButtonSega,
+            dualShockMode = dualShockMode,
+            shaderPreset = shaderPreset,
+            statusText = "Трансляция ${rom.title} на $hostName"
+        )
+        sendStateInfoToTv()
+        requestSyncFrame()
+        startSafeForeground(rom, withProjection = mediaProjection != null)
+    }
+
+    private fun unloadActiveGameOnGlThread() {
+        val oldView = callbackView
+        val oldOwner = callbackOwner
+        if (oldView == null && !gameLoaded) return
+
+        saveSramBlockingOnGlThread()
+        runCatching { LibretroDroid.pause() }
+        if (oldView != null) {
+            runCatching { oldView.onDestroy() }
+        }
+        runCatching { LibretroDroid.destroy() }
+        callbackView = null
+        callbackOwner = null
+        callbackRegistry = null
+        currentRom = null
+        gameLoaded = false
+        gamePaused = false
+    }
+
+    private fun initMenuQuadGl() {
+        val vSrc = """
+            attribute vec2 aPos;
+            attribute vec2 aTex;
+            varying vec2 vTex;
+            void main() {
+                gl_Position = vec4(aPos, 0.0, 1.0);
+                vTex = aTex;
+            }
+        """.trimIndent()
+        val fSrc = """
+            precision mediump float;
+            varying vec2 vTex;
+            uniform sampler2D uTex;
+            void main() {
+                gl_FragColor = texture2D(uTex, vTex);
+            }
+        """.trimIndent()
+
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vSrc)
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fSrc)
+        val prog = GLES20.glCreateProgram()
+        GLES20.glAttachShader(prog, vs)
+        GLES20.glAttachShader(prog, fs)
+        GLES20.glLinkProgram(prog)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+
+        menuProgram = prog
+        menuPosLoc = GLES20.glGetAttribLocation(prog, "aPos")
+        menuTexLoc = GLES20.glGetAttribLocation(prog, "aTex")
+        menuSamplerLoc = GLES20.glGetUniformLocation(prog, "uTex")
+
+        val texIds = IntArray(1)
+        GLES20.glGenTextures(1, texIds, 0)
+        menuTextureId = texIds[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, menuTextureId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        menuTexInitialized = false
+
+        val verts = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+        val uvs = floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
+        quadVertBuf = ByteBuffer.allocateDirect(verts.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(verts)
+            position(0)
+        }
+        quadUvBuf = ByteBuffer.allocateDirect(uvs.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(uvs)
+            position(0)
+        }
+    }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val id = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(id, src)
+        GLES20.glCompileShader(id)
+        return id
+    }
+
+    private fun drawMenuQuadOnGlThread() {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        if (activeGlesVersion >= 3) {
+            runCatching { GLES30.glBindVertexArray(0) }
+        }
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glViewport(0, 0, streamW, streamH)
+        GLES20.glClearColor(0.043f, 0.051f, 0.071f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+        var needUpload = false
+        synchronized(menuBitmapLock) {
+            val stg = stagingMenuBitmap
+            if (stg != null && !stg.isRecycled && (menuFrameDirty || !menuTexInitialized)) {
+                val dst = activeUploadBitmap
+                if (dst == null || dst.isRecycled || dst.width != stg.width || dst.height != stg.height) {
+                    dst?.recycle()
+                    activeUploadBitmap = Bitmap.createBitmap(stg.width, stg.height, Bitmap.Config.ARGB_8888)
+                }
+                activeUploadBitmap?.let { uploadBmp ->
+                    Canvas(uploadBmp).drawBitmap(stg, 0f, 0f, null)
+                    needUpload = true
+                }
+            }
+        }
+
+        val uploadBmp = activeUploadBitmap
+        if (uploadBmp == null || uploadBmp.isRecycled) return
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, menuTextureId)
+        if (needUpload) {
+            if (!menuTexInitialized) {
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, uploadBmp, 0)
+                menuTexInitialized = true
+            } else {
+                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, uploadBmp)
+            }
+        }
+        if (!menuTexInitialized) return
+
+        GLES20.glUseProgram(menuProgram)
+        val vb = quadVertBuf ?: return
+        val ub = quadUvBuf ?: return
+        vb.position(0)
+        ub.position(0)
+        GLES20.glEnableVertexAttribArray(menuPosLoc)
+        GLES20.glVertexAttribPointer(menuPosLoc, 2, GLES20.GL_FLOAT, false, 0, vb)
+        GLES20.glEnableVertexAttribArray(menuTexLoc)
+        GLES20.glVertexAttribPointer(menuTexLoc, 2, GLES20.GL_FLOAT, false, 0, ub)
+        GLES20.glUniform1i(menuSamplerLoc, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(menuPosLoc)
+        GLES20.glDisableVertexAttribArray(menuTexLoc)
     }
 
     private fun applyControllerTypeOnGlThread(system: ConsoleSystem) {
@@ -927,6 +1294,7 @@ class ConsoleMirrorHostService : Service() {
         val glesAttempts = if (requestedGles >= 3) listOf(3, 2) else listOf(2)
         var chosenConfig: EGLConfig? = null
         var chosenCtx: EGLContext = EGL14.EGL_NO_CONTEXT
+        var chosenGles = 2
 
         for (gles in glesAttempts) {
             val renderBit = if (gles >= 3) EGL_OPENGL_ES3_BIT else EGL14.EGL_OPENGL_ES2_BIT
@@ -962,6 +1330,7 @@ class ConsoleMirrorHostService : Service() {
                     if (ctx != EGL14.EGL_NO_CONTEXT) {
                         chosenConfig = cfg
                         chosenCtx = ctx
+                        chosenGles = gles
                         break
                     }
                 }
@@ -970,6 +1339,7 @@ class ConsoleMirrorHostService : Service() {
         }
         if (chosenConfig == null || chosenCtx == EGL14.EGL_NO_CONTEXT) error("Не удалось создать EGL контекст")
 
+        activeGlesVersion = chosenGles
         eglContext = chosenCtx
         eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, chosenConfig, surface, intArrayOf(EGL14.EGL_NONE), 0)
         if (eglSurface == EGL14.EGL_NO_SURFACE) error("eglCreateWindowSurface failed")
@@ -979,6 +1349,7 @@ class ConsoleMirrorHostService : Service() {
     private fun saveSramBlockingOnGlThread() {
         val r = repo ?: return
         val rom = currentRom ?: return
+        if (!gameLoaded) return
         runCatching {
             val bytes = LibretroDroid.serializeSRAM()
             if (bytes.isNotEmpty()) {
@@ -987,27 +1358,126 @@ class ConsoleMirrorHostService : Service() {
         }
     }
 
+    fun submitMenuFrame(bmp: Bitmap) {
+        if (!streaming.get() || bmp.isRecycled) return
+        synchronized(menuBitmapLock) {
+            var stg = stagingMenuBitmap
+            if (stg == null || stg.isRecycled || stg.width != streamW || stg.height != streamH) {
+                stg?.recycle()
+                stg = Bitmap.createBitmap(streamW, streamH, Bitmap.Config.ARGB_8888)
+                stagingMenuBitmap = stg
+            }
+            val c = Canvas(stg)
+            if (bmp.width == streamW && bmp.height == streamH) {
+                c.drawBitmap(bmp, 0f, 0f, null)
+            } else {
+                c.drawBitmap(bmp, Rect(0, 0, bmp.width, bmp.height), Rect(0, 0, streamW, streamH), null)
+            }
+            menuFrameDirty = true
+        }
+    }
+
+    fun updateMenuContext(system: ConsoleSystem, title: String, inMenu: Boolean) {
+        val changedMode = (showMenuUi != inMenu) || (activeSystem != system)
+        activeSystem = system
+        menuTitle = title
+        showMenuUi = inMenu
+        _status.value = _status.value.copy(
+            system = currentRom?.system ?: system,
+            title = if (gameLoaded && !inMenu) (currentRom?.title ?: title) else title,
+            inMenu = inMenu || !gameLoaded || gamePaused
+        )
+        sendStateInfoToTv()
+        if (changedMode) {
+            requestSyncFrame()
+        }
+    }
+
+    fun loadGame(rom: RomEntry) {
+        if (!streaming.get()) return
+        controlQueue.offer(Runnable {
+            runCatching {
+                loadGameOnGlThread(rom, _status.value.hasAudio)
+            }.onFailure { err ->
+                showMenuUi = true
+                _status.value = _status.value.copy(
+                    inMenu = true,
+                    gameLoaded = false,
+                    errorMessage = "Ошибка запуска ${rom.title}: ${err.message}"
+                )
+                sendStateInfoToTv()
+            }
+        })
+    }
+
+    fun setGamePaused(paused: Boolean) {
+        if (!gameLoaded) return
+        gamePaused = paused
+        showMenuUi = paused
+        controlQueue.offer(Runnable {
+            runCatching {
+                if (paused) {
+                    saveSramBlockingOnGlThread()
+                    LibretroDroid.pause()
+                } else {
+                    LibretroDroid.resume()
+                }
+            }
+            requestSyncFrame()
+        })
+        _status.value = _status.value.copy(
+            gamePaused = paused,
+            inMenu = paused
+        )
+        sendStateInfoToTv()
+    }
+
+    fun returnToMenuShell() {
+        showMenuUi = true
+        controlQueue.offer(Runnable {
+            unloadActiveGameOnGlThread()
+            _status.value = _status.value.copy(
+                inMenu = true,
+                gameLoaded = false,
+                gamePaused = false,
+                title = menuTitle,
+                discCount = 1,
+                currentDisc = 1,
+                statusText = "Подключено к $hostName · Меню на ТВ"
+            )
+            sendStateInfoToTv()
+            requestSyncFrame()
+            startSafeForeground(null, withProjection = mediaProjection != null)
+        })
+    }
+
     fun sendKeyEvent(action: Int, keyCode: Int, port: Int = 0) {
+        if (!gameLoaded || gamePaused || showMenuUi) return
         controlQueue.offer(Runnable { LibretroDroid.onKeyEvent(port, action, keyCode) })
     }
 
     fun sendMotionEvent(source: Int, xAxis: Float, yAxis: Float, port: Int = 0) {
+        if (!gameLoaded || gamePaused || showMenuUi) return
         controlQueue.offer(Runnable { LibretroDroid.onMotionEvent(port, source, xAxis, yAxis) })
     }
 
     fun toggleDualShockMode(): Boolean {
         dualShockMode = !dualShockMode
         HardwareControllerConfig.setPs1DualShockEnabled(this, dualShockMode)
-        controlQueue.offer(Runnable { applyControllerTypeOnGlThread(ConsoleSystem.PS1) })
+        if (gameLoaded) {
+            controlQueue.offer(Runnable { applyControllerTypeOnGlThread(ConsoleSystem.PS1) })
+        }
         _status.value = _status.value.copy(dualShockMode = dualShockMode)
-        currentRom?.let { sendStateInfoToTv(it) }
+        sendStateInfoToTv()
         return dualShockMode
     }
 
     fun toggleSegaButtons(): Boolean {
         sixButtonSega = !sixButtonSega
         getSharedPreferences("igruxa_prefs", MODE_PRIVATE).edit().putBoolean("sega_6btn", sixButtonSega).apply()
-        controlQueue.offer(Runnable { applyControllerTypeOnGlThread(ConsoleSystem.SEGA_MD) })
+        if (gameLoaded) {
+            controlQueue.offer(Runnable { applyControllerTypeOnGlThread(ConsoleSystem.SEGA_MD) })
+        }
         _status.value = _status.value.copy(sixButtonSega = sixButtonSega)
         return sixButtonSega
     }
@@ -1016,30 +1486,38 @@ class ConsoleMirrorHostService : Service() {
         shaderPreset = preset
         getSharedPreferences("igruxa_prefs", MODE_PRIVATE).edit()
             .putString("tv_shader_preset_v4", preset.id).apply()
-        val sys = currentRom?.system ?: ConsoleSystem.NES
-        controlQueue.offer(Runnable {
-            callbackView?.let { RetroHostHelper.applyShaderPreset(it, preset, sys) }
-        })
+        val sys = currentRom?.system ?: activeSystem
+        if (gameLoaded) {
+            controlQueue.offer(Runnable {
+                callbackView?.let { RetroHostHelper.applyShaderPreset(it, preset, sys) }
+            })
+        }
         _status.value = _status.value.copy(shaderPreset = preset)
-        currentRom?.let { sendStateInfoToTv(it) }
+        sendStateInfoToTv()
     }
 
     fun changeDisk(indexZeroBased: Int) {
+        if (!gameLoaded) return
         controlQueue.offer(Runnable {
             LibretroDroid.changeDisk(indexZeroBased)
             val cur = runCatching { LibretroDroid.currentDisk() + 1 }.getOrDefault(indexZeroBased + 1)
             _status.value = _status.value.copy(currentDisc = cur)
-            currentRom?.let { sendStateInfoToTv(it) }
+            sendStateInfoToTv()
         })
     }
 
     fun resetConsole() {
-        controlQueue.offer(Runnable { LibretroDroid.reset() })
+        if (!gameLoaded) return
+        controlQueue.offer(Runnable {
+            LibretroDroid.reset()
+            requestSyncFrame()
+        })
     }
 
     fun saveStateSlot(slot: Int, onDone: (Boolean) -> Unit) {
         val r = repo ?: return onDone(false)
         val rom = currentRom ?: return onDone(false)
+        if (!gameLoaded) return onDone(false)
         controlQueue.offer(Runnable {
             val ok = runCatching {
                 val bytes = LibretroDroid.serializeState()
@@ -1056,10 +1534,12 @@ class ConsoleMirrorHostService : Service() {
     fun loadStateSlot(slot: Int, onDone: (Boolean) -> Unit) {
         val r = repo ?: return onDone(false)
         val rom = currentRom ?: return onDone(false)
+        if (!gameLoaded) return onDone(false)
         val file = r.getStateFile(rom.id, slot)
         if (!file.exists()) return onDone(false)
         controlQueue.offer(Runnable {
             val ok = runCatching { LibretroDroid.unserializeState(file.readBytes()) }.getOrDefault(false)
+            if (ok) requestSyncFrame()
             onDone(ok)
         })
     }
@@ -1068,7 +1548,7 @@ class ConsoleMirrorHostService : Service() {
         controlQueue.offer(Runnable { saveSramBlockingOnGlThread() })
     }
 
-    fun stopMirrorAndExit() {
+    fun stopMirrorAndDisconnect() {
         if (!streaming.getAndSet(false)) {
             cleanupResources()
             return
@@ -1080,17 +1560,21 @@ class ConsoleMirrorHostService : Service() {
         })
         Thread {
             runCatching { latch.await(600L, TimeUnit.MILLISECONDS) }
-            runCatching { glThread?.join(700L) }
+            runCatching { glThread?.join(900L) }
             cleanupResources()
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                exitProcess(0)
-            }, 150L)
+            remoteListener?.onMirrorDisconnected(null)
         }.start()
+    }
+
+    fun stopMirrorAndExit() {
+        stopMirrorAndDisconnect()
     }
 
     private fun cleanupResources() {
         if (!cleaned.compareAndSet(false, true)) return
         streaming.set(false)
+        gameLoaded = false
+        gamePaused = false
         txQueue.clear()
         synchronized(senderSignal) {
             senderSignal.notifyAll()
@@ -1115,7 +1599,18 @@ class ConsoleMirrorHostService : Service() {
         videoEncoder = null
         runCatching { encoderInputSurface?.release() }
         encoderInputSurface = null
+        synchronized(menuBitmapLock) {
+            stagingMenuBitmap?.recycle()
+            stagingMenuBitmap = null
+            activeUploadBitmap?.recycle()
+            activeUploadBitmap = null
+        }
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            if (menuProgram != 0) runCatching { GLES20.glDeleteProgram(menuProgram) }
+            if (menuTextureId != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(menuTextureId), 0) }
+            menuProgram = 0
+            menuTextureId = 0
+            menuTexInitialized = false
             runCatching { EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT) }
             if (eglSurface != EGL14.EGL_NO_SURFACE) runCatching { EGL14.eglDestroySurface(eglDisplay, eglSurface) }
             if (eglContext != EGL14.EGL_NO_CONTEXT) runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
@@ -1128,7 +1623,12 @@ class ConsoleMirrorHostService : Service() {
         wakeLock = null
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         wifiLock = null
-        _status.value = _status.value.copy(running = false)
+        _status.value = _status.value.copy(
+            running = false,
+            connected = false,
+            gameLoaded = false,
+            gamePaused = false
+        )
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

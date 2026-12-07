@@ -479,6 +479,18 @@ object RetroHostHelper {
         val action = event.action
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
 
+        if (HardwareControllerConfig.isDedicatedPsOrModeKey(event)) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                onPauseCombo?.invoke()
+            }
+            return true
+        }
+
+        if (HardwareControllerConfig.checkMenuChord(context, system, event)) {
+            onPauseCombo?.invoke()
+            return true
+        }
+
         val isRealPad = HardwareControllerConfig.isRealControllerDevice(event.device) ||
             KeyEvent.isGamepadButton(event.keyCode)
         if (!isRealPad) return false

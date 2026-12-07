@@ -101,7 +101,6 @@ class EmulationActivity : AppCompatActivity() {
     private var fastForward = false
     private var menuVisible = false
     private var sramSavedThisPause = false
-    private var launchedMirrorTransfer = false
     private var prevPs1TouchMask = 0
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -963,19 +962,6 @@ class EmulationActivity : AppCompatActivity() {
             ).apply { bottomMargin = gap })
         }
 
-        if (!isTvDevice) {
-            val tvBtn = UiKit.makeHardwareButton(
-                this, "Транслировать на ТВ (60 FPS · Телефон = Сервер)",
-                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE"
-            ).apply {
-                tag = "tv_cast"
-                setOnClickListener { projectCurrentToTv(activeRom) }
-            }
-            pauseButtonsContainer.addView(tvBtn, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = gap })
-        }
-
         val exitRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val resetBtn = UiKit.makeHardwareButton(this, "Сбросить").apply {
             tag = "reset"
@@ -1046,7 +1032,7 @@ class EmulationActivity : AppCompatActivity() {
     override fun onDestroy() {
         displayManager?.unregisterDisplayListener(displayListener)
         detachPresentation()
-        val terminateGameProcess = isFinishing && !isChangingConfigurations && !launchedMirrorTransfer
+        val terminateGameProcess = isFinishing && !isChangingConfigurations
         if (terminateGameProcess) {
             retroView?.let { runCatching { lifecycle.removeObserver(it) } }
         }
@@ -1058,6 +1044,18 @@ class EmulationActivity : AppCompatActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val activeRom = rom
+        if (HardwareControllerConfig.isDedicatedPsOrModeKey(event)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !isAnyPadInEditMode()) {
+                if (menuVisible) hidePauseMenu() else showPauseMenu()
+            }
+            return true
+        }
+        if (activeRom != null && HardwareControllerConfig.checkMenuChord(this, activeRom.system, event)) {
+            if (!isAnyPadInEditMode()) {
+                if (menuVisible) hidePauseMenu() else showPauseMenu()
+            }
+            return true
+        }
         if (daisyMenu.isShowing && daisyMenu.handleKeyEvent(event)) {
             return true
         }
@@ -1218,16 +1216,4 @@ class EmulationActivity : AppCompatActivity() {
         }
     }
 
-    private fun projectCurrentToTv(activeRom: RomEntry) {
-        if (!sramSavedThisPause) {
-            RetroHostHelper.persistSramSafe(retroView, repo, activeRom.id)
-            sramSavedThisPause = true
-        }
-        launchedMirrorTransfer = true
-        startActivity(
-            Intent(this, TvMirrorControllerActivity::class.java)
-                .putExtra(TvMirrorControllerActivity.EXTRA_ROM_ID, activeRom.id)
-        )
-        finish()
-    }
 }
