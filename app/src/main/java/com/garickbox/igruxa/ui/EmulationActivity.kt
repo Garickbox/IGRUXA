@@ -47,6 +47,7 @@ class EmulationActivity : AppCompatActivity() {
         private val exitHandler = Handler(Looper.getMainLooper())
         private const val PREFS = "igruxa_prefs"
         private const val KEY_SHADER = "phone_shader_preset_v2"
+        private const val KEY_PS2_SHADER = "ps2_shader_preset_v1"
         private const val KEY_TV_SHADER = "tv_shader_preset_v4"
         private const val KEY_TV_RENDER_SCALE = "tv_render_scale_v2"
         private const val KEY_ASPECT = "phone_aspect_mode_v1"
@@ -132,8 +133,13 @@ class EmulationActivity : AppCompatActivity() {
         isTvDevice = RetroHostHelper.isTelevisionDevice(this)
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        val defaultPhoneShader = if (activeRom.system == ConsoleSystem.PS1 || activeRom.system == ConsoleSystem.PS2) ShaderPreset.XBR2 else ShaderPreset.CUT3
-        shaderPreset = ShaderPreset.fromId(prefs.getString(KEY_SHADER, defaultPhoneShader.id), defaultPhoneShader)
+        val defaultPhoneShader = when (activeRom.system) {
+            ConsoleSystem.PS2 -> ShaderPreset.SHARP
+            ConsoleSystem.PS1 -> ShaderPreset.XBR2
+            else -> ShaderPreset.CUT3
+        }
+        val shaderPrefKey = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
+        shaderPreset = ShaderPreset.fromId(prefs.getString(shaderPrefKey, defaultPhoneShader.id), defaultPhoneShader)
         tvShaderPreset = ShaderPreset.fromId(prefs.getString(KEY_TV_SHADER, ShaderPreset.XBR2.id), ShaderPreset.XBR2)
         tvRenderScale = TvRenderScale.fromId(prefs.getString(KEY_TV_RENDER_SCALE, TvRenderScale.NATIVE.id), TvRenderScale.NATIVE)
         aspectMode = AspectMode.fromId(prefs.getString(KEY_ASPECT, AspectMode.AUTO.id))
@@ -257,7 +263,8 @@ class EmulationActivity : AppCompatActivity() {
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_SHADER, next.id).apply()
                 } else {
                     shaderPreset = next
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SHADER, next.id).apply()
+                    val key = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(key, next.id).apply()
                 }
                 RetroHostHelper.applyShaderPreset(retroView, next, activeRom.system)
                 val activeAspect = if (useTv) tvAspectMode else aspectMode
@@ -1135,7 +1142,8 @@ class EmulationActivity : AppCompatActivity() {
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_SHADER, chosen.id).apply()
                 } else {
                     shaderPreset = chosen
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SHADER, chosen.id).apply()
+                    val key = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(key, chosen.id).apply()
                 }
                 RetroHostHelper.applyShaderPreset(retroView, chosen, activeRom.system)
                 rebuildPauseButtons(activeRom, focusTag = "shader")

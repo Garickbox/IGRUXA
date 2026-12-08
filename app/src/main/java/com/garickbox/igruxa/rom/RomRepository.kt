@@ -489,13 +489,24 @@ class RomRepository(private val context: Context) {
         val probeFiles = files.filter { it.extension.lowercase() in setOf("iso", "bin", "img") }
         val buf = ByteArray(131072)
         for (f in probeFiles) {
-            val textHead = runCatching {
+            val isPs2 = runCatching {
                 FileInputStream(f).use { inp ->
-                    val n = inp.read(buf)
-                    if (n > 0) String(buf, 0, n, Charsets.ISO_8859_1) else ""
+                    var scanned = 0L
+                    var hit = false
+                    while (scanned < 4L * 1024L * 1024L) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        val chunk = String(buf, 0, n, Charsets.ISO_8859_1)
+                        if ("BOOT2" in chunk || "PLAYSTATION2" in chunk) {
+                            hit = true
+                            break
+                        }
+                        scanned += n
+                    }
+                    hit
                 }
-            }.getOrDefault("")
-            if ("BOOT2" in textHead || "PLAYSTATION2" in textHead) {
+            }.getOrDefault(false)
+            if (isPs2) {
                 return ConsoleSystem.PS2
             }
         }
@@ -574,10 +585,10 @@ class RomRepository(private val context: Context) {
 
         val bootFile: File
         val discCount: Int
-        if (m3uExisting != null) {
+        if (m3uExisting != null && resolvedSystem != ConsoleSystem.PS2) {
             bootFile = m3uExisting
             discCount = m3uExisting.readLines().count { it.trim().isNotEmpty() && !it.trim().startsWith("#") }.coerceAtLeast(1)
-        } else if (discCandidates.size > 1) {
+        } else if (discCandidates.size > 1 && resolvedSystem != ConsoleSystem.PS2) {
             val autoM3u = File(gameDir, "playlist.m3u")
             autoM3u.writeText(discCandidates.joinToString("\n") { it.name } + "\n")
             bootFile = autoM3u

@@ -10,6 +10,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.system.Os
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -34,6 +35,7 @@ import com.swordfish.libretrodroid.Variable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.abs
 
 enum class ShaderPreset(
@@ -242,7 +244,12 @@ object RetroHostHelper {
                 if (getGlesVersion(context) < 3) {
                     error("PS2 (Play!) требует OpenGL ES 3.0+, на устройстве только GLES 2.0")
                 }
-                emptyArray()
+                preparePlayDataEnv(context, repo)
+                arrayOf(
+                    Variable("play_res_multi", "1x"),
+                    Variable("play_presentation_mode", "Fit Screen"),
+                    Variable("play_bilinear_filtering", "false")
+                )
             }
         }
         val resolvedCorePath = when (rom.system) {
@@ -250,14 +257,19 @@ object RetroHostHelper {
             ConsoleSystem.PS2 -> ConsoleSystem.PS2.coreSoName
             ConsoleSystem.NES, ConsoleSystem.SEGA_MD -> "libigruxa_upscale.so"
         }
+        val safeShader = if (rom.system == ConsoleSystem.PS2 && (shaderPreset == ShaderPreset.CUT3 || shaderPreset == ShaderPreset.XBR3)) {
+            ShaderConfig.Sharp
+        } else {
+            shaderPreset.toConfig()
+        }
 
         return GLRetroViewData(context).apply {
             coreFilePath = resolvedCorePath
             gameFilePath = rom.filePath
             systemDirectory = repo.getSystemDirectory().absolutePath
             savesDirectory = repo.getSavesDirectory().absolutePath
-            saveRAMState = savedSram
-            shader = shaderPreset.toConfig()
+            saveRAMState = if (rom.system == ConsoleSystem.PS2) null else savedSram
+            shader = safeShader
             this.variables = variables
             preferLowLatencyAudio = true
             rumbleEventsEnabled = rumbleEnabled && rom.system == ConsoleSystem.PS1
@@ -310,6 +322,14 @@ object RetroHostHelper {
             }
         }
         return retroView
+    }
+
+    private fun preparePlayDataEnv(context: Context, repo: RomRepository) {
+        val playRoot = File(context.filesDir, "play_env").apply { mkdirs() }
+        File(playRoot, "Play Data Files").mkdirs()
+        File(repo.getSystemDirectory(), "Play Data Files").mkdirs()
+        File(repo.getSavesDirectory(), "Play!").mkdirs()
+        runCatching { Os.setenv("EXTERNAL_STORAGE", playRoot.absolutePath, true) }
     }
 
     fun applyControllerMode(
@@ -365,7 +385,7 @@ object RetroHostHelper {
                 }
             }
         }
-        rv.shader = preset.toConfig()
+        rv.shader = if (system == ConsoleSystem.PS2 && (preset == ShaderPreset.CUT3 || preset == ShaderPreset.XBR3)) ShaderConfig.Sharp else preset.toConfig()
     }
 
     fun applyAspectBounds(

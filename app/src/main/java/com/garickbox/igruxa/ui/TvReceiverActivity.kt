@@ -16,7 +16,9 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
+import com.garickbox.igruxa.net.H264LowLatencySps
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -569,7 +571,7 @@ class TvReceiverActivity : AppCompatActivity() {
         var decoderStarted = false
         var audioTrack: AudioTrack? = null
         var drainThread: Thread? = null
-        val queuedFrameTimesMs = ArrayDeque<Long>(24)
+        val queuedFrameTimes = ArrayDeque<Pair<Long, Long>>(32) // (ptsUs, arrivedMs)
         val queueLock = Any()
         val tvDecodeDelayMs = AtomicInteger(0)
         val skippedFramesWindow = AtomicInteger(0)
@@ -600,8 +602,27 @@ class TvReceiverActivity : AppCompatActivity() {
                 audioTrack = builder.build().apply { play() }
             }
 
-            fun ensureDecoderConfigured(csd: ByteArray?): MediaCodec {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                }
+            }
+
+            fun pollArrivedMsForPts(ptsUs: Long): Long {
+                synchronized(queueLock) {
+                    while (queuedFrameTimes.isNotEmpty() && queuedFrameTimes.first().first < ptsUs) {
+                        queuedFrameTimes.removeFirst()
+                    }
+                    if (queuedFrameTimes.isNotEmpty() && queuedFrameTimes.first().first == ptsUs) {
+                        return queuedFrameTimes.removeFirst().second
+                    }
+                    return if (queuedFrameTimes.isNotEmpty()) queuedFrameTimes.removeFirst().second else 0L
+                }
+            }
+
+            fun ensureDecoderConfigured(rawCsd: ByteArray?): MediaCodec {
                 decoder?.let { if (decoderStarted) return it }
+                val csd = rawCsd?.let { if (it.isNotEmpty()) H264LowLatencySps.patchAnnexBConfig(it) else it }
                 val dec = decoder ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also {
                     decoder = it
                 }
@@ -609,10 +630,13 @@ class TvReceiverActivity : AppCompatActivity() {
                     if (csd != null && csd.isNotEmpty()) {
                         setByteBuffer("csd-0", ByteBuffer.wrap(csd))
                     }
-                    setInteger(MediaFormat.KEY_PRIORITY, 0)
-                    setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+                    runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                    runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, 120) }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                        runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
                     }
                     runCatching {
                         setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
@@ -643,19 +667,15 @@ class TvReceiverActivity : AppCompatActivity() {
                                     val newerIdx = dec.dequeueOutputBuffer(nextInfo, 0L)
                                     if (newerIdx >= 0) {
                                         dec.releaseOutputBuffer(outIdx, false)
-                                        synchronized(queueLock) {
-                                            if (queuedFrameTimesMs.isNotEmpty()) queuedFrameTimesMs.removeFirst()
-                                        }
                                         skippedFramesWindow.incrementAndGet()
+                                        info.set(nextInfo.offset, nextInfo.size, nextInfo.presentationTimeUs, nextInfo.flags)
                                         outIdx = newerIdx
                                     } else {
                                         break
                                     }
                                 }
                                 dec.releaseOutputBuffer(outIdx, true)
-                                val arrived = synchronized(queueLock) {
-                                    if (queuedFrameTimesMs.isNotEmpty()) queuedFrameTimesMs.removeFirst() else 0L
-                                }
+                                val arrived = pollArrivedMsForPts(info.presentationTimeUs)
                                 if (arrived > 0L) {
                                     val gap = (System.currentTimeMillis() - arrived).toInt().coerceIn(0, 1500)
                                     val prev = tvDecodeDelayMs.get()
@@ -681,8 +701,9 @@ class TvReceiverActivity : AppCompatActivity() {
                 when (inp.readByte()) {
                     TvProjectionProtocol.PKT_VIDEO_CONFIG -> {
                         val len = inp.readInt().coerceIn(0, 1024 * 1024)
-                        val cfg = ByteArray(len)
-                        if (len > 0) inp.readFully(cfg)
+                        val rawCfg = ByteArray(len)
+                        if (len > 0) inp.readFully(rawCfg)
+                        val cfg = if (rawCfg.isNotEmpty()) H264LowLatencySps.patchAnnexBConfig(rawCfg) else rawCfg
                         if (!decoderStarted) {
                             ensureDecoderConfigured(cfg)
                         } else if (cfg.isNotEmpty()) {
@@ -714,8 +735,8 @@ class TvReceiverActivity : AppCompatActivity() {
                                 buf.clear()
                                 buf.put(rxFrameBuf, 0, len)
                                 synchronized(queueLock) {
-                                    if (queuedFrameTimesMs.size > 32) queuedFrameTimesMs.removeFirst()
-                                    queuedFrameTimesMs.addLast(arrivedMs)
+                                    if (queuedFrameTimes.size >= 32) queuedFrameTimes.removeFirst()
+                                    queuedFrameTimes.addLast(ptsUs to arrivedMs)
                                 }
                                 dec.queueInputBuffer(idx, 0, len, ptsUs, flags)
                             } else {

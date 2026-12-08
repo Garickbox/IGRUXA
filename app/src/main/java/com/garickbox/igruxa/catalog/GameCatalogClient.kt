@@ -16,7 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class CatalogSource(val label: String) {
-    GITHUB_CATALOG("Каталог IGRUXA (203)"),
+    GITHUB_CATALOG("Каталог IGRUXA (284)"),
     GAMEROMS_PS1("GameROMs PS1 Live"),
     CUSTOM("Свой GitHub / URL")
 }
@@ -60,12 +60,15 @@ object GameCatalogClient {
         runCatching {
             when (source) {
                 CatalogSource.GITHUB_CATALOG -> {
+                    val localJson = context.assets.open("games.json").bufferedReader().use { it.readText() }
+                    val localVer = runCatching { JSONObject(localJson).optInt("version", 1) }.getOrDefault(1)
                     val remote = runCatching { httpGetText(DEFAULT_CATALOG_URL) }.getOrNull()
-                    val jsonText = if (!remote.isNullOrBlank() && remote.trimStart().startsWith("{")) {
-                        remote
+                    val remoteVer = if (!remote.isNullOrBlank() && remote.trimStart().startsWith("{")) {
+                        runCatching { JSONObject(remote).optInt("version", 0) }.getOrDefault(0)
                     } else {
-                        context.assets.open("games.json").bufferedReader().use { it.readText() }
+                        0
                     }
+                    val jsonText = if (remote != null && remoteVer >= localVer) remote else localJson
                     parseCatalogJson(jsonText)
                 }
 
@@ -117,7 +120,7 @@ object GameCatalogClient {
                     val next = conn.getHeaderField("Location")
                     conn.disconnect()
                     if (next.isNullOrBlank()) error("Пустой редирект ($code)")
-                    currentUrl = next
+                    currentUrl = URL(URL(currentUrl), next).toString()
                     redirects++
                     continue
                 }
@@ -135,12 +138,12 @@ object GameCatalogClient {
                     ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) conn.contentLengthLong else conn.contentLength.toLong())
                     .coerceAtLeast(0L)
                 destFile.parentFile?.mkdirs()
-                val buf = ByteArray(64 * 1024)
+                val buf = ByteArray(128 * 1024)
                 var downloaded = 0L
                 var lastReportAt = 0L
                 try {
-                    BufferedInputStream(conn.inputStream).use { input ->
-                        BufferedOutputStream(FileOutputStream(destFile), 64 * 1024).use { output ->
+                    BufferedInputStream(conn.inputStream, 128 * 1024).use { input ->
+                        BufferedOutputStream(FileOutputStream(destFile), 128 * 1024).use { output ->
                             var read: Int
                             while (input.read(buf).also { read = it } != -1) {
                                 output.write(buf, 0, read)
@@ -236,6 +239,8 @@ object GameCatalogClient {
         val root = JSONObject(raw)
         val arr = root.optJSONArray("games") ?: return emptyList()
         val list = mutableListOf<CatalogGame>()
+        val seenKeys = HashSet<String>(arr.length() * 2)
+        val seenUrls = HashSet<String>(arr.length() * 2)
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
             val url = obj.optString("url", obj.optString("downloadUrl"))
@@ -257,6 +262,9 @@ object GameCatalogClient {
                 obj.has("sizeKb") -> obj.optLong("sizeKb", 0L) * 1024L
                 else -> 0L
             }
+            val normTitle = title.lowercase().replace(Regex("[^a-z0-9а-яё]+"), " ").trim()
+            val dedupKey = "${sys.id}:$normTitle"
+            if (!seenKeys.add(dedupKey) || !seenUrls.add(url)) continue
             list += CatalogGame(
                 id = obj.optString("id", "${sys.id}_$i"),
                 title = title,

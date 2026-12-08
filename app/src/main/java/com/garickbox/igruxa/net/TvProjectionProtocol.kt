@@ -443,11 +443,11 @@ object TvProjectionProtocol {
         val sock = Socket()
         try {
             sock.tcpNoDelay = true
-            sock.sendBufferSize = 12 * 1024
+            sock.sendBufferSize = 64 * 1024
             runCatching { sock.trafficClass = 0x10 } // IPTOS_LOWDELAY
             sock.connect(InetSocketAddress(hostIp, port), 5000)
             sock.soTimeout = 5000
-            val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 4096))
+            val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 8192))
             val inp = DataInputStream(BufferedInputStream(sock.getInputStream()))
             out.writeInt(MAGIC_MIRROR)
             out.writeUTF(title)
@@ -577,9 +577,9 @@ object TvProjectionProtocol {
                             client = server.accept()
                             client.tcpNoDelay = true
                             runCatching { client.trafficClass = 0x10 }
-                            client.receiveBufferSize = 32 * 1024
+                            client.receiveBufferSize = 128 * 1024
                             client.soTimeout = 15000
-                            val input = DataInputStream(BufferedInputStream(client.getInputStream(), 32768))
+                            val input = DataInputStream(BufferedInputStream(client.getInputStream(), 65536))
                             val output = DataOutputStream(BufferedOutputStream(client.getOutputStream(), 4096))
                             val magic = input.readInt()
                             when (magic) {

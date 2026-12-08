@@ -49,6 +49,7 @@ import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.core.Ps1Buttons
 import com.garickbox.igruxa.net.ImaAdpcmCodec
+import com.garickbox.igruxa.net.H264LowLatencySps
 import com.garickbox.igruxa.net.TvProjectionProtocol
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
@@ -128,7 +129,7 @@ class ConsoleMirrorHostService : Service() {
         private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val EGL_OPENGL_ES3_BIT = 0x0040
         private const val INITIAL_BITRATE = 1_800_000
-        private const val MIN_BITRATE = 550_000
+        private const val MIN_BITRATE = 450_000
         private const val MAX_BITRATE = 3_200_000
 
         @Volatile
@@ -511,33 +512,42 @@ class ConsoleMirrorHostService : Service() {
                 var enc: MediaCodec? = null
                 try {
                     currentBitrate = initialBitrateTarget.coerceIn(MIN_BITRATE, MAX_BITRATE)
+                    val targetLevel = if (w * h > 307_200) {
+                        MediaCodecInfo.CodecProfileLevel.AVCLevel32
+                    } else {
+                        MediaCodecInfo.CodecProfileLevel.AVCLevel31
+                    }
                     val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                        runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
                         if (prof.baseline) {
-                            setInteger(
-                                MediaFormat.KEY_PROFILE,
-                                MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
-                            )
-                            setInteger(
-                                MediaFormat.KEY_LEVEL,
-                                MediaCodecInfo.CodecProfileLevel.AVCLevel31
-                            )
+                            runCatching {
+                                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
+                                setInteger(MediaFormat.KEY_LEVEL, targetLevel)
+                            }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                                runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
                             }
                         }
                         if (prof.cbr) {
-                            setInteger(
-                                MediaFormat.KEY_BITRATE_MODE,
-                                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
-                            )
+                            runCatching {
+                                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                            }
                         }
-                        if (prof.lowLat && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                        if (prof.lowLat) {
+                            runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, 120) }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
+                            }
+                            runCatching { setInteger("vendor.qti-ext-enc-low-latency.enable", 1) }
+                            runCatching { setInteger("vendor.rtc-ext-enc-low-latency.enable", 1) }
+                            runCatching { setInteger("vendor.low-latency.enable", 1) }
                         }
                     }
                     enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -721,15 +731,20 @@ class ConsoleMirrorHostService : Service() {
                             if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 sendCodecConfigIfChanged(data)
                             } else {
+                                val outFrame = if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                                    H264LowLatencySps.patchKeyframeAnnexBIfContainsSps(data)
+                                } else {
+                                    data
+                                }
                                 enqueuePacket(
                                     TvProjectionProtocol.PKT_VIDEO_FRAME,
                                     info.flags,
                                     info.presentationTimeUs,
-                                    data,
-                                    data.size
+                                    outFrame,
+                                    outFrame.size
                                 )
                                 framesInSec++
-                                bytesInSec += data.size
+                                bytesInSec += outFrame.size
                             }
                         }
                         enc.releaseOutputBuffer(outIdx, false)
@@ -796,25 +811,20 @@ class ConsoleMirrorHostService : Service() {
         val tvSkip = lastTvSkipped.getAndSet(0)
 
         var nextBitrate = currentBitrate
-        var nextDivider = videoSwapDivider
-        // Prioritize 60 FPS with lower bitrate before ever dropping frames on IDR spikes
+        var nextDivider = 1
+        // Always prioritize 60 FPS: trim bitrate on Wi-Fi congestion, only halve FPS on severe sustained TCP stalls
         when {
-            qBytes > 210_000 || writeMs > 85 || rttMs > 170 || tvDelay > 85 || tvSkip >= 8 -> {
+            qBytes > 220_000 || writeMs > 120 || rttMs > 260 || tvSkip >= 12 -> {
                 healthyStreak = 0
                 nextBitrate = (currentBitrate * 0.72f).toInt().coerceAtLeast(MIN_BITRATE)
                 nextDivider = 2
             }
-            qBytes > 110_000 || writeMs > 48 || rttMs > 110 || tvDelay > 55 || tvSkip >= 4 -> {
+            qBytes > 70_000 || writeMs > 38 || rttMs > 120 || tvDelay > 95 || tvSkip >= 4 -> {
                 healthyStreak = 0
-                nextBitrate = (currentBitrate * 0.82f).toInt().coerceAtLeast(MIN_BITRATE)
-                // Keep 60 FPS unless TV decoder itself is heavily backed up
-                if (tvDelay > 65 || qBytes > 165_000) {
-                    nextDivider = 2
-                } else {
-                    nextDivider = 1
-                }
+                nextBitrate = (currentBitrate * 0.80f).toInt().coerceAtLeast(MIN_BITRATE)
+                nextDivider = 1
             }
-            qBytes < 45_000 && writeMs < 24 && rttMs < 85 && tvDelay < 38 && tvSkip <= 1 -> {
+            qBytes < 32_000 && writeMs < 20 && rttMs < 85 && tvDelay < 48 && tvSkip <= 1 -> {
                 healthyStreak++
                 nextDivider = 1
                 val ceiling = maxOf(initialBitrateTarget, MAX_BITRATE)
@@ -1012,10 +1022,11 @@ class ConsoleMirrorHostService : Service() {
 
     private fun sendCodecConfigIfChanged(cfg: ByteArray) {
         if (cfg.isEmpty()) return
+        val lowLatCfg = H264LowLatencySps.patchAnnexBConfig(cfg)
         val prev = lastConfigSent
-        if (prev != null && prev.contentEquals(cfg)) return
-        lastConfigSent = cfg
-        enqueuePacket(TvProjectionProtocol.PKT_VIDEO_CONFIG, 0, 0L, cfg, cfg.size)
+        if (prev != null && prev.contentEquals(lowLatCfg)) return
+        lastConfigSent = lowLatCfg
+        enqueuePacket(TvProjectionProtocol.PKT_VIDEO_CONFIG, 0, 0L, lowLatCfg, lowLatCfg.size)
     }
 
     private fun enqueuePacket(type: Byte, flags: Int, ptsUs: Long, data: ByteArray, length: Int) {
@@ -1024,6 +1035,8 @@ class ConsoleMirrorHostService : Service() {
             if (pendingAudioPackets.get() >= 5) return
             pendingAudioPackets.incrementAndGet()
         } else if (type == TvProjectionProtocol.PKT_VIDEO_FRAME) {
+            val isKey = (flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+            if (!isKey && pendingVideoBytes.get() > 140_000) return
             pendingVideoBytes.addAndGet(length)
         }
         txQueue.offer(OutboundPacket(type, flags, ptsUs, data, length))
@@ -1077,7 +1090,7 @@ class ConsoleMirrorHostService : Service() {
                 }
 
                 val gameFrameNs = 16_683_350L
-                val menuFrameNs = 40_000_000L // ~25 FPS crisp menu mirror
+                val menuFrameNs = 16_683_350L // ~60 FPS snappy menu mirror
                 var nextFrameAtNs = System.nanoTime()
                 var frameIndex = 0L
 
@@ -1117,7 +1130,7 @@ class ConsoleMirrorHostService : Service() {
                             runCatching { task.run() }
                         }
                         val divider = videoSwapDivider.coerceIn(1, 2)
-                        val networkBusy = pendingVideoBytes.get() > 260_000
+                        val networkBusy = pendingVideoBytes.get() > 75_000
                         if ((frameIndex % divider == 0L) && !networkBusy) {
                             val ptsNs = System.nanoTime()
                             EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
@@ -1476,6 +1489,7 @@ class ConsoleMirrorHostService : Service() {
         eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, chosenConfig, surface, intArrayOf(EGL14.EGL_NONE), 0)
         if (eglSurface == EGL14.EGL_NO_SURFACE) error("eglCreateWindowSurface failed")
         if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) error("eglMakeCurrent failed")
+        runCatching { EGL14.eglSwapInterval(eglDisplay, 0) }
     }
 
     private fun saveSramBlockingOnGlThread() {
@@ -1507,6 +1521,7 @@ class ConsoleMirrorHostService : Service() {
             }
             menuFrameDirty = true
         }
+        synchronized(controlSignal) { controlSignal.notifyAll() }
     }
 
     fun updateMenuContext(system: ConsoleSystem, title: String, inMenu: Boolean) {
