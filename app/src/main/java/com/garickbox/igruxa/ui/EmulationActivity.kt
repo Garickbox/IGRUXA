@@ -1152,13 +1152,54 @@ class EmulationActivity : AppCompatActivity() {
         finish()
     }
 
+    private val perfHudTickRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed || !showPerfHud) return
+            val stats = UpscaleNativeBridge.getPerfStats()
+            val sys = rom?.system ?: ConsoleSystem.NES
+            if (stats != null) {
+                val gpu = UpscaleNativeBridge.getRendererName()
+                    .replace("Adreno (TM) ", "Adreno ")
+                    .replace("ARM Mali-", "Mali-")
+                    .take(18)
+                val bottleneck = when {
+                    stats.fps >= 54f -> "Норма"
+                    stats.emuAvgMs >= 13f && stats.emuAvgMs >= stats.glAvgMs * 1.4f -> "Упор: CPU/EE+GS"
+                    stats.glAvgMs >= 10f -> "Упор: GPU/GLES"
+                    else -> "Упор: 3D/VRAM"
+                }
+                val sb = StringBuilder()
+                sb.append(String.format(java.util.Locale.US, "%s %.1f FPS · EE/GS %.1fмс (пик %.1f)", sys.badge, stats.fps, stats.emuAvgMs, stats.emuMaxMs))
+                if (stats.hwGlesActive || stats.glAvgMs >= 0.4f) {
+                    sb.append(String.format(java.util.Locale.US, " · GPU %.1fмс", stats.glAvgMs))
+                }
+                if (sys == ConsoleSystem.PS2) {
+                    sb.append(" · Звук ").append(stats.audioQueuedMs).append("мс")
+                    if (stats.audioDrops > 0) sb.append(" (-").append(stats.audioDrops).append(")")
+                    if (stats.gameConfigBound) sb.append(" · GC✓")
+                }
+                if (gpu.isNotBlank()) sb.append("\n").append(gpu) else sb.append("\n")
+                sb.append(if (gpu.isNotBlank()) " · " else "").append(bottleneck)
+                perfHudBadge.text = sb.toString()
+            }
+            perfHudHandler.postDelayed(this, 500L)
+        }
+    }
+
+    private fun schedulePerfHudTick() {
+        perfHudHandler.removeCallbacks(perfHudTickRunnable)
+        if (showPerfHud) perfHudHandler.post(perfHudTickRunnable)
+    }
+
     override fun onResume() {
         super.onResume()
         sramSavedThisPause = false
         RetroHostHelper.enableImmersiveFullscreen(this)
+        if (showPerfHud) schedulePerfHudTick()
     }
 
     override fun onPause() {
+        perfHudHandler.removeCallbacks(perfHudTickRunnable)
         resetAllTouchInputState()
         if (!sramSavedThisPause) {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
