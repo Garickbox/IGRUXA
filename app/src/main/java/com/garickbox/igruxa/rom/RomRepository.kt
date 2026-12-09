@@ -798,6 +798,17 @@ class RomRepository(private val context: Context) {
         }
         val probeFiles = files.filter { it.extension.lowercase() in setOf("iso", "bin", "img") }
         for (f in probeFiles) {
+            if (f.extension.equals("iso", ignoreCase = true) || f.extension.equals("img", ignoreCase = true)) {
+                val hdr = runCatching {
+                    FileInputStream(f).use { inp ->
+                        val (h, hl) = readUpTo(inp, 65536)
+                        sniffHeaderKind(h, hl)
+                    }
+                }.getOrDefault(HeaderKind.UNKNOWN)
+                if (hdr == HeaderKind.UDF_DISC) {
+                    return ConsoleSystem.PS2
+                }
+            }
             if (f.extension.equals("iso", ignoreCase = true)) {
                 probeIsoForBoot2(f)?.let { isPs2 ->
                     return if (isPs2) ConsoleSystem.PS2 else ConsoleSystem.PS1
@@ -814,7 +825,7 @@ class RomRepository(private val context: Context) {
                 FileInputStream(f).use { inp ->
                     var scanned = 0L
                     var hit = false
-                    while (scanned < 4L * 1024L * 1024L) {
+                    while (scanned < 16L * 1024L * 1024L) {
                         val n = inp.read(buf)
                         if (n <= 0) break
                         val chunk = String(buf, 0, n, Charsets.ISO_8859_1)

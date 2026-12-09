@@ -251,6 +251,13 @@ object RetroHostHelper {
                 if (!rom.fileExists()) {
                     error("Файл образа PS2 не найден")
                 }
+                // System.loadLibrary/load triggers JNI_OnLoad inside libplay.so (dlopen alone does not),
+                // which initializes Play!'s Framework::CJavaVM pointer before CPS2VM::EmuThread runs.
+                val loaded = runCatching { System.loadLibrary("play"); true }
+                    .getOrElse { runCatching { System.load(realCorePath); true }.getOrDefault(false) }
+                if (!loaded) {
+                    error("Не удалось загрузить ядро PS2 (libplay.so)")
+                }
                 preparePlayDataEnv(context, repo)
                 arrayOf(
                     Variable("igruxa_real_core", realCorePath),
