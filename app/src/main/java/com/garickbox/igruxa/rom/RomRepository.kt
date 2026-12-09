@@ -221,22 +221,39 @@ class RomRepository(private val context: Context) {
             val raw = indexFile.readText()
             val arr = JSONArray(raw)
             val result = mutableListOf<RomEntry>()
+            var migrated = false
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val path = obj.getString("filePath")
-                if (!File(path).exists()) continue
+                val fileObj = File(path)
+                if (!fileObj.exists()) continue
+                var sys = ConsoleSystem.fromId(obj.optString("system"))
+                val sz = obj.optLong("sizeBytes", fileObj.length())
+                val ext = fileObj.extension.lowercase()
+                if (sys == ConsoleSystem.PS1) {
+                    val shouldBePs2 = ext in setOf("cso", "isz", "elf") ||
+                        ((ext == "iso" || ext == "chd") && (sz > 760L * 1024L * 1024L || fileObj.length() > 760L * 1024L * 1024L)) ||
+                        (ext == "iso" && probeIsoForBoot2(fileObj) == true)
+                    if (shouldBePs2) {
+                        sys = ConsoleSystem.PS2
+                        migrated = true
+                    }
+                }
                 result += RomEntry(
                     id = obj.getString("id"),
                     title = obj.getString("title"),
-                    fileName = obj.optString("fileName", File(path).name),
+                    fileName = obj.optString("fileName", fileObj.name),
                     filePath = path,
-                    system = ConsoleSystem.fromId(obj.optString("system")),
-                    dirPath = obj.optString("dirPath", File(path).parent.orEmpty()),
+                    system = sys,
+                    dirPath = obj.optString("dirPath", fileObj.parent.orEmpty()),
                     discCount = obj.optInt("discCount", 1).coerceAtLeast(1),
-                    sizeBytes = obj.optLong("sizeBytes", 0L),
+                    sizeBytes = sz,
                     lastPlayedAt = obj.optLong("lastPlayedAt", 0L),
                     addedAt = obj.optLong("addedAt", 0L)
                 )
+            }
+            if (migrated) {
+                saveIndex(result)
             }
             result.sortedWith(
                 compareByDescending<RomEntry> { it.lastPlayedAt }
@@ -845,6 +862,41 @@ class RomRepository(private val context: Context) {
         return ConsoleSystem.PS1
     }
 
+    fun inspectPs2IsoReadiness(file: File): String? {
+        if (!file.exists() || file.length() < 64L * 1024L) {
+            return "Файл .iso пуст или недокачан (меньше 64 КБ)"
+        }
+        val (head, headLen) = runCatching {
+            FileInputStream(file).use { readUpTo(it, 65536) }
+        }.getOrElse {
+            return "Не удалось прочитать .iso файл: ${it.message}"
+        }
+        val kind = sniffHeaderKind(head, headLen)
+        when (kind) {
+            HeaderKind.HTML_OR_TEXT -> return "Файл является HTML-страницей сайта, а не образом игры. Скачай прямой .iso / .chd файл."
+            HeaderKind.ARCHIVE_RAR -> return "Файл является архивом .rar — сначала распакуй его в .iso"
+            HeaderKind.ARCHIVE_7Z -> return "Файл является архивом .7z — сначала распакуй его в .iso"
+            HeaderKind.ARCHIVE_GZIP -> return "Файл сжат .gz — сначала распакуй его в .iso"
+            HeaderKind.ZIP -> return "Файл является архивом .zip — сначала распакуй .iso из архива"
+            else -> Unit
+        }
+        val hasIso9660At2048 = matchesAsciiAt(head, headLen, 0x8001, "CD001")
+        val hasIso9660At2352 = matchesAsciiAt(head, headLen, 0x9319, "CD001")
+        if (!hasIso9660At2048 && !hasIso9660At2352) {
+            if (kind == HeaderKind.UDF_DISC) {
+                return "Этот .iso записан только в UDF без ISO9660 (CD001) — ядро PS2 (Play!) требует стандартный ISO9660 / UDF-Bridge образ."
+            }
+            return "Файл .iso не содержит файловую систему диска PS2 (ISO9660 CD001) — возможно, образ повреждён или недокачан."
+        }
+        if (hasIso9660At2048) {
+            val boot2Check = probeIsoForBoot2(file)
+            if (boot2Check == false) {
+                return "В SYSTEM.CNF этого образа указан запуск PS1 (BOOT=), а не PS2 (BOOT2=)."
+            }
+        }
+        return null
+    }
+
     private fun validateDiscImageFile(bootFile: File, system: ConsoleSystem) {
         if (!bootFile.exists() || bootFile.length() == 0L) {
             error("Файл образа диска пуст")
@@ -867,11 +919,7 @@ class RomRepository(private val context: Context) {
             error("Файл .elf повреждён (неверный заголовок ELF)")
         }
         if (system == ConsoleSystem.PS2 && ext == "iso") {
-            if (bootFile.length() < 64L * 1024L ||
-                (kind != HeaderKind.ISO9660_DISC && kind != HeaderKind.UDF_DISC)
-            ) {
-                error("Файл .iso не содержит файловую систему диска PS2 (ISO9660/UDF) — возможно, образ недокачан или повреждён")
-            }
+            inspectPs2IsoReadiness(bootFile)?.let { msg -> error(msg) }
         }
     }
 

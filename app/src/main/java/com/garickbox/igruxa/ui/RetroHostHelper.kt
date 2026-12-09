@@ -135,7 +135,7 @@ enum class TvStreamQuality(
         id = "fast",
         width = 480,
         height = 360,
-        bitrateBps = 850_000,
+        bitrateBps = 1_100_000,
         shortLabel = "480×360 (Мин. пинг)",
         description = "Минимальная задержка и нагрузка на слабый Wi-Fi 2.4 ГГц (60 FPS)"
     ),
@@ -143,15 +143,15 @@ enum class TvStreamQuality(
         id = "balanced",
         width = 640,
         height = 480,
-        bitrateBps = 1_200_000,
+        bitrateBps = 1_800_000,
         shortLabel = "640×480 (Баланс)",
-        description = "Оптимально: чёткая картинка и низкий пинг 60 FPS"
+        description = "Оптимально как в Build 23: чёткая картинка и низкий пинг 60 FPS"
     ),
     CRISP(
         id = "crisp",
         width = 800,
         height = 600,
-        bitrateBps = 2_000_000,
+        bitrateBps = 2_600_000,
         shortLabel = "800×600 (Чёткий)",
         description = "Повышенная чёткость (лучше 5 ГГц Wi-Fi или точка доступа)"
     );
@@ -250,6 +250,11 @@ object RetroHostHelper {
                 }
                 if (!rom.fileExists()) {
                     error("Файл образа PS2 не найден")
+                }
+                if (rom.filePath.lowercase().endsWith(".iso")) {
+                    repo.inspectPs2IsoReadiness(File(rom.filePath))?.let { errMsg ->
+                        error(errMsg)
+                    }
                 }
                 // Load libigruxa_upscale via System.loadLibrary first so its JNI_OnLoad captures JavaVM*,
                 // which it then passes to Play!'s Framework::CJavaVM::SetJavaVM(vm) before EmuThread runs.

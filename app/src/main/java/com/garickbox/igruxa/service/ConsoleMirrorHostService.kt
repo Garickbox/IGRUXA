@@ -128,9 +128,9 @@ class ConsoleMirrorHostService : Service() {
         private const val NOTIF_ID = 4591
         private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val EGL_OPENGL_ES3_BIT = 0x0040
-        private const val INITIAL_BITRATE = 1_150_000
-        private const val MIN_BITRATE = 300_000
-        private const val MAX_BITRATE = 2_400_000
+        private const val INITIAL_BITRATE = 1_800_000
+        private const val MIN_BITRATE = 600_000
+        private const val MAX_BITRATE = 3_200_000
 
         @Volatile
         var activeHost: ConsoleMirrorHostService? = null
@@ -514,7 +514,8 @@ class ConsoleMirrorHostService : Service() {
                 var enc: MediaCodec? = null
                 try {
                     currentBitrate = initialBitrateTarget.coerceIn(MIN_BITRATE, MAX_BITRATE)
-                    // Keep default VBR + 3s IDR interval (Build 23 sweet spot: simple 8-bit frames compress tiny instead of CBR stuffing)
+                    // Build 23 encoder profile: default VBR + 3s IDR + KEY_LOW_LATENCY without KEY_LATENCY=1
+                    // (KEY_LATENCY=1 forces aggressive single-frame QP spikes on scrolling scenes)
                     val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
@@ -523,7 +524,6 @@ class ConsoleMirrorHostService : Service() {
                         runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
                         if (prof.noBFramesAndLowLat && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                             runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
-                            runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
                         }
                         if (prof.lowLatOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
@@ -788,28 +788,28 @@ class ConsoleMirrorHostService : Service() {
 
         var nextBitrate = currentBitrate
         var nextDivider = videoSwapDivider
-        // Match Build 23 responsive queue discipline: keep Wi-Fi buffer near empty so inputs stay instant
+        // Build 23 queue discipline: allow normal scrolling/keyframes (30-90 KB) without choking bitrate
         when {
-            qBytes > 72_000 || writeMs > 45 || rttMs > 110 || tvDelay > 60 || tvSkip >= 4 -> {
+            qBytes > 190_000 || writeMs > 65 || rttMs > 170 || tvDelay > 85 || tvSkip >= 6 -> {
                 healthyStreak = 0
-                nextBitrate = (currentBitrate * 0.72f).toInt().coerceAtLeast(MIN_BITRATE)
-                nextDivider = if (qBytes > 130_000 || rttMs > 200) 3 else 2
+                nextBitrate = (currentBitrate * 0.76f).toInt().coerceAtLeast(MIN_BITRATE)
+                nextDivider = if (qBytes > 280_000 || rttMs > 240) 3 else 2
             }
-            qBytes > 28_000 || writeMs > 24 || rttMs > 70 || tvDelay > 36 || tvSkip >= 2 -> {
+            qBytes > 95_000 || writeMs > 38 || rttMs > 110 || tvDelay > 55 || tvSkip >= 3 -> {
                 healthyStreak = 0
-                nextBitrate = (currentBitrate * 0.84f).toInt().coerceAtLeast(MIN_BITRATE)
-                if (nextBitrate <= 850_000 || tvDelay > 45) {
+                nextBitrate = (currentBitrate * 0.88f).toInt().coerceAtLeast(MIN_BITRATE)
+                if (nextBitrate <= 800_000 || tvDelay > 70) {
                     nextDivider = 2
                 }
             }
-            qBytes < 14_000 && writeMs < 15 && rttMs < 55 && tvDelay < 30 && tvSkip == 0 -> {
+            qBytes < 45_000 && writeMs < 24 && rttMs < 85 && tvDelay < 45 && tvSkip == 0 -> {
                 healthyStreak++
                 if (healthyStreak >= 2) {
                     nextDivider = 1
                 }
                 val ceiling = maxOf(initialBitrateTarget, MAX_BITRATE)
-                if (healthyStreak >= 3 && nextDivider == 1) {
-                    nextBitrate = (currentBitrate + 180_000).coerceAtMost(ceiling)
+                if (healthyStreak >= 2 && nextDivider == 1) {
+                    nextBitrate = (currentBitrate + 250_000).coerceAtMost(ceiling)
                 }
             }
             else -> {
@@ -1019,7 +1019,7 @@ class ConsoleMirrorHostService : Service() {
                 dropDeltaUntilKeyframe = false
             } else if (dropDeltaUntilKeyframe) {
                 return
-            } else if (pendingVideoBytes.get() > 90_000) {
+            } else if (pendingVideoBytes.get() > 220_000) {
                 dropDeltaUntilKeyframe = true
                 requestSyncFrame()
                 return
@@ -1117,7 +1117,7 @@ class ConsoleMirrorHostService : Service() {
                             runCatching { task.run() }
                         }
                         val divider = videoSwapDivider.coerceIn(1, 3)
-                        val networkBusy = pendingVideoBytes.get() > 26_000
+                        val networkBusy = pendingVideoBytes.get() > 110_000
                         if ((frameIndex % divider == 0L) && !networkBusy) {
                             val ptsNs = System.nanoTime()
                             EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
@@ -1236,6 +1236,20 @@ class ConsoleMirrorHostService : Service() {
         gameLoaded = true
         gamePaused = false
         showMenuUi = false
+        videoSwapDivider = 1
+        dropDeltaUntilKeyframe = false
+        healthyStreak = 0
+        val targetBps = initialBitrateTarget.coerceIn(MIN_BITRATE, MAX_BITRATE)
+        if (currentBitrate < targetBps) {
+            currentBitrate = targetBps
+            videoEncoder?.let { enc ->
+                runCatching {
+                    enc.setParameters(Bundle().apply {
+                        putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, targetBps)
+                    })
+                }
+            }
+        }
         _status.value = _status.value.copy(
             running = true,
             connected = true,
@@ -1250,6 +1264,7 @@ class ConsoleMirrorHostService : Service() {
             sixButtonSega = sixButtonSega,
             dualShockMode = dualShockMode,
             shaderPreset = shaderPreset,
+            targetKbps = currentBitrate / 1000,
             statusText = "Трансляция ${rom.title} на $hostName"
         )
         sendStateInfoToTv()

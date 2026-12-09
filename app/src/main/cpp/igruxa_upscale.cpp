@@ -13,6 +13,7 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <GLES3/gl3.h>
 #include <jni.h>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IGRUXA_UPSCALE", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "IGRUXA_UPSCALE", __VA_ARGS__)
@@ -796,6 +797,66 @@ bool proxy_environment(unsigned cmd, void* data) {
 void proxy_video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
     if (!g_state.hostVideo) return;
     if (g_state.passthrough || data == RETRO_HW_FRAME_BUFFER_VALID || data == nullptr || width == 0 || height == 0) {
+#ifdef __ANDROID__
+        if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+            GLint prevVao = 0;
+            GLint prevArrayBuf = 0;
+            GLint prevElemBuf = 0;
+            GLint prevUnpackBuf = 0;
+            GLint prevProgram = 0;
+            GLint prevActiveTex = GL_TEXTURE0;
+            GLint prevDrawFbo = 0;
+            GLint prevReadFbo = 0;
+            GLboolean prevColorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
+            glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuf);
+            glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prevElemBuf);
+            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prevUnpackBuf);
+            glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+            glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+            glGetBooleanv(GL_COLOR_WRITEMASK, prevColorMask);
+            const GLboolean wasScissor = glIsEnabled(GL_SCISSOR_TEST);
+            const GLboolean wasStencil = glIsEnabled(GL_STENCIL_TEST);
+            const GLboolean wasCull = glIsEnabled(GL_CULL_FACE);
+            const GLboolean wasBlend = glIsEnabled(GL_BLEND);
+            const GLboolean wasDepth = glIsEnabled(GL_DEPTH_TEST);
+
+            // Play! (libplay.so) leaves its present VAO & VBO bound when invoking video_cb;
+            // LibretroDroid's Video::renderFrame() passes CPU pointers to glVertexAttribPointer,
+            // which fails silently in GLES 3.0 unless VAO and GL_ARRAY_BUFFER are unbound to 0.
+            glBindVertexArray(0);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            if (wasScissor) glDisable(GL_SCISSOR_TEST);
+            if (wasStencil) glDisable(GL_STENCIL_TEST);
+            if (wasCull) glDisable(GL_CULL_FACE);
+            if (wasBlend) glDisable(GL_BLEND);
+            if (wasDepth) glDisable(GL_DEPTH_TEST);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glActiveTexture(GL_TEXTURE0);
+
+            g_state.hostVideo(data, width, height, pitch);
+
+            glActiveTexture(static_cast<GLenum>(prevActiveTex));
+            glColorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
+            if (wasDepth) glEnable(GL_DEPTH_TEST);
+            if (wasBlend) glEnable(GL_BLEND);
+            if (wasCull) glEnable(GL_CULL_FACE);
+            if (wasStencil) glEnable(GL_STENCIL_TEST);
+            if (wasScissor) glEnable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prevDrawFbo));
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prevReadFbo));
+            glUseProgram(static_cast<GLuint>(prevProgram));
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(prevUnpackBuf));
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(prevElemBuf));
+            glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevArrayBuf));
+            glBindVertexArray(static_cast<GLuint>(prevVao));
+            return;
+        }
+#endif
         g_state.hostVideo(data, width, height, pitch);
         return;
     }
