@@ -251,8 +251,12 @@ object RetroHostHelper {
                 if (!rom.fileExists()) {
                     error("Файл образа PS2 не найден")
                 }
-                // System.loadLibrary/load triggers JNI_OnLoad inside libplay.so (dlopen alone does not),
-                // which initializes Play!'s Framework::CJavaVM pointer before CPS2VM::EmuThread runs.
+                // Load libigruxa_upscale via System.loadLibrary first so its JNI_OnLoad captures JavaVM*,
+                // which it then passes to Play!'s Framework::CJavaVM::SetJavaVM(vm) before EmuThread runs.
+                runCatching { System.loadLibrary("igruxa_upscale") }
+                    .onFailure {
+                        runCatching { System.load("${context.applicationInfo.nativeLibraryDir}/libigruxa_upscale.so") }
+                    }
                 val loaded = runCatching { System.loadLibrary("play"); true }
                     .getOrElse { runCatching { System.load(realCorePath); true }.getOrDefault(false) }
                 if (!loaded) {

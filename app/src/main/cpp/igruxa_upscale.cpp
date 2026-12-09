@@ -13,8 +13,16 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <jni.h>
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IGRUXA_UPSCALE", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "IGRUXA_UPSCALE", __VA_ARGS__)
+static std::atomic<JavaVM*> g_androidJavaVm{nullptr};
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
+    g_androidJavaVm.store(vm, std::memory_order_release);
+    return JNI_VERSION_1_6;
+}
 #else
+#define LOGI(...) do {} while (0)
 #define LOGE(...) do {} while (0)
 #endif
 
@@ -890,6 +898,46 @@ void ensure_core_loaded() {
         g_state.coreFailed = true;
         return;
     }
+
+#ifdef __ANDROID__
+    if (corePath.find("libplay") != std::string::npos) {
+        JavaVM* vm = g_androidJavaVm.load(std::memory_order_acquire);
+        if (!vm) {
+            using GetCreatedVMsFn = jint (*)(JavaVM**, jsize, jsize*);
+            auto* getCreated = reinterpret_cast<GetCreatedVMsFn>(dlsym(RTLD_DEFAULT, "JNI_GetCreatedJavaVMs"));
+            if (getCreated) {
+                JavaVM* found[1] = {nullptr};
+                jsize count = 0;
+                if (getCreated(found, 1, &count) == JNI_OK && count > 0) {
+                    vm = found[0];
+                    g_androidJavaVm.store(vm, std::memory_order_release);
+                }
+            }
+        }
+        if (vm) {
+            using SetJavaVmFn = void (*)(JavaVM*);
+            auto* setJavaVm = reinterpret_cast<SetJavaVmFn>(
+                dlsym(g_state.handle, "_ZN9Framework7CJavaVM9SetJavaVMEP7_JavaVM")
+            );
+            if (setJavaVm) {
+                setJavaVm(vm);
+                LOGI("Initialized Play! CJavaVM via SetJavaVM");
+            } else {
+                auto** mVmPtr = reinterpret_cast<JavaVM**>(
+                    dlsym(g_state.handle, "_ZN9Framework7CJavaVM4m_vmE")
+                );
+                if (mVmPtr) {
+                    *mVmPtr = vm;
+                    LOGI("Initialized Play! CJavaVM::m_vm directly");
+                } else {
+                    LOGE("Could not find Play! CJavaVM symbol in libplay.so");
+                }
+            }
+        } else {
+            LOGE("JavaVM pointer unavailable for libplay.so initialization");
+        }
+    }
+#endif
 
     load_sym(g_state.handle, "retro_init", g_state.init);
     load_sym(g_state.handle, "retro_deinit", g_state.deinit);
