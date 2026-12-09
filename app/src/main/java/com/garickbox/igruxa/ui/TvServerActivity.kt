@@ -159,6 +159,48 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     private lateinit var connectChoicesContainer: LinearLayout
     private var manualIpInput: EditText? = null
 
+    private val pickFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val hint = selectedConsole
+            Toast.makeText(this, "Импорт файлов (${uris.size})...", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching { repo.importMultipleUris(uris, hintSystem = hint) }
+                }
+                res.onSuccess { added ->
+                    refreshLibrary()
+                    switchShellTab(ShellTab.MY_GAMES)
+                    Toast.makeText(this@TvServerActivity, "Добавлено игр: ${added.size}", Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(this@TvServerActivity, "Ошибка импорта: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private val pickFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            val hint = selectedConsole
+            Toast.makeText(this, "Сборка папки / ISO...", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching { repo.importFolderTree(treeUri, hintSystem = hint) }
+                }
+                res.onSuccess { cnt ->
+                    refreshLibrary()
+                    switchShellTab(ShellTab.MY_GAMES)
+                    Toast.makeText(this@TvServerActivity, "Добавлено из папки: $cnt", Toast.LENGTH_LONG).show()
+                }.onFailure { err ->
+                    Toast.makeText(this@TvServerActivity, "Ошибка папки: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     private lateinit var localAdapter: TvRomAdapter
     private lateinit var catalogAdapter: TvCatalogAdapter
 
@@ -722,12 +764,32 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         ).apply {
             setOnClickListener { disconnectAndExit() }
         }
+        val addFileBtn = UiKit.makeHardwareButton(
+            this, "+ ФАЙЛ",
+            fillHex = "#10241D", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0",
+            textSizeSp = 10f, padH = 8, padV = 6
+        ).apply {
+            setOnClickListener { pickFilesLauncher.launch(arrayOf("*/*")) }
+        }
+        val addFolderBtn = UiKit.makeHardwareButton(
+            this, "+ ПАПКА",
+            fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD",
+            textSizeSp = 10f, padH = 8, padV = 6
+        ).apply {
+            setOnClickListener { pickFolderLauncher.launch(null) }
+        }
         topBar.addView(backBtn)
         topBar.addView(shellConsoleBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginStart = UiKit.dp(this@TvServerActivity, 8)
         })
         topBar.addView(shellConsoleTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         topBar.addView(shellStatsBadge)
+        topBar.addView(addFileBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = UiKit.dp(this@TvServerActivity, 4)
+        })
+        topBar.addView(addFolderBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = UiKit.dp(this@TvServerActivity, 4)
+        })
         topBar.addView(shellBiosBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginEnd = UiKit.dp(this@TvServerActivity, 6)
         })
@@ -1100,6 +1162,48 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             pauseButtonsContainer.addView(psRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = gap })
+            if (sys == ConsoleSystem.PS2) {
+                val p = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
+                val resScale = p.getString("ps2_res_scale_v1", "1x") ?: "1x"
+                val bil = p.getBoolean("ps2_bilinear_v1", false)
+                val ws = p.getBoolean("ps2_widescreen_v1", false)
+                val ps2CfgRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                ps2CfgRow.addView(UiKit.makeHardwareButton(
+                    this,
+                    if (resScale == "2x") "PS2: 2x HD" else "PS2: 1x (Быстр)",
+                    fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD", textSizeSp = 10f, padV = 8
+                ).apply {
+                    setOnClickListener {
+                        val next = if (resScale == "2x") "1x" else "2x"
+                        p.edit().putString("ps2_res_scale_v1", next).apply()
+                        Toast.makeText(this@TvServerActivity, "PS2 $next (при перезапуске игры на ТВ)", Toast.LENGTH_SHORT).show()
+                        rebuildPauseButtons()
+                    }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
+                ps2CfgRow.addView(UiKit.makeHardwareButton(
+                    this,
+                    if (bil) "Текстуры: Билин." else "Текстуры: Резко",
+                    textSizeSp = 10f, padV = 8
+                ).apply {
+                    setOnClickListener {
+                        p.edit().putBoolean("ps2_bilinear_v1", !bil).apply()
+                        rebuildPauseButtons()
+                    }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply { marginStart = gap })
+                ps2CfgRow.addView(UiKit.makeHardwareButton(
+                    this,
+                    if (ws) "16:9: Вкл" else "16:9: Выкл",
+                    textSizeSp = 10f, padV = 8
+                ).apply {
+                    setOnClickListener {
+                        p.edit().putBoolean("ps2_widescreen_v1", !ws).apply()
+                        rebuildPauseButtons()
+                    }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginStart = gap })
+                pauseButtonsContainer.addView(ps2CfgRow, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = gap })
+            }
         } else if (sys == ConsoleSystem.SEGA_MD) {
             pauseButtonsContainer.addView(UiKit.makeHardwareButton(
                 this, if (sixButtonSega) "Sega Геймпад: 6 кнопок ✓" else "Sega Геймпад: 3 кнопки ✓",

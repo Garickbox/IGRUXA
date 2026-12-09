@@ -85,6 +85,7 @@ class RomRepository(private val context: Context) {
         CSO,
         ISZ,
         ELF,
+        MDS,
         ISO9660_DISC,
         UDF_DISC,
         NES,
@@ -132,7 +133,11 @@ class RomRepository(private val context: Context) {
             return HeaderKind.ARCHIVE_GZIP
         }
 
+        if (matchesAsciiAt(head, len, 0, "MEDIA DESCRIPTOR")) {
+            return HeaderKind.MDS
+        }
         if (matchesAsciiAt(head, len, 0x8001, "CD001") ||
+            matchesAsciiAt(head, len, 0x9311, "CD001") ||
             matchesAsciiAt(head, len, 0x9319, "CD001")
         ) return HeaderKind.ISO9660_DISC
 
@@ -184,11 +189,12 @@ class RomRepository(private val context: Context) {
             HeaderKind.CSO -> "cso"
             HeaderKind.ISZ -> "isz"
             HeaderKind.ELF -> "elf"
+            HeaderKind.MDS -> "mds"
             HeaderKind.ZIP -> "zip"
             HeaderKind.ISO9660_DISC, HeaderKind.UDF_DISC -> "iso"
             else -> null
         } ?: return safe
-        val supportedDisc = ext in setOf("iso", "chd", "cso", "isz", "elf", "zip", "cue", "bin", "img", "pbp", "ccd", "m3u")
+        val supportedDisc = ext in setOf("iso", "chd", "cso", "isz", "elf", "zip", "cue", "bin", "img", "pbp", "ccd", "m3u", "mds", "mdf")
         if (supportedDisc && !(ext == "bin" && detectedExt == "iso") && !(ext == "bin" && detectedExt == "chd")) {
             return safe
         }
@@ -231,7 +237,7 @@ class RomRepository(private val context: Context) {
                 val sz = obj.optLong("sizeBytes", fileObj.length())
                 val ext = fileObj.extension.lowercase()
                 if (sys == ConsoleSystem.PS1) {
-                    val shouldBePs2 = ext in setOf("cso", "isz", "elf") ||
+                    val shouldBePs2 = ext in setOf("cso", "isz", "elf", "mds", "mdf") ||
                         ((ext == "iso" || ext == "chd") && (sz > 760L * 1024L * 1024L || fileObj.length() > 760L * 1024L * 1024L)) ||
                         (ext == "iso" && probeIsoForBoot2(fileObj) == true)
                     if (shouldBePs2) {
@@ -465,7 +471,7 @@ class RomRepository(private val context: Context) {
             if (isDiscLike) {
                 val ps2Likely = hintSystem == ConsoleSystem.PS2 ||
                     kind in setOf(HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF, HeaderKind.UDF_DISC) ||
-                    ext in setOf("cso", "isz", "elf") ||
+                    ext in setOf("cso", "isz", "elf", "mds", "mdf") ||
                     declaredSize > 760L * 1024L * 1024L
                 val idPrefix = if (ps2Likely) "ps2_" else "ps1_"
                 val id = idPrefix + UUID.randomUUID().toString().take(8)
@@ -557,39 +563,213 @@ class RomRepository(private val context: Context) {
         } ?: error("Не удалось открыть файл")
     }
 
-    fun importFolderTree(treeUri: Uri): Int {
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val queue = ArrayDeque<String>()
-        queue.add(rootDocId)
-        var count = 0
+    private data class SafDocEntry(
+        val docId: String,
+        val name: String,
+        val sizeBytes: Long,
+        val isDir: Boolean
+    )
+
+    private fun queryTreeChildren(treeUri: Uri, dirDocId: String): List<SafDocEntry> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_MIME_TYPE
         )
+        val out = mutableListOf<SafDocEntry>()
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (cursor.moveToNext()) {
+                val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx) else continue
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
+                val sz = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                out += SafDocEntry(docId, name, sz, mime == DocumentsContract.Document.MIME_TYPE_DIR)
+            }
+        }
+        return out
+    }
+
+    private fun collectTreeFilesRecursively(
+        treeUri: Uri,
+        dirDocId: String,
+        prefix: String,
+        out: MutableList<Iso9660Builder.SourceFile>,
+        depth: Int = 0
+    ) {
+        if (depth > 8 || out.size > 4096) return
+        for (item in queryTreeChildren(treeUri, dirDocId)) {
+            if (item.name.startsWith(".")) continue
+            val rel = if (prefix.isEmpty()) item.name else "$prefix/${item.name}"
+            if (item.isDir) {
+                collectTreeFilesRecursively(treeUri, item.docId, rel, out, depth + 1)
+            } else {
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, item.docId)
+                val sz = if (item.sizeBytes > 0L) item.sizeBytes else resolveSizeBytes(docUri).coerceAtLeast(0L)
+                out += Iso9660Builder.SourceFile(
+                    relativePath = rel,
+                    sizeBytes = sz,
+                    openStream = {
+                        context.contentResolver.openInputStream(docUri)
+                            ?: error("Не удалось открыть ${item.name}")
+                    }
+                )
+            }
+        }
+    }
+
+    private fun packUnpackedPs2FolderToIso(
+        treeUri: Uri,
+        folderDocId: String,
+        folderTitle: String,
+        onProgress: ((String) -> Unit)? = null
+    ): RomEntry {
+        onProgress?.invoke("Скан файлов распакованного образа PS2...")
+        val files = mutableListOf<Iso9660Builder.SourceFile>()
+        collectTreeFilesRecursively(treeUri, folderDocId, "", files)
+        if (files.isEmpty()) error("Папка пуста")
+        val sysCnf = files.firstOrNull { it.relativePath.equals("SYSTEM.CNF", ignoreCase = true) }
+            ?: error("В папке не найден SYSTEM.CNF")
+        val cnfText = sysCnf.openStream().use { it.readBytes() }.toString(Charsets.ISO_8859_1)
+        val bootLine = cnfText.lines()
+            .map { it.replace(Regex("\\s+"), "") }
+            .firstOrNull { it.uppercase().startsWith("BOOT2=") }
+            ?: error("В SYSTEM.CNF нет строки BOOT2= (не PS2-игра)")
+        val bootTarget = bootLine.substringAfter('=').substringBefore(';')
+            .substringAfter(':').trimStart('\\', '/')
+        val hasExe = files.any {
+            it.relativePath.replace('\\', '/').equals(bootTarget.replace('\\', '/'), ignoreCase = true)
+        }
+        if (!hasExe) {
+            error("Не найден исполняемый файл $bootTarget из SYSTEM.CNF")
+        }
+        val totalPayload = files.sumOf { it.sizeBytes }
+        checkFreeSpaceForBytes(totalPayload + 64L * 1024L * 1024L)
+        val id = "ps2_" + UUID.randomUUID().toString().take(8)
+        val gameDir = File(romsDir, id).apply { mkdirs() }
+        val isoFile = File(gameDir, "game.iso")
+        return try {
+            var lastPct = -1
+            Iso9660Builder.build(
+                outIsoFile = isoFile,
+                entries = files,
+                volumeLabel = cleanTitle(folderTitle).take(24).ifBlank { "PS2_GAME" }
+            ) { written, total ->
+                if (total > 0L) {
+                    val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
+                    if (pct != lastPct && pct % 5 == 0) {
+                        lastPct = pct
+                        onProgress?.invoke("Сборка ISO9660 ($pct%): $folderTitle")
+                    }
+                }
+            }
+            finalizePs1Directory(id, gameDir, cleanTitle(folderTitle), "$folderTitle.iso", ConsoleSystem.PS2)
+        } catch (t: Throwable) {
+            gameDir.deleteRecursively()
+            throw t
+        }
+    }
+
+    fun importMultipleUris(
+        uris: List<Uri>,
+        hintSystem: ConsoleSystem? = null,
+        onProgress: ((String) -> Unit)? = null
+    ): List<RomEntry> {
+        if (uris.isEmpty()) return emptyList()
+        if (uris.size == 1) {
+            val u = uris.first()
+            onProgress?.invoke("Импорт: ${resolveDisplayName(u) ?: "файл"}")
+            return importUri(u, hintSystem)
+        }
+        val names = uris.map { (resolveDisplayName(it) ?: "file").lowercase() }
+        val hasDiscCueOrMds = names.any { it.endsWith(".cue") || it.endsWith(".mds") || it.endsWith(".ccd") }
+        val hasDiscMedia = names.any {
+            it.endsWith(".bin") || it.endsWith(".img") || it.endsWith(".mdf") || it.endsWith(".iso")
+        }
+        // If user selected paired disc files (.cue + .bin or .mds + .mdf), bundle them into one gameDir!
+        if (hasDiscCueOrMds && hasDiscMedia) {
+            val totalSize = uris.sumOf { resolveSizeBytes(it).coerceAtLeast(0L) }
+            if (totalSize > 0L) checkFreeSpaceForBytes(totalSize + 64L * 1024L * 1024L)
+            val ps2Likely = hintSystem == ConsoleSystem.PS2 ||
+                names.any { it.endsWith(".mds") || it.endsWith(".mdf") } ||
+                totalSize > 760L * 1024L * 1024L
+            val idPrefix = if (ps2Likely) "ps2_" else "ps1_"
+            val id = idPrefix + UUID.randomUUID().toString().take(8)
+            val gameDir = File(romsDir, id).apply { mkdirs() }
+            return try {
+                for (u in uris) {
+                    val fName = sanitizeFileName(resolveDisplayName(u) ?: "track.bin")
+                    onProgress?.invoke("Копирование: $fName")
+                    val dest = File(gameDir, fName)
+                    context.contentResolver.openInputStream(u)?.use { inp ->
+                        FileOutputStream(dest).use { out -> inp.copyTo(out, 131072) }
+                    } ?: error("Не удалось прочитать $fName")
+                }
+                val mainName = names.firstOrNull { it.endsWith(".cue") || it.endsWith(".mds") } ?: names.first()
+                listOf(finalizePs1Directory(id, gameDir, cleanTitle(mainName), mainName, hintSystem))
+            } catch (t: Throwable) {
+                gameDir.deleteRecursively()
+                throw t
+            }
+        }
+        val imported = mutableListOf<RomEntry>()
+        for (u in uris) {
+            onProgress?.invoke("Импорт: ${resolveDisplayName(u) ?: "файл"}")
+            imported += importUri(u, hintSystem)
+        }
+        return imported
+    }
+
+    fun importFolderTree(
+        treeUri: Uri,
+        hintSystem: ConsoleSystem? = null,
+        onProgress: ((String) -> Unit)? = null
+    ): Int {
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val queue = ArrayDeque<Pair<String, String>>()
+        queue.add(rootDocId to (rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { "PS2 Game" }))
+        var count = 0
         var visitedDirs = 0
         while (queue.isNotEmpty() && visitedDirs < 64) {
             visitedDirs++
-            val dirId = queue.removeFirst()
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, dirId)
-            runCatching {
-                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    while (cursor.moveToNext()) {
-                        val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
-                        val name = if (nameIdx >= 0) cursor.getString(nameIdx) else ""
-                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            queue.add(docId)
-                        } else {
-                            val ext = name.substringAfterLast('.', "").lowercase()
-                            if (ext == "zip" || ConsoleSystem.fromExtension(ext) != null) {
-                                val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                                runCatching { count += importSingleUri(fileUri).size }
-                            }
-                        }
+            val (dirId, dirName) = queue.removeFirst()
+            val children = runCatching { queryTreeChildren(treeUri, dirId) }.getOrDefault(emptyList())
+            val hasSystemCnf = children.any { !it.isDir && it.name.equals("SYSTEM.CNF", ignoreCase = true) }
+            if (hasSystemCnf) {
+                packUnpackedPs2FolderToIso(treeUri, dirId, dirName, onProgress)
+                count++
+                continue
+            }
+            // Pair .mds+.mdf or .cue+.bin inside the same directory
+            val discFiles = children.filter {
+                !it.isDir && it.name.substringAfterLast('.', "").lowercase() in setOf("cue", "bin", "img", "mds", "mdf", "ccd", "sub")
+            }
+            val pairedDiscNames = mutableSetOf<String>()
+            val hasManifest = discFiles.any {
+                val e = it.name.substringAfterLast('.', "").lowercase()
+                e == "cue" || e == "mds" || e == "ccd"
+            }
+            if (hasManifest && discFiles.size >= 2) {
+                val uris = discFiles.map { DocumentsContract.buildDocumentUriUsingTree(treeUri, it.docId) }
+                runCatching {
+                    count += importMultipleUris(uris, hintSystem, onProgress).size
+                    discFiles.forEach { pairedDiscNames += it.name }
+                }
+            }
+            for (item in children) {
+                if (item.isDir) {
+                    queue.add(item.docId to item.name)
+                } else if (item.name !in pairedDiscNames) {
+                    val ext = item.name.substringAfterLast('.', "").lowercase()
+                    if (ext == "zip" || ConsoleSystem.fromExtension(ext, item.sizeBytes) != null) {
+                        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, item.docId)
+                        onProgress?.invoke("Импорт: ${item.name}")
+                        runCatching { count += importUri(fileUri, hintSystem).size }
                     }
                 }
             }
@@ -642,7 +822,7 @@ class RomRepository(private val context: Context) {
         ) {
             val ps2Likely = hintSystem == ConsoleSystem.PS2 ||
                 kind in setOf(HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF, HeaderKind.UDF_DISC) ||
-                ext in setOf("cso", "isz", "elf") ||
+                ext in setOf("cso", "isz", "elf", "mds", "mdf") ||
                 file.length() > 760L * 1024L * 1024L
             val idPrefix = if (ps2Likely) "ps2_" else "ps1_"
             val id = idPrefix + UUID.randomUUID().toString().take(8)
@@ -686,7 +866,7 @@ class RomRepository(private val context: Context) {
             }
             names.any { (n, sz) ->
                 val ext = n.substringAfterLast('.', "")
-                ext in setOf("cue", "chd", "pbp", "iso", "img", "ccd", "m3u", "cso", "isz", "elf") ||
+                ext in setOf("cue", "chd", "pbp", "iso", "img", "ccd", "m3u", "cso", "isz", "elf", "mds", "mdf") ||
                     (ext == "bin" && sz > 8L * 1024L * 1024L) ||
                     (ext == "bin" && sz == 524288L)
             }
@@ -751,21 +931,55 @@ class RomRepository(private val context: Context) {
         }.getOrDefault(0L)
     }
 
-    private fun probeIsoForBoot2(file: File): Boolean? {
+    private fun detectSectorLayout(file: File): Pair<Long, Long>? {
+        val len = file.length()
+        if (len < 0x8100L) return null
         return runCatching {
             RandomAccessFile(file, "r").use { raf ->
-                if (raf.length() < 0x8100L) return null
-                val pvd = ByteArray(2048)
-                raf.seek(0x8000L)
-                raf.readFully(pvd)
+                val sig = ByteArray(6)
+                val candidates = listOf(2048L to 0L, 2352L to 16L, 2352L to 24L)
+                for ((stride, dataOff) in candidates) {
+                    val pos = 16L * stride + dataOff
+                    if (pos + 6L <= len) {
+                        raf.seek(pos)
+                        raf.readFully(sig)
+                        if ((sig[0].toInt() and 0xFF) == 1 && matchesAsciiAt(sig, 6, 1, "CD001")) {
+                            return@use stride to dataOff
+                        }
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun readIsoLogicalExtent(raf: RandomAccessFile, stride: Long, dataOff: Long, startLba: Long, byteLen: Int): ByteArray {
+        val out = ByteArray(byteLen)
+        var done = 0
+        var lba = startLba
+        while (done < byteLen) {
+            val filePos = lba * stride + dataOff
+            if (filePos + 2048L > raf.length()) break
+            raf.seek(filePos)
+            val chunk = minOf(2048, byteLen - done)
+            raf.readFully(out, done, chunk)
+            done += chunk
+            lba++
+        }
+        return out
+    }
+
+    private fun probeIsoForBoot2(file: File): Boolean? {
+        val (stride, dataOff) = detectSectorLayout(file) ?: return null
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val pvd = readIsoLogicalExtent(raf, stride, dataOff, 16L, 2048)
                 if (matchesAsciiAt(pvd, 2048, 1, "CD001") && (pvd[0].toInt() and 0xFF) == 1) {
                     val bb = ByteBuffer.wrap(pvd).order(ByteOrder.LITTLE_ENDIAN)
                     val rootLba = bb.getInt(156 + 2).toLong() and 0xFFFFFFFFL
                     val rootLen = (bb.getInt(156 + 10).toLong() and 0xFFFFFFFFL).coerceIn(2048L, 131072L)
-                    if (rootLba > 0L && rootLba * 2048L + rootLen <= raf.length()) {
-                        val rootBuf = ByteArray(rootLen.toInt())
-                        raf.seek(rootLba * 2048L)
-                        raf.readFully(rootBuf)
+                    if (rootLba > 0L && rootLba * stride + dataOff < raf.length()) {
+                        val rootBuf = readIsoLogicalExtent(raf, stride, dataOff, rootLba, rootLen.toInt())
                         var off = 0
                         while (off + 34 <= rootBuf.size) {
                             val recLen = rootBuf[off].toInt() and 0xFF
@@ -782,13 +996,13 @@ class RomRepository(private val context: Context) {
                                     val recBb = ByteBuffer.wrap(rootBuf, off, recLen).order(ByteOrder.LITTLE_ENDIAN)
                                     val cnfLba = recBb.getInt(2).toLong() and 0xFFFFFFFFL
                                     val cnfLen = (recBb.getInt(10).toLong() and 0xFFFFFFFFL).coerceIn(1L, 8192L)
-                                    if (cnfLba > 0L && cnfLba * 2048L + cnfLen <= raf.length()) {
-                                        val cnfBuf = ByteArray(cnfLen.toInt())
-                                        raf.seek(cnfLba * 2048L)
-                                        raf.readFully(cnfBuf)
-                                        val text = String(cnfBuf, Charsets.ISO_8859_1).uppercase()
-                                        if ("BOOT2" in text) return true
-                                        if ("BOOT" in text) return false
+                                    if (cnfLba > 0L) {
+                                        val cnfBuf = readIsoLogicalExtent(raf, stride, dataOff, cnfLba, cnfLen.toInt())
+                                        val text = String(cnfBuf, Charsets.ISO_8859_1)
+                                            .replace(Regex("[\\r\\n \\t]+"), "")
+                                            .uppercase()
+                                        if ("BOOT2=" in text) return true
+                                        if ("BOOT=" in text) return false
                                     }
                                 }
                             }
@@ -804,7 +1018,7 @@ class RomRepository(private val context: Context) {
     private fun detectDiscSystem(files: List<File>, hintSystem: ConsoleSystem?): ConsoleSystem {
         if (hintSystem == ConsoleSystem.PS2) return ConsoleSystem.PS2
         if (hintSystem == ConsoleSystem.PS1) return ConsoleSystem.PS1
-        if (files.any { it.extension.lowercase() in setOf("cso", "isz", "elf") }) {
+        if (files.any { it.extension.lowercase() in setOf("cso", "isz", "elf", "mds", "mdf") }) {
             return ConsoleSystem.PS2
         }
         val chdFiles = files.filter { it.extension.equals("chd", ignoreCase = true) }
@@ -880,19 +1094,16 @@ class RomRepository(private val context: Context) {
             HeaderKind.ZIP -> return "Файл является архивом .zip — сначала распакуй .iso из архива"
             else -> Unit
         }
-        val hasIso9660At2048 = matchesAsciiAt(head, headLen, 0x8001, "CD001")
-        val hasIso9660At2352 = matchesAsciiAt(head, headLen, 0x9319, "CD001")
-        if (!hasIso9660At2048 && !hasIso9660At2352) {
+        val hasIso9660 = detectSectorLayout(file) != null
+        if (!hasIso9660) {
             if (kind == HeaderKind.UDF_DISC) {
                 return "Этот .iso записан только в UDF без ISO9660 (CD001) — ядро PS2 (Play!) требует стандартный ISO9660 / UDF-Bridge образ."
             }
             return "Файл .iso не содержит файловую систему диска PS2 (ISO9660 CD001) — возможно, образ повреждён или недокачан."
         }
-        if (hasIso9660At2048) {
-            val boot2Check = probeIsoForBoot2(file)
-            if (boot2Check == false) {
-                return "В SYSTEM.CNF этого образа указан запуск PS1 (BOOT=), а не PS2 (BOOT2=)."
-            }
+        val boot2Check = probeIsoForBoot2(file)
+        if (boot2Check == false) {
+            return "В SYSTEM.CNF этого образа указан запуск PS1 (BOOT=), а не PS2 (BOOT2=)."
         }
         return null
     }
@@ -951,25 +1162,44 @@ class RomRepository(private val context: Context) {
         for (cue in cueFiles) {
             repairCueSheet(cue, files)
         }
-        if (resolvedSystem == ConsoleSystem.PS1 && cueFiles.isEmpty() && existingCcd.isEmpty()) {
+        val existingMds = files.filter { it.extension.equals("mds", ignoreCase = true) }.sortedBy { it.name }
+        if (existingMds.isNotEmpty()) {
+            val hasMdf = files.any { it.extension.equals("mdf", ignoreCase = true) && it.length() > 0L }
+            if (!hasMdf) {
+                error("Для .mds требуется парный файл данных .mdf — выберите папку (+ ПАПКА) или оба файла сразу (+ ФАЙЛ).")
+            }
+        }
+        if ((resolvedSystem == ConsoleSystem.PS1 || resolvedSystem == ConsoleSystem.PS2) &&
+            cueFiles.isEmpty() && existingCcd.isEmpty() && existingMds.isEmpty()
+        ) {
             val bareImages = files.filter {
                 (it.extension.equals("bin", ignoreCase = true) || it.extension.equals("img", ignoreCase = true)) &&
                     it.length() > 1024L * 1024L
             }.sortedBy { it.name }
             for (img in bareImages) {
+                val layout = detectSectorLayout(img)
+                if (resolvedSystem == ConsoleSystem.PS2 && layout?.first == 2048L) {
+                    val renamedIso = File(gameDir, "${img.nameWithoutExtension}.iso")
+                    if (!renamedIso.exists()) img.renameTo(renamedIso)
+                    continue
+                }
+                val trackMode = when {
+                    layout?.second == 16L -> "MODE1/2352"
+                    else -> "MODE2/2352"
+                }
                 val generatedCue = File(gameDir, "${img.nameWithoutExtension}.cue")
                 if (!generatedCue.exists()) {
                     generatedCue.writeText(
-                        "FILE \"${img.name}\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n"
+                        "FILE \"${img.name}\" BINARY\n  TRACK 01 $trackMode\n    INDEX 01 00:00:00\n"
                     )
                 }
             }
         }
-
         val updatedFiles = gameDir.listFiles()?.filter { it.isFile }.orEmpty()
         val m3uExisting = updatedFiles.firstOrNull { it.extension.equals("m3u", ignoreCase = true) }
         val chdFiles = updatedFiles.filter { it.extension.equals("chd", ignoreCase = true) }.sortedBy { it.name }
         val pbpFiles = updatedFiles.filter { it.extension.equals("pbp", ignoreCase = true) }.sortedBy { it.name }
+        val mdsFiles = updatedFiles.filter { it.extension.equals("mds", ignoreCase = true) }.sortedBy { it.name }
         val allCues = updatedFiles.filter { it.extension.equals("cue", ignoreCase = true) }.sortedBy { it.name }
         val ccdFiles = updatedFiles.filter { it.extension.equals("ccd", ignoreCase = true) }.sortedBy { it.name }
         val csoFiles = updatedFiles.filter { it.extension.lowercase() in setOf("cso", "isz") }.sortedBy { it.name }
@@ -979,6 +1209,7 @@ class RomRepository(private val context: Context) {
         val discCandidates = when {
             csoFiles.isNotEmpty() -> csoFiles
             chdFiles.isNotEmpty() -> chdFiles
+            mdsFiles.isNotEmpty() -> mdsFiles
             allCues.isNotEmpty() -> allCues
             pbpFiles.isNotEmpty() -> pbpFiles
             ccdFiles.isNotEmpty() -> ccdFiles
@@ -990,7 +1221,7 @@ class RomRepository(private val context: Context) {
             }
         }
         if (discCandidates.isEmpty() && m3uExisting == null && exeFiles.isEmpty()) {
-            error("Не найдены поддерживаемые файлы образа (.chd, .iso, .cso, .pbp, .cue, .bin)")
+            error("Не найдены поддерживаемые файлы образа (.chd, .iso, .cso, .mds, .cue, .bin, папка с SYSTEM.CNF)")
         }
 
         val bootFile: File

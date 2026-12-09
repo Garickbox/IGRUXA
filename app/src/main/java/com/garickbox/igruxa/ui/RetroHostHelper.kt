@@ -26,6 +26,7 @@ import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.core.Ps1Buttons
+import com.garickbox.igruxa.core.UpscaleNativeBridge
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
 import com.swordfish.libretrodroid.GLRetroView
@@ -257,23 +258,24 @@ object RetroHostHelper {
                     }
                 }
                 // Load libigruxa_upscale via System.loadLibrary first so its JNI_OnLoad captures JavaVM*,
-                // which it then passes to Play!'s Framework::CJavaVM::SetJavaVM(vm) before EmuThread runs.
-                runCatching { System.loadLibrary("igruxa_upscale") }
-                    .onFailure {
-                        runCatching { System.load("${context.applicationInfo.nativeLibraryDir}/libigruxa_upscale.so") }
-                    }
+                // which it then passes to Play!'s Framework::CJavaVM::SetJavaVM(vm) and binds AAssetManager.
+                UpscaleNativeBridge.initAssets(context)
+                UpscaleNativeBridge.resetPerfStats(context)
                 val loaded = runCatching { System.loadLibrary("play"); true }
                     .getOrElse { runCatching { System.load(realCorePath); true }.getOrDefault(false) }
                 if (!loaded) {
                     error("Не удалось загрузить ядро PS2 (libplay.so)")
                 }
                 preparePlayDataEnv(context, repo)
+                val prefs = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+                val resScale = prefs.getString("ps2_res_scale_v1", "1x") ?: "1x"
+                val bilinear = prefs.getBoolean("ps2_bilinear_v1", false)
                 arrayOf(
                     Variable("igruxa_real_core", realCorePath),
                     Variable("igruxa_upscale", "passthrough"),
-                    Variable("play_res_multi", "1x"),
+                    Variable("play_res_multi", if (resScale == "2x") "2x" else "1x"),
                     Variable("play_presentation_mode", "Fit Screen"),
-                    Variable("play_bilinear_filtering", "false")
+                    Variable("play_bilinear_filtering", if (bilinear) "true" else "false")
                 )
             }
         }
@@ -295,7 +297,9 @@ object RetroHostHelper {
             saveRAMState = if (rom.system == ConsoleSystem.PS2) null else savedSram
             shader = safeShader
             this.variables = variables
-            preferLowLatencyAudio = true
+            // PS2 (Play!) writes SPU audio in background bursts (~12-22 ms); disabling
+            // preferLowLatencyAudio gives LibretroDroid's Oboe FIFO 133 ms of headroom instead of 66 ms.
+            preferLowLatencyAudio = (rom.system != ConsoleSystem.PS2)
             rumbleEventsEnabled = rumbleEnabled && rom.system == ConsoleSystem.PS1
         }
     }
@@ -337,7 +341,9 @@ object RetroHostHelper {
         if (onCoreError != null) {
             scope.launch {
                 retroView.getGLRetroErrors().collectLatest { code ->
-                    onCoreError(formatRetroErrorCode(code, rom.system))
+                    val detail = UpscaleNativeBridge.getFormattedLastError()
+                    val base = formatRetroErrorCode(code, rom.system)
+                    onCoreError(if (detail.isNotBlank()) "$base\n$detail" else base)
                 }
             }
         }
@@ -365,10 +371,38 @@ object RetroHostHelper {
 
     private fun preparePlayDataEnv(context: Context, repo: RomRepository) {
         val playRoot = File(context.filesDir, "play_env").apply { mkdirs() }
-        File(playRoot, "Play Data Files").mkdirs()
+        val playDataDir = File(playRoot, "Play Data Files").apply { mkdirs() }
         File(repo.getSystemDirectory(), "Play Data Files").mkdirs()
         File(repo.getSavesDirectory(), "Play!").mkdirs()
+        val prefs = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+        val resFactor = if (prefs.getString("ps2_res_scale_v1", "1x") == "2x") 2 else 1
+        val bilinear = prefs.getBoolean("ps2_bilinear_v1", false)
+        val widescreen = prefs.getBoolean("ps2_widescreen_v1", false)
+        val configXml = buildString {
+            appendLine("<Config>")
+            appendLine("    <Preference Name=\"audio.spublockcount\" Type=\"integer\" Value=\"12\" />")
+            appendLine("    <Preference Name=\"renderer.opengl.resfactor\" Type=\"integer\" Value=\"$resFactor\" />")
+            appendLine("    <Preference Name=\"renderer.opengl.forcebilineartextures\" Type=\"boolean\" Value=\"$bilinear\" />")
+            appendLine("    <Preference Name=\"renderer.widescreen\" Type=\"boolean\" Value=\"$widescreen\" />")
+            appendLine("    <Preference Name=\"renderer.presentationmode\" Type=\"integer\" Value=\"1\" />")
+            appendLine("</Config>")
+        }
+        runCatching { File(playDataDir, "config.xml").writeText(configXml) }
         runCatching { Os.setenv("EXTERNAL_STORAGE", playRoot.absolutePath, true) }
+    }
+
+    fun applyPs2EngineOptions(
+        retroView: GLRetroView?,
+        resScale: String,
+        bilinear: Boolean
+    ) {
+        val rv = retroView ?: return
+        runCatching {
+            rv.updateVariables(
+                Variable("play_res_multi", if (resScale == "2x") "2x" else "1x"),
+                Variable("play_bilinear_filtering", if (bilinear) "true" else "false")
+            )
+        }
     }
 
     fun applyControllerMode(

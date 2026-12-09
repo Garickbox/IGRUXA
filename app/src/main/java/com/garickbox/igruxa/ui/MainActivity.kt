@@ -13,7 +13,9 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -87,6 +89,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var catalogStatusText: TextView
     private lateinit var emptyState: LinearLayout
     private lateinit var emptyStateDesc: TextView
+    private lateinit var importOverlay: FrameLayout
+    private lateinit var importStatusText: TextView
     private lateinit var recyclerView: RecyclerView
 
     private lateinit var localAdapter: RomAdapter
@@ -101,6 +105,30 @@ class MainActivity : AppCompatActivity() {
     private var allCatalogGames: List<CatalogGame> = emptyList()
     private var downloadingId: String? = null
     private var downloadPercent: Int = 0
+
+    private val pickFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val hint = selectedConsole
+            runImportWithProgress("Импорт файлов (${uris.size})...") { report ->
+                val added = repo.importMultipleUris(uris, hintSystem = hint, onProgress = report)
+                "Добавлено игр: ${added.size}" to (added.firstOrNull()?.system ?: hint)
+            }
+        }
+    }
+
+    private val pickFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            val hint = selectedConsole
+            runImportWithProgress("Сканирование папки и сборка ISO...") { report ->
+                val cnt = repo.importFolderTree(treeUri, hintSystem = hint, onProgress = report)
+                "Добавлено из папки: $cnt" to hint
+            }
+        }
+    }
 
     private val pickBiosLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -183,9 +211,10 @@ class MainActivity : AppCompatActivity() {
         if (srcIntent?.action != Intent.ACTION_VIEW) return
         val uri = srcIntent.data ?: return
         srcIntent.action = null
-        Toast.makeText(this, "Открываем файл в IGRUXA...", Toast.LENGTH_SHORT).show()
+        showImportOverlay("Открываем и проверяем файл в IGRUXA...")
         lifecycleScope.launch {
             val res = withContext(Dispatchers.IO) { repo.importFromViewUri(uri) }
+            hideImportOverlay()
             res.onSuccess { outcome ->
                 when (outcome) {
                     is RomRepository.ViewImportOutcome.BiosInstalled -> {
@@ -255,6 +284,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildRootUi(): View {
+        val outer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS))
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor(UiKit.BG_CHASSIS))
@@ -267,7 +299,31 @@ class MainActivity : AppCompatActivity() {
         root.addView(modeScreen, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(pickerScreen, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(shellScreen, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        return root
+        outer.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        importOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#CC05070C"))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            val box = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = UiKit.makeCardDrawable(this@MainActivity, fillHex = UiKit.SURFACE_PANEL, accentHex = UiKit.PS2_CYAN, radiusDp = 12)
+                setPadding(UiKit.dp(context, 22), UiKit.dp(context, 18), UiKit.dp(context, 22), UiKit.dp(context, 18))
+                addView(ProgressBar(context))
+                importStatusText = TextView(context).apply {
+                    text = "Импорт..."
+                    setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setPadding(0, UiKit.dp(context, 12), 0, 0)
+                }
+                addView(importStatusText)
+            }
+            addView(box, FrameLayout.LayoutParams(UiKit.dp(this@MainActivity, 320), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        outer.addView(importOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        return outer
     }
 
     // -------------------------------------------------------------------------
@@ -663,8 +719,28 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showPs1BiosDialog() }
         }
 
+        val addFileBtn = UiKit.makeHardwareButton(
+            this, "+ ФАЙЛ",
+            fillHex = "#10241D", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0",
+            textSizeSp = 10f, padH = 9, padV = 7
+        ).apply {
+            setOnClickListener { pickFilesLauncher.launch(arrayOf("*/*")) }
+        }
+        val addFolderBtn = UiKit.makeHardwareButton(
+            this, "+ ПАПКА",
+            fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD",
+            textSizeSp = 10f, padH = 9, padV = 7
+        ).apply {
+            setOnClickListener { pickFolderLauncher.launch(null) }
+        }
         topBar.addView(backBtn)
         topBar.addView(titleWrap, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(addFileBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = UiKit.dp(this@MainActivity, 5)
+        })
+        topBar.addView(addFolderBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = UiKit.dp(this@MainActivity, 5)
+        })
         topBar.addView(shellBiosBtn)
         shell.addView(topBar)
 
@@ -808,12 +884,22 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, UiKit.dp(context, 6), 0, UiKit.dp(context, 14))
             }
             addView(emptyStateDesc)
-            addView(UiKit.makeHardwareButton(
+            val emptyBtnRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            emptyBtnRow.addView(UiKit.makeHardwareButton(
                 context, "Открыть каталог игр",
-                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE"
+                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE", textSizeSp = 12f
             ).apply {
                 setOnClickListener { switchMainTab(MainTab.CATALOG) }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            emptyBtnRow.addView(UiKit.makeHardwareButton(
+                context, "+ ПАПКА / ISO",
+                fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD", textSizeSp = 12f
+            ).apply {
+                setOnClickListener { pickFolderLauncher.launch(null) }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
+                marginStart = UiKit.dp(context, 8)
             })
+            addView(emptyBtnRow)
         }
         shell.addView(emptyState, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1025,6 +1111,46 @@ class MainActivity : AppCompatActivity() {
             accentFill = UiKit.SURFACE_KEY, accentStroke = activeStroke, accentText = UiKit.TEXT_MAIN,
             idleFill = UiKit.SURFACE_KEY_ALT, idleStroke = UiKit.SURFACE_KEY_ALT
         )
+    }
+
+    private fun showImportOverlay(text: String) {
+        if (!::importOverlay.isInitialized) return
+        importStatusText.text = text
+        importOverlay.visibility = View.VISIBLE
+    }
+
+    private fun hideImportOverlay() {
+        if (::importOverlay.isInitialized) importOverlay.visibility = View.GONE
+    }
+
+    private fun runImportWithProgress(
+        initialMsg: String,
+        worker: (report: (String) -> Unit) -> Pair<String, ConsoleSystem?>
+    ) {
+        showImportOverlay(initialMsg)
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    worker { msg ->
+                        runOnUiThread {
+                            if (::importStatusText.isInitialized) importStatusText.text = msg
+                        }
+                    }
+                }
+            }
+            hideImportOverlay()
+            res.onSuccess { (doneMsg, targetSys) ->
+                refreshLibrary()
+                if (targetSys != null && selectedConsole != targetSys) {
+                    enterConsoleShell(targetSys)
+                } else {
+                    switchMainTab(MainTab.MY_GAMES)
+                }
+                Toast.makeText(this@MainActivity, doneMsg, Toast.LENGTH_LONG).show()
+            }.onFailure { err ->
+                Toast.makeText(this@MainActivity, "Ошибка импорта: ${err.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun refreshLibrary() {

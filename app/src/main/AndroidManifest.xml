@@ -89,6 +89,10 @@
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.iso" />
                 <data android:pathPattern=".*\\.img" />
                 <data android:pathPattern=".*\\.IMG" />
+                <data android:pathPattern=".*\\.mds" />
+                <data android:pathPattern=".*\\.MDS" />
+                <data android:pathPattern=".*\\.mdf" />
+                <data android:pathPattern=".*\\.MDF" />
                 <data android:pathPattern=".*\\.ccd" />
                 <data android:pathPattern=".*\\.m3u" />
                 <data android:pathPattern=".*\\.M3U" />

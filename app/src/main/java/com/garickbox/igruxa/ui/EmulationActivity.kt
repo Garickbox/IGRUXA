@@ -29,6 +29,7 @@ import com.garickbox.igruxa.core.ConsoleSystem
 import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.core.Ps1Buttons
+import com.garickbox.igruxa.core.UpscaleNativeBridge
 import com.garickbox.igruxa.gamepad.MultiTouchGamepadView
 import com.garickbox.igruxa.gamepad.Ps1MultiTouchGamepadView
 import com.garickbox.igruxa.rom.RomEntry
@@ -59,6 +60,10 @@ class EmulationActivity : AppCompatActivity() {
         private const val KEY_USE_EXTERNAL_PAD = "use_external_pad_v1"
         private const val KEY_USE_EXTERNAL_PAD_TV = "tv_use_external_pad_v2"
         private const val KEY_HIDE_TOUCH_WITH_PAD = "hide_touch_with_pad_v1"
+        private const val KEY_PS2_RES_SCALE = "ps2_res_scale_v1"
+        private const val KEY_PS2_BILINEAR = "ps2_bilinear_v1"
+        private const val KEY_PS2_WIDESCREEN = "ps2_widescreen_v1"
+        private const val KEY_SHOW_PERF_HUD = "show_perf_hud_v1"
     }
 
     private lateinit var repo: RomRepository
@@ -75,6 +80,8 @@ class EmulationActivity : AppCompatActivity() {
     private var ps1Gamepad: Ps1MultiTouchGamepadView? = null
     private lateinit var daisyMenu: DaisyQuickMenuOverlay
     private lateinit var daisyTriggerBadge: TextView
+    private lateinit var perfHudBadge: TextView
+    private val perfHudHandler = Handler(Looper.getMainLooper())
 
     private lateinit var editToolbar: LinearLayout
     private lateinit var editSelectedText: TextView
@@ -104,6 +111,10 @@ class EmulationActivity : AppCompatActivity() {
     private var hideTouchWithPad = false
     private var fastForward = false
     private var menuVisible = false
+    private var ps2ResScale = "1x"
+    private var ps2Bilinear = false
+    private var ps2Widescreen = false
+    private var showPerfHud = false
     private var sramSavedThisPause = false
     private var prevPs1TouchMask = 0
 
@@ -155,6 +166,14 @@ class EmulationActivity : AppCompatActivity() {
             prefs.getBoolean(KEY_USE_EXTERNAL_PAD, true)
         }
         hideTouchWithPad = prefs.getBoolean(KEY_HIDE_TOUCH_WITH_PAD, false)
+        ps2ResScale = prefs.getString(KEY_PS2_RES_SCALE, "1x") ?: "1x"
+        ps2Bilinear = prefs.getBoolean(KEY_PS2_BILINEAR, false)
+        ps2Widescreen = prefs.getBoolean(KEY_PS2_WIDESCREEN, false)
+        showPerfHud = if (prefs.contains(KEY_SHOW_PERF_HUD)) {
+            prefs.getBoolean(KEY_SHOW_PERF_HUD, activeRom.system == ConsoleSystem.PS2)
+        } else {
+            activeRom.system == ConsoleSystem.PS2
+        }
 
         if (!isTvDevice) {
             requestedOrientation = if (lockLandscape) {
@@ -255,6 +274,33 @@ class EmulationActivity : AppCompatActivity() {
             ).apply {
                 topMargin = UiKit.dp(this@EmulationActivity, 8)
                 marginEnd = UiKit.dp(this@EmulationActivity, 10)
+            }
+        )
+        perfHudBadge = TextView(this).apply {
+            text = "${activeRom.system.badge} · старт..."
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = UiKit.makeCardDrawable(
+                this@EmulationActivity,
+                fillHex = "#B3070B14",
+                accentHex = activeRom.system.accentHex,
+                radiusDp = 6
+            )
+            setPadding(UiKit.dp(context, 8), UiKit.dp(context, 4), UiKit.dp(context, 8), UiKit.dp(context, 4))
+            isFocusable = false
+            isClickable = false
+            visibility = if (showPerfHud) View.VISIBLE else View.GONE
+        }
+        rootFrame.addView(
+            perfHudBadge,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                topMargin = UiKit.dp(this@EmulationActivity, 8)
+                marginStart = UiKit.dp(this@EmulationActivity, 10)
             }
         )
 
@@ -971,9 +1017,75 @@ class EmulationActivity : AppCompatActivity() {
             }
             ConsoleSystem.PS2, ConsoleSystem.NES -> Unit
         }
+        val hudBtn = UiKit.makeHardwareButton(
+            this,
+            if (showPerfHud) "FPS/GPU: Вкл" else "FPS/GPU: Выкл",
+            fillHex = if (showPerfHud) "#132924" else UiKit.SURFACE_KEY_ALT,
+            strokeHex = if (showPerfHud) UiKit.EMERALD else UiKit.BORDER_SUBTLE,
+            textHex = if (showPerfHud) "#A7F3D0" else UiKit.TEXT_MUTED
+        ).apply {
+            tag = "perf_hud"
+            setOnClickListener {
+                showPerfHud = !showPerfHud
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_SHOW_PERF_HUD, showPerfHud).apply()
+                perfHudBadge.visibility = if (showPerfHud) View.VISIBLE else View.GONE
+                if (showPerfHud) schedulePerfHudTick() else perfHudHandler.removeCallbacks(perfHudTickRunnable)
+                rebuildPauseButtons(activeRom, focusTag = "perf_hud")
+            }
+        }
+        miscRow.addView(hudBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = gap })
         pauseButtonsContainer.addView(miscRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
+
+        if (activeRom.system == ConsoleSystem.PS2) {
+            val ps2Row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val resBtn = UiKit.makeHardwareButton(
+                this,
+                if (ps2ResScale == "2x") "PS2: 2x HD" else "PS2: 1x (Быстр)",
+                fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD"
+            ).apply {
+                tag = "ps2_res"
+                setOnClickListener {
+                    ps2ResScale = if (ps2ResScale == "2x") "1x" else "2x"
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_PS2_RES_SCALE, ps2ResScale).apply()
+                    RetroHostHelper.applyPs2EngineOptions(retroView, ps2ResScale, ps2Bilinear)
+                    rebuildPauseButtons(activeRom, focusTag = "ps2_res")
+                }
+            }
+            val bilBtn = UiKit.makeHardwareButton(
+                this,
+                if (ps2Bilinear) "Текстуры: Билин." else "Текстуры: Резко",
+                fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN
+            ).apply {
+                tag = "ps2_bil"
+                setOnClickListener {
+                    ps2Bilinear = !ps2Bilinear
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_PS2_BILINEAR, ps2Bilinear).apply()
+                    RetroHostHelper.applyPs2EngineOptions(retroView, ps2ResScale, ps2Bilinear)
+                    rebuildPauseButtons(activeRom, focusTag = "ps2_bil")
+                }
+            }
+            val wsBtn = UiKit.makeHardwareButton(
+                this,
+                if (ps2Widescreen) "16:9: Вкл" else "16:9: Выкл",
+                fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN
+            ).apply {
+                tag = "ps2_ws"
+                setOnClickListener {
+                    ps2Widescreen = !ps2Widescreen
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_PS2_WIDESCREEN, ps2Widescreen).apply()
+                    Toast.makeText(this@EmulationActivity, "PS2 16:9 применится при перезапуске игры", Toast.LENGTH_SHORT).show()
+                    rebuildPauseButtons(activeRom, focusTag = "ps2_ws")
+                }
+            }
+            ps2Row.addView(resBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
+            ps2Row.addView(bilBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply { marginStart = gap })
+            ps2Row.addView(wsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginStart = gap })
+            pauseButtonsContainer.addView(ps2Row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
+        }
 
         if (activeRom.system == ConsoleSystem.PS1 && activeRom.discCount > 1) {
             val discBtn = UiKit.makeHardwareButton(

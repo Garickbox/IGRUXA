@@ -45,7 +45,7 @@ enum class ConsoleSystem(
         badge = "PS2",
         coreSoName = "libplay.so",
         accentHex = "#0EA5E9",
-        extensions = setOf("cso", "isz", "elf", "iso", "chd", "cue")
+        extensions = setOf("cso", "isz", "elf", "iso", "chd", "cue", "mds", "mdf", "bin", "img")
     );
 
     companion object {
@@ -67,9 +67,12 @@ enum class ConsoleSystem(
                     else -> SEGA_MD
                 }
             }
-            if ((clean == "iso" || clean == "chd") && sizeBytes > 760L * 1024L * 1024L) {
+            if ((clean == "iso" || clean == "chd" || clean == "img" || clean == "mds" || clean == "mdf") &&
+                sizeBytes > 760L * 1024L * 1024L
+            ) {
                 return PS2
             }
+            if (clean == "mds") return PS2
             return entries.firstOrNull { clean in it.extensions }
         }
 

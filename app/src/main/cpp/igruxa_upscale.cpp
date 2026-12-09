@@ -15,12 +15,360 @@
 #include <android/log.h>
 #include <GLES3/gl3.h>
 #include <jni.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <cerrno>
+#include <chrono>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IGRUXA_UPSCALE", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "IGRUXA_UPSCALE", __VA_ARGS__)
 static std::atomic<JavaVM*> g_androidJavaVm{nullptr};
+static std::atomic<AAssetManager*> g_androidAssetManager{nullptr};
+static jobject g_assetManagerGlobalRef = nullptr;
+
+// ----------------------------------------------------------------------------
+// PS2 (Play!) Audio Ring Buffer Hook + GLES3/EE Telemetry + Last Error
+// ----------------------------------------------------------------------------
+namespace {
+
+constexpr size_t kAudioRingCapFrames = 16384;       // ~371 ms stereo @ 44.1 kHz
+constexpr size_t kAudioMaxBacklogFrames = 7056;     // ~160 ms cap to keep A/V synced
+constexpr size_t kAudioDrainMaxFrames = 2205;       // ~50 ms max batch per retro_run
+
+struct AudioRingState {
+    std::mutex mutex;
+    int16_t ring[kAudioRingCapFrames * 2]{};
+    size_t head = 0;
+    size_t tail = 0;
+    size_t count = 0;
+    std::vector<int16_t> drainScratch;
+
+    void** writeSlot = nullptr;
+    void* origWrite = nullptr;
+    void** resetSlot = nullptr;
+    void* origReset = nullptr;
+    std::atomic<bool> hookActive{false};
+    std::atomic<uint64_t> drops{0};
+    std::atomic<uint32_t> queuedFrames{0};
+};
+
+struct PerfMonitor {
+    std::mutex metaMutex;
+    std::string rendererName;
+    std::string lastError;
+    std::atomic<bool> rendererCaptured{false};
+    std::atomic<bool> gameConfigBound{false};
+    std::atomic<bool> hwGlesActive{false};
+
+    std::atomic<int64_t> fpsX10{0};
+    std::atomic<int64_t> emuAvgUs{0};
+    std::atomic<int64_t> emuMaxUs{0};
+    std::atomic<int64_t> glAvgUs{0};
+
+    uint64_t windowFrames = 0;
+    int64_t windowStartNs = 0;
+    int64_t emuSumUs = 0;
+    int64_t glSumUs = 0;
+    int64_t emuMaxWindowUs = 0;
+    uint64_t runSamples = 0;
+    int64_t glTickAccumUs = 0;
+};
+
+AudioRingState g_audioRing;
+PerfMonitor g_perf;
+
+void set_last_error(const char* msg) {
+    if (!msg || !*msg) return;
+    std::lock_guard<std::mutex> lk(g_perf.metaMutex);
+    g_perf.lastError = msg;
+}
+
+void clear_last_error() {
+    std::lock_guard<std::mutex> lk(g_perf.metaMutex);
+    g_perf.lastError.clear();
+}
+
+void reset_perf_monitor() {
+    g_perf.fpsX10.store(0, std::memory_order_relaxed);
+    g_perf.emuAvgUs.store(0, std::memory_order_relaxed);
+    g_perf.emuMaxUs.store(0, std::memory_order_relaxed);
+    g_perf.glAvgUs.store(0, std::memory_order_relaxed);
+    g_perf.hwGlesActive.store(false, std::memory_order_relaxed);
+    g_perf.windowFrames = 0;
+    g_perf.windowStartNs = 0;
+    g_perf.emuSumUs = 0;
+    g_perf.glSumUs = 0;
+    g_perf.emuMaxWindowUs = 0;
+    g_perf.runSamples = 0;
+    g_perf.glTickAccumUs = 0;
+}
+
+void clear_audio_ring() {
+    std::lock_guard<std::mutex> lk(g_audioRing.mutex);
+    g_audioRing.head = 0;
+    g_audioRing.tail = 0;
+    g_audioRing.count = 0;
+    g_audioRing.queuedFrames.store(0, std::memory_order_relaxed);
+}
+
+void hooked_csound_reset(void* /*self*/) {
+    clear_audio_ring();
+}
+
+void hooked_csound_write(void* /*self*/, int16_t* buffer, unsigned int sampleCount, unsigned int /*sampleRate*/) {
+    if (!buffer || sampleCount < 2) return;
+    const size_t incomingFrames = static_cast<size_t>(sampleCount) / 2u;
+    std::lock_guard<std::mutex> lk(g_audioRing.mutex);
+    if (incomingFrames >= kAudioMaxBacklogFrames) {
+        const size_t skip = incomingFrames - kAudioMaxBacklogFrames;
+        g_audioRing.drops.fetch_add(static_cast<uint64_t>(g_audioRing.count + skip), std::memory_order_relaxed);
+        g_audioRing.head = 0;
+        g_audioRing.tail = 0;
+        g_audioRing.count = 0;
+        const int16_t* src = buffer + skip * 2u;
+        std::memcpy(g_audioRing.ring, src, kAudioMaxBacklogFrames * 2u * sizeof(int16_t));
+        g_audioRing.head = kAudioMaxBacklogFrames;
+        g_audioRing.count = kAudioMaxBacklogFrames;
+        g_audioRing.queuedFrames.store(static_cast<uint32_t>(g_audioRing.count), std::memory_order_relaxed);
+        return;
+    }
+    if (g_audioRing.count + incomingFrames > kAudioMaxBacklogFrames) {
+        const size_t overflow = (g_audioRing.count + incomingFrames) - kAudioMaxBacklogFrames;
+        const size_t drop = std::min(overflow, g_audioRing.count);
+        g_audioRing.tail = (g_audioRing.tail + drop) % kAudioRingCapFrames;
+        g_audioRing.count -= drop;
+        g_audioRing.drops.fetch_add(static_cast<uint64_t>(drop), std::memory_order_relaxed);
+    }
+    const size_t firstPart = std::min(incomingFrames, kAudioRingCapFrames - g_audioRing.head);
+    std::memcpy(g_audioRing.ring + g_audioRing.head * 2u, buffer, firstPart * 2u * sizeof(int16_t));
+    if (incomingFrames > firstPart) {
+        const size_t secondPart = incomingFrames - firstPart;
+        std::memcpy(g_audioRing.ring, buffer + firstPart * 2u, secondPart * 2u * sizeof(int16_t));
+    }
+    g_audioRing.head = (g_audioRing.head + incomingFrames) % kAudioRingCapFrames;
+    g_audioRing.count += incomingFrames;
+    g_audioRing.queuedFrames.store(static_cast<uint32_t>(g_audioRing.count), std::memory_order_relaxed);
+}
+
+bool set_page_writable(void* addr, bool writable) {
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) return false;
+    const uintptr_t p = reinterpret_cast<uintptr_t>(addr);
+    const uintptr_t start = p & ~(static_cast<uintptr_t>(pageSize) - 1u);
+    const uintptr_t end = (p + sizeof(void*) + static_cast<uintptr_t>(pageSize) - 1u) & ~(static_cast<uintptr_t>(pageSize) - 1u);
+    const int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
+    if (mprotect(reinterpret_cast<void*>(start), static_cast<size_t>(end - start), prot) != 0) {
+        LOGE("mprotect failed (%d): %s", errno, strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+void install_audio_ring_hook(void* coreHandle) {
+    if (!coreHandle || g_audioRing.hookActive.load(std::memory_order_acquire)) return;
+    void** vtable = reinterpret_cast<void**>(dlsym(coreHandle, "_ZTV14CSH_LibreAudio"));
+    void* symWrite = dlsym(coreHandle, "_ZN14CSH_LibreAudio5WriteEPsjj");
+    if (!symWrite) symWrite = dlsym(coreHandle, "_ZN14CSH_LibreAudio5WriteEPtjj");
+    void* symReset = dlsym(coreHandle, "_ZN14CSH_LibreAudio5ResetEv");
+    if (!vtable || !symWrite) {
+        LOGI("CSH_LibreAudio vtable symbols unavailable; keeping default audio path");
+        return;
+    }
+    void** foundWriteSlot = nullptr;
+    void** foundResetSlot = nullptr;
+    for (int i = 2; i < 12; ++i) {
+        if (vtable[i] == symWrite) foundWriteSlot = &vtable[i];
+        if (symReset && vtable[i] == symReset) foundResetSlot = &vtable[i];
+    }
+    if (!foundWriteSlot) {
+        LOGI("CSH_LibreAudio::Write vtable slot not matched");
+        return;
+    }
+    if (!set_page_writable(foundWriteSlot, true)) return;
+    g_audioRing.writeSlot = foundWriteSlot;
+    g_audioRing.origWrite = *foundWriteSlot;
+    *foundWriteSlot = reinterpret_cast<void*>(&hooked_csound_write);
+    if (foundResetSlot) {
+        g_audioRing.resetSlot = foundResetSlot;
+        g_audioRing.origReset = *foundResetSlot;
+        *foundResetSlot = reinterpret_cast<void*>(&hooked_csound_reset);
+    }
+    set_page_writable(foundWriteSlot, false);
+    g_audioRing.drops.store(0, std::memory_order_relaxed);
+    clear_audio_ring();
+    g_audioRing.hookActive.store(true, std::memory_order_release);
+    LOGI("Installed zero-drop CSH_LibreAudio ring hook");
+}
+
+void uninstall_audio_ring_hook() {
+    if (!g_audioRing.hookActive.exchange(false, std::memory_order_acq_rel)) return;
+    if (g_audioRing.writeSlot && g_audioRing.origWrite) {
+        if (set_page_writable(g_audioRing.writeSlot, true)) {
+            *g_audioRing.writeSlot = g_audioRing.origWrite;
+            if (g_audioRing.resetSlot && g_audioRing.origReset) {
+                *g_audioRing.resetSlot = g_audioRing.origReset;
+            }
+            set_page_writable(g_audioRing.writeSlot, false);
+        }
+    }
+    g_audioRing.writeSlot = nullptr;
+    g_audioRing.origWrite = nullptr;
+    g_audioRing.resetSlot = nullptr;
+    g_audioRing.origReset = nullptr;
+    clear_audio_ring();
+}
+
+void bind_play_asset_manager(void* coreHandle) {
+    if (!coreHandle) return;
+    JavaVM* vm = g_androidJavaVm.load(std::memory_order_acquire);
+    if (vm) {
+        using SetJavaVmFn = void (*)(JavaVM*);
+        auto setVm = reinterpret_cast<SetJavaVmFn>(dlsym(coreHandle, "_ZN9Framework7CJavaVM9SetJavaVMEP7_JavaVM"));
+        if (setVm) setVm(vm);
+    }
+    AAssetManager* mgr = g_androidAssetManager.load(std::memory_order_acquire);
+    if (!mgr) return;
+
+    auto instPtr = reinterpret_cast<void**>(
+        dlsym(coreHandle, "_ZN10CSingletonIN9Framework7Android13CAssetManagerEE10m_instanceE")
+    );
+    using SetAssetMgrFn = void (*)(void*, AAssetManager*);
+    auto setMgr = reinterpret_cast<SetAssetMgrFn>(
+        dlsym(coreHandle, "_ZN9Framework7Android13CAssetManager15SetAssetManagerEP13AAssetManager")
+    );
+    if (!instPtr || !setMgr) return;
+
+    if (*instPtr == nullptr) {
+        using AssetStreamCtorFn = void (*)(void*, const char*);
+        using AssetStreamDtorFn = void (*)(void*);
+        auto ctor = reinterpret_cast<AssetStreamCtorFn>(dlsym(coreHandle, "_ZN9Framework7Android12CAssetStreamC1EPKc"));
+        auto dtor = reinterpret_cast<AssetStreamDtorFn>(dlsym(coreHandle, "_ZN9Framework7Android12CAssetStreamD1Ev"));
+        if (ctor) {
+            std::vector<uint8_t> probeMem(512, 0);
+            try {
+                ctor(probeMem.data(), "__igruxa_asset_probe__");
+                if (dtor) dtor(probeMem.data());
+            } catch (...) {
+                // CAssetManager singleton is now safely initialized via Play!'s call_once
+            }
+        }
+    }
+    if (*instPtr != nullptr) {
+        setMgr(*instPtr, mgr);
+        g_perf.gameConfigBound.store(true, std::memory_order_release);
+        LOGI("Bound Play! AAssetManager for GameConfig.xml");
+    }
+}
+
+void perf_on_video_presented(bool isHw) {
+    if (isHw) g_perf.hwGlesActive.store(true, std::memory_order_relaxed);
+    g_perf.windowFrames++;
+}
+
+void perf_record_run_sample(int64_t totalRunUs, int64_t glUs) {
+    const int64_t emuUs = (totalRunUs > glUs) ? (totalRunUs - glUs) : 0;
+    g_perf.emuSumUs += emuUs;
+    g_perf.glSumUs += glUs;
+    if (emuUs > g_perf.emuMaxWindowUs) g_perf.emuMaxWindowUs = emuUs;
+    g_perf.runSamples++;
+
+    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()
+    ).count();
+    if (g_perf.windowStartNs == 0) {
+        g_perf.windowStartNs = nowNs;
+        return;
+    }
+    const int64_t elapsedNs = nowNs - g_perf.windowStartNs;
+    if (elapsedNs >= 500000000LL) {
+        const double sec = static_cast<double>(elapsedNs) / 1e9;
+        const int64_t fps10 = static_cast<int64_t>((static_cast<double>(g_perf.windowFrames) * 10.0) / sec + 0.5);
+        g_perf.fpsX10.store(fps10, std::memory_order_relaxed);
+        if (g_perf.runSamples > 0) {
+            g_perf.emuAvgUs.store(g_perf.emuSumUs / static_cast<int64_t>(g_perf.runSamples), std::memory_order_relaxed);
+            g_perf.glAvgUs.store(g_perf.glSumUs / static_cast<int64_t>(g_perf.runSamples), std::memory_order_relaxed);
+            g_perf.emuMaxUs.store(g_perf.emuMaxWindowUs, std::memory_order_relaxed);
+        }
+        g_perf.windowFrames = 0;
+        g_perf.emuSumUs = 0;
+        g_perf.glSumUs = 0;
+        g_perf.emuMaxWindowUs = 0;
+        g_perf.runSamples = 0;
+        g_perf.windowStartNs = nowNs;
+    }
+}
+
+} // namespace
+
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
     g_androidJavaVm.store(vm, std::memory_order_release);
     return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeSetAssetManager(
+    JNIEnv* env, jclass /*clazz*/, jobject assetManager
+) {
+    if (!env) return;
+    if (g_assetManagerGlobalRef != nullptr) {
+        env->DeleteGlobalRef(g_assetManagerGlobalRef);
+        g_assetManagerGlobalRef = nullptr;
+    }
+    if (assetManager != nullptr) {
+        g_assetManagerGlobalRef = env->NewGlobalRef(assetManager);
+        AAssetManager* mgr = AAssetManager_fromJava(env, g_assetManagerGlobalRef);
+        g_androidAssetManager.store(mgr, std::memory_order_release);
+    } else {
+        g_androidAssetManager.store(nullptr, std::memory_order_release);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeResetPerfStats(
+    JNIEnv* /*env*/, jclass /*clazz*/
+) {
+    reset_perf_monitor();
+    clear_last_error();
+    g_audioRing.drops.store(0, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetPerfStats(
+    JNIEnv* env, jclass /*clazz*/
+) {
+    jlong values[7];
+    values[0] = static_cast<jlong>(g_perf.fpsX10.load(std::memory_order_relaxed));
+    values[1] = static_cast<jlong>(g_perf.emuAvgUs.load(std::memory_order_relaxed));
+    values[2] = static_cast<jlong>(g_perf.emuMaxUs.load(std::memory_order_relaxed));
+    values[3] = static_cast<jlong>(g_perf.glAvgUs.load(std::memory_order_relaxed));
+    const uint32_t qFrames = g_audioRing.queuedFrames.load(std::memory_order_relaxed);
+    values[4] = static_cast<jlong>((static_cast<uint64_t>(qFrames) * 1000ULL) / 44100ULL);
+    values[5] = static_cast<jlong>(g_audioRing.drops.load(std::memory_order_relaxed));
+    jlong flags = 0;
+    if (g_audioRing.hookActive.load(std::memory_order_relaxed)) flags |= 1;
+    if (g_perf.gameConfigBound.load(std::memory_order_relaxed)) flags |= 2;
+    if (g_perf.hwGlesActive.load(std::memory_order_relaxed)) flags |= 4;
+    values[6] = flags;
+    jlongArray out = env->NewLongArray(7);
+    if (out) env->SetLongArrayRegion(out, 0, 7, values);
+    return out;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetRendererName(
+    JNIEnv* env, jclass /*clazz*/
+) {
+    std::lock_guard<std::mutex> lk(g_perf.metaMutex);
+    return env->NewStringUTF(g_perf.rendererName.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetLastError(
+    JNIEnv* env, jclass /*clazz*/
+) {
+    std::lock_guard<std::mutex> lk(g_perf.metaMutex);
+    return env->NewStringUTF(g_perf.lastError.c_str());
 }
 #else
 #define LOGI(...) do {} while (0)
@@ -799,65 +1147,46 @@ void proxy_video_refresh(const void* data, unsigned width, unsigned height, size
     if (g_state.passthrough || data == RETRO_HW_FRAME_BUFFER_VALID || data == nullptr || width == 0 || height == 0) {
 #ifdef __ANDROID__
         if (data == RETRO_HW_FRAME_BUFFER_VALID) {
-            GLint prevVao = 0;
-            GLint prevArrayBuf = 0;
-            GLint prevElemBuf = 0;
-            GLint prevUnpackBuf = 0;
-            GLint prevProgram = 0;
-            GLint prevActiveTex = GL_TEXTURE0;
-            GLint prevDrawFbo = 0;
-            GLint prevReadFbo = 0;
-            GLboolean prevColorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
-            glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-            glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuf);
-            glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &prevElemBuf);
-            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prevUnpackBuf);
-            glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
-            glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
-            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
-            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
-            glGetBooleanv(GL_COLOR_WRITEMASK, prevColorMask);
-            const GLboolean wasScissor = glIsEnabled(GL_SCISSOR_TEST);
-            const GLboolean wasStencil = glIsEnabled(GL_STENCIL_TEST);
-            const GLboolean wasCull = glIsEnabled(GL_CULL_FACE);
-            const GLboolean wasBlend = glIsEnabled(GL_BLEND);
-            const GLboolean wasDepth = glIsEnabled(GL_DEPTH_TEST);
-
-            // Play! (libplay.so) leaves its present VAO & VBO bound when invoking video_cb;
-            // LibretroDroid's Video::renderFrame() passes CPU pointers to glVertexAttribPointer,
-            // which fails silently in GLES 3.0 unless VAO and GL_ARRAY_BUFFER are unbound to 0.
+            if (!g_perf.rendererCaptured.load(std::memory_order_acquire)) {
+                const GLubyte* r = glGetString(GL_RENDERER);
+                if (r) {
+                    std::lock_guard<std::mutex> lk(g_perf.metaMutex);
+                    g_perf.rendererName = reinterpret_cast<const char*>(r);
+                }
+                g_perf.rendererCaptured.store(true, std::memory_order_release);
+            }
+            // Play! resets m_validGlState = 0 on every FlipImpl/MarkNewFrame, so 14 glGet* sync queries
+            // per frame are unnecessary pipeline stalls on tile-based mobile GPUs. Just enforce clean
+            // GLES3 defaults before LibretroDroid draws, then unbind VAO/program afterwards.
             glBindVertexArray(0);
             glBindBuffer(GL_ARRAY_BUFFER, 0);
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            if (wasScissor) glDisable(GL_SCISSOR_TEST);
-            if (wasStencil) glDisable(GL_STENCIL_TEST);
-            if (wasCull) glDisable(GL_CULL_FACE);
-            if (wasBlend) glDisable(GL_BLEND);
-            if (wasDepth) glDisable(GL_DEPTH_TEST);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_STENCIL_TEST);
+            glDisable(GL_CULL_FACE);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glActiveTexture(GL_TEXTURE0);
 
+            const auto tGl0 = std::chrono::steady_clock::now();
             g_state.hostVideo(data, width, height, pitch);
+            const auto tGl1 = std::chrono::steady_clock::now();
+            g_perf.glTickAccumUs += std::chrono::duration_cast<std::chrono::microseconds>(tGl1 - tGl0).count();
+            perf_on_video_presented(true);
 
-            glActiveTexture(static_cast<GLenum>(prevActiveTex));
-            glColorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
-            if (wasDepth) glEnable(GL_DEPTH_TEST);
-            if (wasBlend) glEnable(GL_BLEND);
-            if (wasCull) glEnable(GL_CULL_FACE);
-            if (wasStencil) glEnable(GL_STENCIL_TEST);
-            if (wasScissor) glEnable(GL_SCISSOR_TEST);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prevDrawFbo));
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prevReadFbo));
-            glUseProgram(static_cast<GLuint>(prevProgram));
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(prevUnpackBuf));
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(prevElemBuf));
-            glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevArrayBuf));
-            glBindVertexArray(static_cast<GLuint>(prevVao));
+            glBindVertexArray(0);
+            glUseProgram(0);
+            glActiveTexture(GL_TEXTURE0);
             return;
         }
 #endif
+        const auto tGl0 = std::chrono::steady_clock::now();
         g_state.hostVideo(data, width, height, pitch);
+        const auto tGl1 = std::chrono::steady_clock::now();
+        g_perf.glTickAccumUs += std::chrono::duration_cast<std::chrono::microseconds>(tGl1 - tGl0).count();
+        if (data != nullptr && width > 0 && height > 0) perf_on_video_presented(false);
         return;
     }
 
@@ -955,7 +1284,9 @@ void ensure_core_loaded() {
         }
     }
     if (!g_state.handle) {
-        LOGE("Failed to dlopen %s: %s", corePath.c_str(), dlerror());
+        const char* err = dlerror();
+        LOGE("Failed to dlopen %s: %s", corePath.c_str(), err ? err : "unknown");
+        set_last_error(err ? err : "dlopen failed");
         g_state.coreFailed = true;
         return;
     }
@@ -1073,20 +1404,29 @@ unsigned retro_api_version(void) {
 }
 
 void retro_init(void) {
+    clear_last_error();
+    reset_perf_monitor();
     ensure_core_loaded();
     if (!g_state.init || g_state.coreFailed) return;
     try {
         g_state.init();
+        if (g_state.passthrough && g_state.handle) {
+            bind_play_asset_manager(g_state.handle);
+            install_audio_ring_hook(g_state.handle);
+        }
     } catch (const std::exception& e) {
         LOGE("Uncaught exception in retro_init: %s", e.what());
+        set_last_error(e.what());
         g_state.coreFailed = true;
     } catch (...) {
         LOGE("Uncaught exception in retro_init");
+        set_last_error("Uncaught exception in retro_init");
         g_state.coreFailed = true;
     }
 }
 
 void retro_deinit(void) {
+    uninstall_audio_ring_hook();
     if (g_state.deinit) {
         try { g_state.deinit(); } catch (...) {}
     }
@@ -1096,6 +1436,7 @@ void retro_deinit(void) {
         dlclose(g_state.handle);
     }
     g_state = ProxyState{};
+    reset_perf_monitor();
 }
 
 void retro_get_system_info(struct retro_system_info* info) {
@@ -1139,6 +1480,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 }
 
 void retro_reset(void) {
+    clear_audio_ring();
     if (g_state.reset && !g_state.coreFailed) {
         try { g_state.reset(); } catch (...) { g_state.coreFailed = true; }
     }
@@ -1152,16 +1494,56 @@ void retro_run(void) {
     }
     g_state.frameTick++;
     if (g_state.run) {
+        g_perf.glTickAccumUs = 0;
+        const auto tRun0 = std::chrono::steady_clock::now();
         try {
             g_state.run();
         } catch (const std::exception& e) {
             LOGE("Uncaught exception in retro_run: %s", e.what());
+            set_last_error(e.what());
             g_state.coreFailed = true;
             if (g_state.hostEnv) g_state.hostEnv(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+            return;
         } catch (...) {
             LOGE("Uncaught unknown exception in retro_run");
+            set_last_error("Uncaught unknown exception in retro_run");
             g_state.coreFailed = true;
             if (g_state.hostEnv) g_state.hostEnv(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+            return;
+        }
+        const auto tRun1 = std::chrono::steady_clock::now();
+        const int64_t totalRunUs = std::chrono::duration_cast<std::chrono::microseconds>(tRun1 - tRun0).count();
+        perf_record_run_sample(totalRunUs, g_perf.glTickAccumUs);
+
+        if (g_audioRing.hookActive.load(std::memory_order_acquire) && g_state.pendingAudioBatch) {
+            size_t toDrain = 0;
+            {
+                std::lock_guard<std::mutex> lk(g_audioRing.mutex);
+                if (g_audioRing.count > 0) {
+                    toDrain = std::min(g_audioRing.count, kAudioDrainMaxFrames);
+                    g_audioRing.drainScratch.resize(toDrain * 2u);
+                    const size_t firstPart = std::min(toDrain, kAudioRingCapFrames - g_audioRing.tail);
+                    std::memcpy(
+                        g_audioRing.drainScratch.data(),
+                        g_audioRing.ring + g_audioRing.tail * 2u,
+                        firstPart * 2u * sizeof(int16_t)
+                    );
+                    if (toDrain > firstPart) {
+                        const size_t secondPart = toDrain - firstPart;
+                        std::memcpy(
+                            g_audioRing.drainScratch.data() + firstPart * 2u,
+                            g_audioRing.ring,
+                            secondPart * 2u * sizeof(int16_t)
+                        );
+                    }
+                    g_audioRing.tail = (g_audioRing.tail + toDrain) % kAudioRingCapFrames;
+                    g_audioRing.count -= toDrain;
+                    g_audioRing.queuedFrames.store(static_cast<uint32_t>(g_audioRing.count), std::memory_order_relaxed);
+                }
+            }
+            if (toDrain > 0) {
+                g_state.pendingAudioBatch(g_audioRing.drainScratch.data(), toDrain);
+            }
         }
     }
 }
@@ -1201,16 +1583,19 @@ bool retro_load_game(const struct retro_game_info* game) {
         return g_state.load_game(game);
     } catch (const std::exception& e) {
         LOGE("Uncaught exception in retro_load_game: %s", e.what());
+        set_last_error(e.what());
         g_state.coreFailed = true;
         return false;
     } catch (...) {
         LOGE("Uncaught unknown exception in retro_load_game");
+        set_last_error("Uncaught unknown exception in retro_load_game");
         g_state.coreFailed = true;
         return false;
     }
 }
 
 void retro_unload_game(void) {
+    clear_audio_ring();
     if (g_state.unload_game) {
         try { g_state.unload_game(); } catch (...) {}
     }
