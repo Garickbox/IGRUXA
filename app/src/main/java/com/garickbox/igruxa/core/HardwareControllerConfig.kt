@@ -254,7 +254,7 @@ object HardwareControllerConfig {
     }
 
     private fun resolveStandardKeyFallback(system: ConsoleSystem, keyCode: Int): Int? {
-        if (system == ConsoleSystem.PS1) {
+        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
             return when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> KeyEvent.KEYCODE_DPAD_UP
                 KeyEvent.KEYCODE_DPAD_DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
@@ -316,7 +316,7 @@ object HardwareControllerConfig {
     }
 
     private fun resolveScanCodeFallback(system: ConsoleSystem, scanCode: Int): Int? {
-        if (system == ConsoleSystem.PS1) {
+        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
             return when (scanCode) {
                 304 -> KeyEvent.KEYCODE_BUTTON_B // Cross
                 305 -> KeyEvent.KEYCODE_BUTTON_A // Circle

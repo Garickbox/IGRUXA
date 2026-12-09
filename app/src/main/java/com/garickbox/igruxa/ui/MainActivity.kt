@@ -407,7 +407,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
-    // PHONE BRANCH ONLY: CONSOLE PICKER (8-BIT / 16-BIT / PS1) — ZERO TV UI
+    // PHONE BRANCH ONLY: CONSOLE PICKER (8-BIT / 16-BIT / PS1 / PS2) — ZERO TV UI
     // -------------------------------------------------------------------------
     private fun buildConsolePickerScreen(): ScrollView {
         val scroll = ScrollView(this).apply {
@@ -422,7 +422,7 @@ class MainActivity : AppCompatActivity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, UiKit.dp(context, 12))
+            setPadding(0, 0, 0, UiKit.dp(context, 10))
         }
         val backModeBtn = UiKit.makeHardwareButton(
             this, "← Режим",
@@ -438,8 +438,8 @@ class MainActivity : AppCompatActivity() {
         brandCol.addView(TextView(this).apply {
             text = "IGRUXA · НА ТЕЛЕФОНЕ"
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
-            textSize = 20f
-            letterSpacing = 0.05f
+            textSize = 19f
+            letterSpacing = 0.04f
             setTypeface(null, Typeface.BOLD)
         })
         brandCol.addView(TextView(this).apply {
@@ -453,46 +453,69 @@ class MainActivity : AppCompatActivity() {
         header.addView(brandCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         content.addView(header)
 
+        val rowGap = UiKit.dp(this, 8)
+        val colGap = UiKit.dp(this, 8)
+
         val (nesCard, nesMeta) = buildConsoleChoiceCard(
             system = ConsoleSystem.NES,
             accentHex = UiKit.NES_RED,
             badgeText = "8-BIT",
             title = "DENDY / NES",
-            subtitle = "Классика 8-бит · xBR 3× / CUT3 · 69 игр в каталоге"
+            subtitle = "xBR 3× / CUT3 · 69 игр"
         ) { enterConsoleShell(ConsoleSystem.NES) }
         firstConsoleCard = nesCard
         nesCardMeta = nesMeta
-        content.addView(nesCard, cardMarginParams())
 
         val (segaCard, segaMeta) = buildConsoleChoiceCard(
             system = ConsoleSystem.SEGA_MD,
             accentHex = UiKit.SEGA_BLUE,
             badgeText = "16-BIT",
-            title = "SEGA MEGA DRIVE",
-            subtitle = "6-кнопочный пад · Hollow Knight 16-Bit · 105 игр в каталоге"
+            title = "SEGA MD",
+            subtitle = "6 кнопок · Hollow Knight"
         ) { enterConsoleShell(ConsoleSystem.SEGA_MD) }
         segaCardMeta = segaMeta
-        content.addView(segaCard, cardMarginParams())
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+            addView(nesCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = colGap
+            })
+            addView(segaCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        }
+        content.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = rowGap
+        })
 
         val (ps1Card, ps1Meta) = buildConsoleChoiceCard(
             system = ConsoleSystem.PS1,
             accentHex = UiKit.PS_INDIGO,
             badgeText = "PS1",
-            title = "PLAYSTATION 1 (PSX)",
-            subtitle = "DualShock · .chd / .zip · 73 русские игры в каталоге"
+            title = "PS1 (PSX)",
+            subtitle = "DualShock · .chd / .cue"
         ) { enterConsoleShell(ConsoleSystem.PS1) }
         ps1CardMeta = ps1Meta
-        content.addView(ps1Card, cardMarginParams())
 
         val (ps2Card, ps2Meta) = buildConsoleChoiceCard(
             system = ConsoleSystem.PS2,
             accentHex = UiKit.PS2_CYAN,
             badgeText = "PS2",
-            title = "PLAYSTATION 2 (PS2)",
-            subtitle = "Ядро Play! (GLES3) · HLE BIOS · 37 русских игр (.iso / .chd)"
+            title = "PS2 (Play!)",
+            subtitle = "GLES3 · HLE · .iso / .chd"
         ) { enterConsoleShell(ConsoleSystem.PS2) }
         ps2CardMeta = ps2Meta
-        content.addView(ps2Card, cardMarginParams())
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+            addView(ps1Card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = colGap
+            })
+            addView(ps2Card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        }
+        content.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = UiKit.dp(this@MainActivity, 10)
+        })
 
         val utilCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -519,9 +542,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
-        content.addView(utilCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = UiKit.dp(this@MainActivity, 4) })
+        content.addView(utilCard)
 
         scroll.addView(content)
         return scroll
@@ -540,7 +561,7 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_PANEL, accentHex = accentHex, radiusDp = 12, focusRing = true)
-            setPadding(UiKit.dp(context, 18), UiKit.dp(context, 14), UiKit.dp(context, 16), UiKit.dp(context, 14))
+            setPadding(UiKit.dp(context, 12), UiKit.dp(context, 12), UiKit.dp(context, 10), UiKit.dp(context, 12))
             setOnClickListener { onClick() }
         }
 
@@ -551,46 +572,38 @@ class MainActivity : AppCompatActivity() {
         val badge = TextView(this).apply {
             text = badgeText
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
-            textSize = 11f
+            textSize = 10f
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            setPadding(UiKit.dp(context, 9), UiKit.dp(context, 4), UiKit.dp(context, 9), UiKit.dp(context, 4))
+            setPadding(UiKit.dp(context, 7), UiKit.dp(context, 3), UiKit.dp(context, 7), UiKit.dp(context, 3))
             background = makeSystemTagBg(context, system)
         }
         val titleTv = TextView(this).apply {
             text = title
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
-            textSize = 18f
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
-            setPadding(UiKit.dp(context, 12), 0, 0, 0)
-        }
-        val enterArrow = UiKit.makeHardwareButton(
-            this, "ОТКРЫТЬ →",
-            fillHex = UiKit.SURFACE_KEY, strokeHex = accentHex, textHex = UiKit.TEXT_MAIN,
-            textSizeSp = 11f, padH = 10, padV = 6
-        ).apply {
-            isFocusable = false
-            isClickable = false
+            setPadding(UiKit.dp(context, 8), 0, 0, 0)
         }
         topRow.addView(badge)
         topRow.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topRow.addView(enterArrow)
         card.addView(topRow)
+
+        val metaTv = TextView(this).apply {
+            text = "Моих: 0"
+            setTextColor(Color.parseColor(accentHex))
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, UiKit.dp(context, 6), 0, 0)
+        }
+        card.addView(metaTv)
 
         card.addView(TextView(this).apply {
             text = subtitle
             setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
-            textSize = 12f
-            setPadding(0, UiKit.dp(context, 6), 0, UiKit.dp(context, 6))
+            textSize = 11f
+            setPadding(0, UiKit.dp(context, 3), 0, 0)
         })
-
-        val metaTv = TextView(this).apply {
-            text = "Моих игр: 0"
-            setTextColor(Color.parseColor(accentHex))
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setTypeface(typeface, Typeface.BOLD)
-        }
-        card.addView(metaTv)
         return card to metaTv
     }
 
@@ -904,7 +917,7 @@ class MainActivity : AppCompatActivity() {
             ConsoleSystem.PS2 -> "Поиск PS2: .iso / .cso / .isz / .elf..."
         }
         emptyStateDesc.text = when (system) {
-            ConsoleSystem.PS2 -> "Открой свой образ PS2 (.iso, .cso, .isz, .elf, .zip) через «+ ФАЙЛ» или проводник — игра добавится в библиотеку. Встроенный HLE BIOS уже активен!"
+            ConsoleSystem.PS2 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS2, либо открой свой образ (.iso, .chd, .cso, .isz, .zip) из проводника — игра добавится в список."
             ConsoleSystem.PS1 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS1 в один клик, либо открой файл (.chd, .pbp, .cue, .bin, .iso, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.SEGA_MD -> "Открой «КАТАЛОГ ИГР» и скачай игру Sega в один клик, либо открой файл (.md, .gen, .smd, .bin, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.NES -> "Открой «КАТАЛОГ ИГР» и скачай игру Dendy в один клик, либо открой файл (.nes, .fds, .zip) из проводника — он сразу добавится в список."
@@ -935,13 +948,13 @@ class MainActivity : AppCompatActivity() {
         val mdCat = allCatalogGames.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Cat = allCatalogGames.count { it.system == ConsoleSystem.PS1 }
         val ps2Cat = allCatalogGames.count { it.system == ConsoleSystem.PS2 }
-        nesCardMeta.text = "На телефоне: $nesLocal  ·  В каталоге: ${if (nesCat > 0) nesCat else 69}"
-        segaCardMeta.text = "На телефоне: $mdLocal  ·  В каталоге: ${if (mdCat > 0) mdCat else 105}"
+        nesCardMeta.text = "Моих: $nesLocal · Каталог: ${if (nesCat > 0) nesCat else 69}"
+        segaCardMeta.text = "Моих: $mdLocal · Каталог: ${if (mdCat > 0) mdCat else 105}"
         val bios = BiosManager.getStatus(this)
-        ps1CardMeta.text = "На телефоне: $ps1Local  ·  В каталоге: ${if (ps1Cat > 0) ps1Cat else 73}  ·  ${bios.shortLabel()}"
+        ps1CardMeta.text = "Моих: $ps1Local · Каталог: ${if (ps1Cat > 0) ps1Cat else 73}\n${bios.shortLabel()}"
         if (::ps2CardMeta.isInitialized) {
             val effPs2Cat = if (ps2Cat > 0) ps2Cat else 37
-            ps2CardMeta.text = "На телефоне: $ps2Local  ·  В каталоге: $effPs2Cat  ·  HLE BIOS ✓"
+            ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat\nHLE BIOS ✓"
         }
         pickerGamepadStatus.text = padSummary
     }
