@@ -1,6 +1,5 @@
 package com.garickbox.igruxa.ui
 
-import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
@@ -26,9 +25,6 @@ object ControllerRemapDialog {
         initialSystem: ConsoleSystem = ConsoleSystem.NES,
         onClosed: (() -> Unit)? = null
     ) {
-        (context as? Activity)?.let { act ->
-            if (act.isFinishing || act.isDestroyed) return
-        }
         var currentSys = initialSystem
         var liveDiagTextView: TextView? = null
 
@@ -127,19 +123,15 @@ object ControllerRemapDialog {
         ).apply { bottomMargin = UiKit.dp(context, 8) })
 
         val sysRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val nesTab = UiKit.makeHardwareButton(context, "8-Bit", textSizeSp = 11f, padV = 7)
-        val segaTab = UiKit.makeHardwareButton(context, "16-Bit", textSizeSp = 11f, padV = 7)
-        val ps1Tab = UiKit.makeHardwareButton(context, "PS1", textSizeSp = 11f, padV = 7)
-        val ps2Tab = UiKit.makeHardwareButton(context, "PS2", textSizeSp = 11f, padV = 7)
+        val nesTab = UiKit.makeHardwareButton(context, "8-Bit Dendy", textSizeSp = 11f, padV = 7)
+        val segaTab = UiKit.makeHardwareButton(context, "16-Bit Sega", textSizeSp = 11f, padV = 7)
+        val ps1Tab = UiKit.makeHardwareButton(context, "PS1 DualShock", textSizeSp = 11f, padV = 7)
         sysRow.addView(nesTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         sysRow.addView(segaTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = UiKit.dp(context, 5)
+            marginStart = UiKit.dp(context, 6)
         })
-        sysRow.addView(ps1Tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
-            marginStart = UiKit.dp(context, 5)
-        })
-        sysRow.addView(ps2Tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
-            marginStart = UiKit.dp(context, 5)
+        sysRow.addView(ps1Tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+            marginStart = UiKit.dp(context, 6)
         })
         container.addView(sysRow)
 
@@ -158,7 +150,6 @@ object ControllerRemapDialog {
             UiKit.styleHardwareButton(nesTab, currentSys == ConsoleSystem.NES, "#2C1416", UiKit.NES_RED, "#FCA5A5")
             UiKit.styleHardwareButton(segaTab, currentSys == ConsoleSystem.SEGA_MD, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
             UiKit.styleHardwareButton(ps1Tab, currentSys == ConsoleSystem.PS1, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
-            UiKit.styleHardwareButton(ps2Tab, currentSys == ConsoleSystem.PS2, "#0B293D", UiKit.PS2_CYAN, "#BAE6FD")
 
             listContainer.removeAllViews()
             val gap = UiKit.dp(context, 6)
@@ -210,7 +201,6 @@ object ControllerRemapDialog {
         nesTab.setOnClickListener { currentSys = ConsoleSystem.NES; refreshList(0) }
         segaTab.setOnClickListener { currentSys = ConsoleSystem.SEGA_MD; refreshList(0) }
         ps1Tab.setOnClickListener { currentSys = ConsoleSystem.PS1; refreshList(0) }
-        ps2Tab.setOnClickListener { currentSys = ConsoleSystem.PS2; refreshList(0) }
 
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -246,8 +236,7 @@ object ControllerRemapDialog {
         val h = (dm.heightPixels * 0.86f).toInt().coerceAtMost(UiKit.dp(context, 600))
         dialog.window?.setLayout(w, h)
         dialog.setOnDismissListener { onClosed?.invoke() }
-        if ((context as? Activity)?.let { it.isFinishing || it.isDestroyed } == true) return
-        runCatching { dialog.show() }
+        dialog.show()
     }
 
     private fun promptKeyCapture(
@@ -328,7 +317,6 @@ object ControllerRemapDialog {
         }
 
         captureDialog.setContentView(card)
-        if ((context as? Activity)?.let { it.isFinishing || it.isDestroyed } == true) return
-        runCatching { captureDialog.show() }
+        captureDialog.show()
     }
 }

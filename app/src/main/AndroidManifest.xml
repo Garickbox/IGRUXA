@@ -31,7 +31,6 @@
         android:icon="@mipmap/ic_launcher"
         android:isGame="true"
         android:label="@string/app_name"
-        android:largeHeap="true"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.IGRUXA"
@@ -83,12 +82,6 @@
                 <data android:pathPattern=".*\\.ccd" />
                 <data android:pathPattern=".*\\.m3u" />
                 <data android:pathPattern=".*\\.M3U" />
-                <data android:pathPattern=".*\\.cso" />
-                <data android:pathPattern=".*\\.CSO" />
-                <data android:pathPattern=".*\\.isz" />
-                <data android:pathPattern=".*\\.ISZ" />
-                <data android:pathPattern=".*\\.elf" />
-                <data android:pathPattern=".*\\.ELF" />
                 <data android:pathPattern=".*\\.zip" />
                 <data android:pathPattern=".*\\.ZIP" />
             </intent-filter>
@@ -115,7 +108,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="false"
             android:launchMode="singleTop"
-            android:process=":localgame"
+            android:process=":game"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.IGRUXA.Game" />
 

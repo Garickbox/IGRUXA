@@ -35,7 +35,6 @@ import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.LibretroDroid
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 
@@ -43,11 +42,8 @@ class EmulationActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_ROM_ID = "extra_rom_id"
-        private val exitGeneration = AtomicLong(0L)
-        private val exitHandler = Handler(Looper.getMainLooper())
         private const val PREFS = "igruxa_prefs"
         private const val KEY_SHADER = "phone_shader_preset_v2"
-        private const val KEY_PS2_SHADER = "ps2_shader_preset_v1"
         private const val KEY_TV_SHADER = "tv_shader_preset_v4"
         private const val KEY_TV_RENDER_SCALE = "tv_render_scale_v2"
         private const val KEY_ASPECT = "phone_aspect_mode_v1"
@@ -114,8 +110,6 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        exitGeneration.incrementAndGet()
-        exitHandler.removeCallbacksAndMessages(null)
         super.onCreate(savedInstanceState)
 
         repo = RomRepository(this)
@@ -133,13 +127,8 @@ class EmulationActivity : AppCompatActivity() {
         isTvDevice = RetroHostHelper.isTelevisionDevice(this)
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        val defaultPhoneShader = when (activeRom.system) {
-            ConsoleSystem.PS2 -> ShaderPreset.SHARP
-            ConsoleSystem.PS1 -> ShaderPreset.XBR2
-            else -> ShaderPreset.CUT3
-        }
-        val shaderPrefKey = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
-        shaderPreset = ShaderPreset.fromId(prefs.getString(shaderPrefKey, defaultPhoneShader.id), defaultPhoneShader)
+        val defaultPhoneShader = if (activeRom.system == ConsoleSystem.PS1) ShaderPreset.XBR2 else ShaderPreset.CUT3
+        shaderPreset = ShaderPreset.fromId(prefs.getString(KEY_SHADER, defaultPhoneShader.id), defaultPhoneShader)
         tvShaderPreset = ShaderPreset.fromId(prefs.getString(KEY_TV_SHADER, ShaderPreset.XBR2.id), ShaderPreset.XBR2)
         tvRenderScale = TvRenderScale.fromId(prefs.getString(KEY_TV_RENDER_SCALE, TvRenderScale.NATIVE.id), TvRenderScale.NATIVE)
         aspectMode = AspectMode.fromId(prefs.getString(KEY_ASPECT, AspectMode.AUTO.id))
@@ -263,8 +252,7 @@ class EmulationActivity : AppCompatActivity() {
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_SHADER, next.id).apply()
                 } else {
                     shaderPreset = next
-                    val key = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(key, next.id).apply()
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SHADER, next.id).apply()
                 }
                 RetroHostHelper.applyShaderPreset(retroView, next, activeRom.system)
                 val activeAspect = if (useTv) tvAspectMode else aspectMode
@@ -317,7 +305,7 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     private fun createGamepadForSystem(system: ConsoleSystem) {
-        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
+        if (system == ConsoleSystem.PS1) {
             classicGamepad = null
             ps1Gamepad = Ps1MultiTouchGamepadView(this).apply {
                 analogVisible = dualShockMode
@@ -955,7 +943,7 @@ class EmulationActivity : AppCompatActivity() {
                 }
                 miscRow.addView(dsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = gap })
             }
-            ConsoleSystem.PS2, ConsoleSystem.NES -> Unit
+            ConsoleSystem.NES -> Unit
         }
         pauseButtonsContainer.addView(miscRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1045,14 +1033,12 @@ class EmulationActivity : AppCompatActivity() {
         displayManager?.unregisterDisplayListener(displayListener)
         detachPresentation()
         val terminateGameProcess = isFinishing && !isChangingConfigurations
-        val exitGen = exitGeneration.get()
+        if (terminateGameProcess) {
+            retroView?.let { runCatching { lifecycle.removeObserver(it) } }
+        }
         super.onDestroy()
         if (terminateGameProcess) {
-            exitHandler.postDelayed({
-                if (exitGen == exitGeneration.get()) {
-                    exitProcess(0)
-                }
-            }, 180L)
+            Handler(Looper.getMainLooper()).postDelayed({ exitProcess(0) }, 180L)
         }
     }
 
@@ -1142,8 +1128,7 @@ class EmulationActivity : AppCompatActivity() {
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_SHADER, chosen.id).apply()
                 } else {
                     shaderPreset = chosen
-                    val key = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(key, chosen.id).apply()
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SHADER, chosen.id).apply()
                 }
                 RetroHostHelper.applyShaderPreset(retroView, chosen, activeRom.system)
                 rebuildPauseButtons(activeRom, focusTag = "shader")

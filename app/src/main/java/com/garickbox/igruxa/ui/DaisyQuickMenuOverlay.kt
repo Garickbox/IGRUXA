@@ -261,15 +261,6 @@ class DaisyQuickMenuOverlay(
 
     companion object {
         fun shortFilterName(preset: ShaderPreset, system: ConsoleSystem): String {
-            if (system == ConsoleSystem.PS2) {
-                return when (preset) {
-                    ShaderPreset.XBR2, ShaderPreset.XBR3 -> "PS2 Чёткий"
-                    ShaderPreset.CUT3 -> "PS2 CUT3"
-                    ShaderPreset.CRT -> "Кинескоп CRT"
-                    ShaderPreset.SHARP -> "PS2 1× Sharp"
-                    ShaderPreset.DEFAULT -> "Мягкий"
-                }
-            }
             return if (system == ConsoleSystem.PS1) {
                 when (preset) {
                     ShaderPreset.XBR2, ShaderPreset.XBR3 -> "2× NEON + Чёткий"

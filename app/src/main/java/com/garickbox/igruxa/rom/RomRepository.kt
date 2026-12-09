@@ -106,7 +106,7 @@ class RomRepository(private val context: Context) {
         val victim = current.firstOrNull { it.id == romId }
         if (victim != null) {
             val ps1SubDir = if (victim.dirPath.isNotBlank()) File(victim.dirPath) else null
-            if ((victim.system == ConsoleSystem.PS1 || victim.system == ConsoleSystem.PS2) &&
+            if (victim.system == ConsoleSystem.PS1 &&
                 ps1SubDir != null &&
                 ps1SubDir.exists() &&
                 ps1SubDir.canonicalPath != romsDir.canonicalPath &&
@@ -136,23 +136,19 @@ class RomRepository(private val context: Context) {
         val ext = displayName.substringAfterLast('.', "").lowercase()
         val declaredSize = resolveSizeBytes(uri)
 
-        val isDiscExt = ext in ConsoleSystem.PS1.extensions || ext in ConsoleSystem.PS2.extensions
-        if (ext != "zip" && !isDiscExt && ConsoleSystem.fromExtension(ext, declaredSize) == null) {
+        if (ext != "zip" && ext !in ConsoleSystem.PS1.extensions && ConsoleSystem.fromExtension(ext, declaredSize) == null) {
             if (!((ext == "bin" || ext == "rom") && (declaredSize == 524288L || declaredSize == 4194304L))) {
                 error("Формат .$ext не поддерживается")
             }
         }
+
         if (ext == "zip") {
             val entries = importSingleUri(uri, hintSystem = null)
             return@runCatching ViewImportOutcome.Games(entries)
         }
-        if (isDiscExt || (ext == "bin" && declaredSize > 8L * 1024L * 1024L)) {
-            val viewHint = when {
-                ext in setOf("cso", "isz", "elf") -> ConsoleSystem.PS2
-                declaredSize > 760L * 1024L * 1024L -> ConsoleSystem.PS2
-                else -> null
-            }
-            val entries = importSingleUri(uri, hintSystem = viewHint)
+
+        if (ext in ConsoleSystem.PS1.extensions || (ext == "bin" && declaredSize > 8L * 1024L * 1024L)) {
+            val entries = importSingleUri(uri, hintSystem = ConsoleSystem.PS1)
             return@runCatching ViewImportOutcome.Games(entries)
         }
 
@@ -171,13 +167,12 @@ class RomRepository(private val context: Context) {
 
         val system = ConsoleSystem.fromExtension(ext, bytes.size.toLong())
             ?: error("Неподдерживаемый формат .$ext")
-        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
-            val idPrefix = if (system == ConsoleSystem.PS2) "ps2_" else "ps1_"
-            val id = idPrefix + UUID.randomUUID().toString().take(8)
+        if (system == ConsoleSystem.PS1) {
+            val id = "ps1_" + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
             val entry = try {
                 File(gameDir, displayName).writeBytes(bytes)
-                finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName, system)
+                finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName)
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
                 throw t
@@ -208,14 +203,13 @@ class RomRepository(private val context: Context) {
         if (uris.isEmpty()) return emptyList()
         val names = uris.map { resolveDisplayName(it) ?: "game" }
         val looksLikePs1Set = hintSystem == ConsoleSystem.PS1 ||
-            hintSystem == ConsoleSystem.PS2 ||
             (uris.size > 1 && names.any { n ->
                 val ext = n.substringAfterLast('.', "").lowercase()
-                ext in setOf("cue", "ccd", "m3u", "chd", "pbp", "iso", "img", "cso", "isz", "elf")
+                ext in setOf("cue", "ccd", "m3u", "chd", "pbp", "iso", "img")
             })
+
         if (looksLikePs1Set) {
-            val idPrefix = if (hintSystem == ConsoleSystem.PS2) "ps2_" else "ps1_"
-            val id = idPrefix + UUID.randomUUID().toString().take(8)
+            val id = "ps1_" + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
             try {
                 for (uri in uris) {
@@ -230,7 +224,7 @@ class RomRepository(private val context: Context) {
                         }
                     } ?: error("Не удалось открыть $name")
                 }
-                val entry = finalizePs1Directory(id, gameDir, null, cleanTitle(names.first()), hintSystem)
+                val entry = finalizePs1Directory(id, gameDir, null, cleanTitle(names.first()))
                 return listOf(entry)
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
@@ -265,19 +259,16 @@ class RomRepository(private val context: Context) {
 
         val declaredSize = resolveSizeBytes(uri)
         if (hintSystem == ConsoleSystem.PS1 ||
-            hintSystem == ConsoleSystem.PS2 ||
             ext in ConsoleSystem.PS1.extensions ||
-            ext in ConsoleSystem.PS2.extensions ||
             (ext == "bin" && declaredSize > 8L * 1024L * 1024L)
         ) {
-            val idPrefix = if (hintSystem == ConsoleSystem.PS2 || ext in setOf("cso", "isz", "elf") || declaredSize > 760L * 1024L * 1024L) "ps2_" else "ps1_"
-            val id = idPrefix + UUID.randomUUID().toString().take(8)
+            val id = "ps1_" + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
             return try {
                 context.contentResolver.openInputStream(uri)?.use { inp ->
                     FileOutputStream(File(gameDir, displayName)).use { out -> inp.copyTo(out, 65536) }
-                } ?: error("Не удалось прочитать файл образа")
-                listOf(finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName, hintSystem))
+                } ?: error("Не удалось прочитать файл PS1")
+                listOf(finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName))
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
                 throw t
@@ -298,13 +289,12 @@ class RomRepository(private val context: Context) {
 
         val system = ConsoleSystem.fromExtension(ext, bytes.size.toLong())
             ?: error("Неподдерживаемый формат .$ext")
-        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
-            val idPrefix = if (system == ConsoleSystem.PS2) "ps2_" else "ps1_"
-            val id = idPrefix + UUID.randomUUID().toString().take(8)
+        if (system == ConsoleSystem.PS1) {
+            val id = "ps1_" + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
             return try {
                 File(gameDir, displayName).writeBytes(bytes)
-                listOf(finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName, system))
+                listOf(finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName))
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
                 throw t
@@ -363,14 +353,13 @@ class RomRepository(private val context: Context) {
         val ext = fileName.substringAfterLast('.', "").lowercase()
 
         if (ext == "zip") {
-            val isPs1Archive = hintSystem == ConsoleSystem.PS1 || hintSystem == ConsoleSystem.PS2 || zipLooksLikePs1(file)
+            val isPs1Archive = hintSystem == ConsoleSystem.PS1 || zipLooksLikePs1(file)
             if (isPs1Archive) {
-                val idPrefix = if (hintSystem == ConsoleSystem.PS2) "ps2_" else "ps1_"
-                val id = idPrefix + UUID.randomUUID().toString().take(8)
+                val id = "ps1_" + UUID.randomUUID().toString().take(8)
                 val gameDir = File(romsDir, id).apply { mkdirs() }
                 return@runCatching try {
                     extractZipIntoDirectory(FileInputStream(file), gameDir)
-                    listOf(finalizePs1Directory(id, gameDir, preferredTitle, fileName, hintSystem))
+                    listOf(finalizePs1Directory(id, gameDir, preferredTitle, fileName))
                 } catch (t: Throwable) {
                     gameDir.deleteRecursively()
                     throw t
@@ -380,17 +369,14 @@ class RomRepository(private val context: Context) {
         }
 
         if (hintSystem == ConsoleSystem.PS1 ||
-            hintSystem == ConsoleSystem.PS2 ||
             ext in ConsoleSystem.PS1.extensions ||
-            ext in ConsoleSystem.PS2.extensions ||
             (ext == "bin" && file.length() > 8L * 1024L * 1024L)
         ) {
-            val idPrefix = if (hintSystem == ConsoleSystem.PS2 || ext in setOf("cso", "isz", "elf") || file.length() > 760L * 1024L * 1024L) "ps2_" else "ps1_"
-            val id = idPrefix + UUID.randomUUID().toString().take(8)
+            val id = "ps1_" + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
             return@runCatching try {
                 file.copyTo(File(gameDir, sanitizeFileName(fileName)), overwrite = true)
-                listOf(finalizePs1Directory(id, gameDir, preferredTitle, fileName, hintSystem))
+                listOf(finalizePs1Directory(id, gameDir, preferredTitle, fileName))
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
                 throw t
@@ -427,7 +413,7 @@ class RomRepository(private val context: Context) {
             }
             names.any { (n, sz) ->
                 val ext = n.substringAfterLast('.', "")
-                ext in setOf("cue", "chd", "pbp", "iso", "img", "ccd", "m3u", "cso", "isz", "elf") ||
+                ext in setOf("cue", "chd", "pbp", "iso", "img", "ccd", "m3u") ||
                     (ext == "bin" && sz > 8L * 1024L * 1024L) ||
                     (ext == "bin" && sz == 524288L)
             }
@@ -476,50 +462,12 @@ class RomRepository(private val context: Context) {
         }
     }
 
-    private fun detectDiscSystem(files: List<File>, hintSystem: ConsoleSystem?): ConsoleSystem {
-        if (hintSystem == ConsoleSystem.PS2) return ConsoleSystem.PS2
-        if (hintSystem == ConsoleSystem.PS1) return ConsoleSystem.PS1
-        if (files.any { it.extension.lowercase() in setOf("cso", "isz", "elf") }) {
-            return ConsoleSystem.PS2
-        }
-        val totalDiscBytes = files.sumOf { it.length() }
-        if (totalDiscBytes > 760L * 1024L * 1024L) {
-            return ConsoleSystem.PS2
-        }
-        val probeFiles = files.filter { it.extension.lowercase() in setOf("iso", "bin", "img") }
-        val buf = ByteArray(131072)
-        for (f in probeFiles) {
-            val isPs2 = runCatching {
-                FileInputStream(f).use { inp ->
-                    var scanned = 0L
-                    var hit = false
-                    while (scanned < 4L * 1024L * 1024L) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        val chunk = String(buf, 0, n, Charsets.ISO_8859_1)
-                        if ("BOOT2" in chunk || "PLAYSTATION2" in chunk) {
-                            hit = true
-                            break
-                        }
-                        scanned += n
-                    }
-                    hit
-                }
-            }.getOrDefault(false)
-            if (isPs2) {
-                return ConsoleSystem.PS2
-            }
-        }
-        return ConsoleSystem.PS1
-    }
-
     @Synchronized
     private fun finalizePs1Directory(
         id: String,
         gameDir: File,
         titleHint: String?,
-        archiveNameHint: String,
-        hintSystem: ConsoleSystem? = null
+        archiveNameHint: String
     ): RomEntry {
         val files = gameDir.listFiles()?.filter { it.isFile }.orEmpty()
         if (files.isEmpty()) error("Внутри архива нет файлов игры PS1")
@@ -535,13 +483,12 @@ class RomRepository(private val context: Context) {
             }
         }
 
-        val resolvedSystem = detectDiscSystem(files, hintSystem)
         val cueFiles = files.filter { it.extension.equals("cue", ignoreCase = true) }.sortedBy { it.name }
         val existingCcd = files.filter { it.extension.equals("ccd", ignoreCase = true) }.sortedBy { it.name }
         for (cue in cueFiles) {
             repairCueSheet(cue, files)
         }
-        if (resolvedSystem == ConsoleSystem.PS1 && cueFiles.isEmpty() && existingCcd.isEmpty()) {
+        if (cueFiles.isEmpty() && existingCcd.isEmpty()) {
             val bareImages = files.filter {
                 (it.extension.equals("bin", ignoreCase = true) || it.extension.equals("img", ignoreCase = true)) &&
                     it.length() > 1024L * 1024L
@@ -562,22 +509,16 @@ class RomRepository(private val context: Context) {
         val pbpFiles = updatedFiles.filter { it.extension.equals("pbp", ignoreCase = true) }.sortedBy { it.name }
         val allCues = updatedFiles.filter { it.extension.equals("cue", ignoreCase = true) }.sortedBy { it.name }
         val ccdFiles = updatedFiles.filter { it.extension.equals("ccd", ignoreCase = true) }.sortedBy { it.name }
-        val csoFiles = updatedFiles.filter { it.extension.lowercase() in setOf("cso", "isz") }.sortedBy { it.name }
         val isoFiles = updatedFiles.filter { it.extension.equals("iso", ignoreCase = true) }.sortedBy { it.name }
-        val elfFiles = updatedFiles.filter { it.extension.equals("elf", ignoreCase = true) }.sortedBy { it.name }
         val exeFiles = updatedFiles.filter { it.extension.equals("exe", ignoreCase = true) }.sortedBy { it.name }
+
         val discCandidates = when {
-            csoFiles.isNotEmpty() -> csoFiles
             chdFiles.isNotEmpty() -> chdFiles
             allCues.isNotEmpty() -> allCues
             pbpFiles.isNotEmpty() -> pbpFiles
             ccdFiles.isNotEmpty() -> ccdFiles
             isoFiles.isNotEmpty() -> isoFiles
-            elfFiles.isNotEmpty() -> elfFiles
-            else -> updatedFiles.filter {
-                val s = ConsoleSystem.fromExtension(it.extension, it.length())
-                s == ConsoleSystem.PS1 || s == ConsoleSystem.PS2
-            }
+            else -> updatedFiles.filter { ConsoleSystem.fromExtension(it.extension, it.length()) == ConsoleSystem.PS1 }
         }
         if (discCandidates.isEmpty() && m3uExisting == null && exeFiles.isEmpty()) {
             error("Не найдены поддерживаемые файлы PS1 (.chd, .pbp, .cue, .bin, .iso, .m3u)")
@@ -585,10 +526,10 @@ class RomRepository(private val context: Context) {
 
         val bootFile: File
         val discCount: Int
-        if (m3uExisting != null && resolvedSystem != ConsoleSystem.PS2) {
+        if (m3uExisting != null) {
             bootFile = m3uExisting
             discCount = m3uExisting.readLines().count { it.trim().isNotEmpty() && !it.trim().startsWith("#") }.coerceAtLeast(1)
-        } else if (discCandidates.size > 1 && resolvedSystem != ConsoleSystem.PS2) {
+        } else if (discCandidates.size > 1) {
             val autoM3u = File(gameDir, "playlist.m3u")
             autoM3u.writeText(discCandidates.joinToString("\n") { it.name } + "\n")
             bootFile = autoM3u
@@ -610,7 +551,7 @@ class RomRepository(private val context: Context) {
             title = finalTitle,
             fileName = archiveNameHint,
             filePath = bootFile.absolutePath,
-            system = resolvedSystem,
+            system = ConsoleSystem.PS1,
             dirPath = gameDir.absolutePath,
             discCount = discCount,
             sizeBytes = totalSize,

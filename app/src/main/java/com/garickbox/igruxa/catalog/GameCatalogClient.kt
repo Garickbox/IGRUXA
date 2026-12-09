@@ -16,7 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class CatalogSource(val label: String) {
-    GITHUB_CATALOG("Каталог IGRUXA (284)"),
+    GITHUB_CATALOG("Каталог IGRUXA (203)"),
     GAMEROMS_PS1("GameROMs PS1 Live"),
     CUSTOM("Свой GitHub / URL")
 }
@@ -50,7 +50,6 @@ object GameCatalogClient {
     const val GAMEROMS_PS1_URL = "https://gameroms.ru/platforms/ps1"
 
     private val PS1_RELEASE_EXTS = setOf("chd", "pbp", "iso", "img", "cue", "m3u", "exe", "rom")
-    private val PS2_RELEASE_EXTS = setOf("cso", "isz", "elf")
 
     suspend fun fetchCatalog(
         context: Context,
@@ -60,15 +59,12 @@ object GameCatalogClient {
         runCatching {
             when (source) {
                 CatalogSource.GITHUB_CATALOG -> {
-                    val localJson = context.assets.open("games.json").bufferedReader().use { it.readText() }
-                    val localVer = runCatching { JSONObject(localJson).optInt("version", 1) }.getOrDefault(1)
                     val remote = runCatching { httpGetText(DEFAULT_CATALOG_URL) }.getOrNull()
-                    val remoteVer = if (!remote.isNullOrBlank() && remote.trimStart().startsWith("{")) {
-                        runCatching { JSONObject(remote).optInt("version", 0) }.getOrDefault(0)
+                    val jsonText = if (!remote.isNullOrBlank() && remote.trimStart().startsWith("{")) {
+                        remote
                     } else {
-                        0
+                        context.assets.open("games.json").bufferedReader().use { it.readText() }
                     }
-                    val jsonText = if (remote != null && remoteVer >= localVer) remote else localJson
                     parseCatalogJson(jsonText)
                 }
 
@@ -120,7 +116,7 @@ object GameCatalogClient {
                     val next = conn.getHeaderField("Location")
                     conn.disconnect()
                     if (next.isNullOrBlank()) error("Пустой редирект ($code)")
-                    currentUrl = URL(URL(currentUrl), next).toString()
+                    currentUrl = next
                     redirects++
                     continue
                 }
@@ -138,12 +134,12 @@ object GameCatalogClient {
                     ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) conn.contentLengthLong else conn.contentLength.toLong())
                     .coerceAtLeast(0L)
                 destFile.parentFile?.mkdirs()
-                val buf = ByteArray(128 * 1024)
+                val buf = ByteArray(64 * 1024)
                 var downloaded = 0L
                 var lastReportAt = 0L
                 try {
-                    BufferedInputStream(conn.inputStream, 128 * 1024).use { input ->
-                        BufferedOutputStream(FileOutputStream(destFile), 128 * 1024).use { output ->
+                    BufferedInputStream(conn.inputStream).use { input ->
+                        BufferedOutputStream(FileOutputStream(destFile), 64 * 1024).use { output ->
                             var read: Int
                             while (input.read(buf).also { read = it } != -1) {
                                 output.write(buf, 0, read)
@@ -239,8 +235,6 @@ object GameCatalogClient {
         val root = JSONObject(raw)
         val arr = root.optJSONArray("games") ?: return emptyList()
         val list = mutableListOf<CatalogGame>()
-        val seenKeys = HashSet<String>(arr.length() * 2)
-        val seenUrls = HashSet<String>(arr.length() * 2)
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
             val url = obj.optString("url", obj.optString("downloadUrl"))
@@ -251,7 +245,6 @@ object GameCatalogClient {
             val sysRaw = obj.optString("system", "").trim()
             val sys = when {
                 sysRaw.isNotEmpty() -> ConsoleSystem.fromId(sysRaw)
-                fileName.substringAfterLast('.', "").lowercase() in PS2_RELEASE_EXTS -> ConsoleSystem.PS2
                 url.contains("GAMES-PS1", ignoreCase = true) ||
                     obj.optString("id").startsWith("gr_") ||
                     fileName.substringAfterLast('.', "").lowercase() in setOf("chd", "pbp", "cue", "iso", "img") -> ConsoleSystem.PS1
@@ -262,9 +255,6 @@ object GameCatalogClient {
                 obj.has("sizeKb") -> obj.optLong("sizeKb", 0L) * 1024L
                 else -> 0L
             }
-            val normTitle = title.lowercase().replace(Regex("[^a-z0-9а-яё]+"), " ").trim()
-            val dedupKey = "${sys.id}:$normTitle"
-            if (!seenKeys.add(dedupKey) || !seenUrls.add(url)) continue
             list += CatalogGame(
                 id = obj.optString("id", "${sys.id}_$i"),
                 title = title,
@@ -298,8 +288,6 @@ object GameCatalogClient {
                 val size = a.optLong("size", 0L)
                 val detectedSys = when {
                     isBios -> ConsoleSystem.PS1
-                    ext in PS2_RELEASE_EXTS -> ConsoleSystem.PS2
-                    (ext == "iso" || ext == "chd") && size > 760L * 1024L * 1024L -> ConsoleSystem.PS2
                     ext in PS1_RELEASE_EXTS -> ConsoleSystem.PS1
                     ext == "zip" && size > 12L * 1024L * 1024L -> ConsoleSystem.PS1
                     else -> ConsoleSystem.fromExtension(ext, size) ?: continue

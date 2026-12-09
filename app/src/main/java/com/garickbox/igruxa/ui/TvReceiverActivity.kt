@@ -16,9 +16,7 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.Surface
 import android.view.SurfaceHolder
-import com.garickbox.igruxa.net.H264LowLatencySps
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -41,9 +39,6 @@ import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
 import com.swordfish.libretrodroid.GLRetroView
 import java.io.Closeable
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -51,7 +46,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -105,13 +99,6 @@ class TvReceiverActivity : AppCompatActivity() {
     private val mirrorActive = AtomicBoolean(false)
     @Volatile
     private var activeMirrorSession: MirrorStreamSession? = null
-    @Volatile
-    private var activeMirrorThread: Thread? = null
-    private val activeSessionId = AtomicLong(0L)
-    @Volatile
-    private var reverseUdpSocket: DatagramSocket? = null
-    @Volatile
-    private var phoneReverseAddr: InetAddress? = null
     @Volatile
     private var surfaceReady = false
     @Volatile
@@ -512,25 +499,15 @@ class TvReceiverActivity : AppCompatActivity() {
 
     private fun dequeueInputSlotBlocking(dec: MediaCodec): Int {
         while (mirrorActive.get() && !Thread.currentThread().isInterrupted) {
-            val idx = dec.dequeueInputBuffer(4_000L)
+            val idx = dec.dequeueInputBuffer(12_000L)
             if (idx >= 0) return idx
         }
         return -1
     }
 
     private fun handleMirrorStream(session: MirrorStreamSession) {
-        val mySessionId = activeSessionId.incrementAndGet()
-        val prevThread = activeMirrorThread
         stopCurrentMirrorSession()
-        if (prevThread != null && prevThread !== Thread.currentThread()) {
-            runCatching { prevThread.join(1400L) }
-        }
-        activeMirrorThread = Thread.currentThread()
         activeMirrorSession = session
-        phoneReverseAddr = session.socket.inetAddress
-        if (reverseUdpSocket == null || reverseUdpSocket?.isClosed == true) {
-            runCatching { reverseUdpSocket = DatagramSocket() }
-        }
         mirrorActive.set(true)
         mirrorAspectW = 4
         mirrorAspectH = 3
@@ -571,7 +548,7 @@ class TvReceiverActivity : AppCompatActivity() {
         var decoderStarted = false
         var audioTrack: AudioTrack? = null
         var drainThread: Thread? = null
-        val queuedFrameTimes = ArrayDeque<Pair<Long, Long>>(32) // (ptsUs, arrivedMs)
+        val queuedFrameTimesMs = ArrayDeque<Long>(24)
         val queueLock = Any()
         val tvDecodeDelayMs = AtomicInteger(0)
         val skippedFramesWindow = AtomicInteger(0)
@@ -581,7 +558,7 @@ class TvReceiverActivity : AppCompatActivity() {
             if (session.hasAudio) {
                 val chMask = if (session.channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
                 val minBuf = AudioTrack.getMinBufferSize(session.sampleRate, chMask, AudioFormat.ENCODING_PCM_16BIT)
-                    .coerceAtLeast(1024)
+                    .coerceAtLeast(2048)
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -602,27 +579,8 @@ class TvReceiverActivity : AppCompatActivity() {
                 audioTrack = builder.build().apply { play() }
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                runCatching {
-                    surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-                }
-            }
-
-            fun pollArrivedMsForPts(ptsUs: Long): Long {
-                synchronized(queueLock) {
-                    while (queuedFrameTimes.isNotEmpty() && queuedFrameTimes.first().first < ptsUs) {
-                        queuedFrameTimes.removeFirst()
-                    }
-                    if (queuedFrameTimes.isNotEmpty() && queuedFrameTimes.first().first == ptsUs) {
-                        return queuedFrameTimes.removeFirst().second
-                    }
-                    return if (queuedFrameTimes.isNotEmpty()) queuedFrameTimes.removeFirst().second else 0L
-                }
-            }
-
-            fun ensureDecoderConfigured(rawCsd: ByteArray?): MediaCodec {
+            fun ensureDecoderConfigured(csd: ByteArray?): MediaCodec {
                 decoder?.let { if (decoderStarted) return it }
-                val csd = rawCsd?.let { if (it.isNotEmpty()) H264LowLatencySps.patchAnnexBConfig(it) else it }
                 val dec = decoder ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).also {
                     decoder = it
                 }
@@ -630,17 +588,9 @@ class TvReceiverActivity : AppCompatActivity() {
                     if (csd != null && csd.isNotEmpty()) {
                         setByteBuffer("csd-0", ByteBuffer.wrap(csd))
                     }
-                    runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
-                    runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, 120) }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
-                    }
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
-                    }
-                    runCatching {
-                        setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
-                        setInteger("vendor.low-latency.enable", 1)
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                     }
                 }
                 try {
@@ -667,15 +617,19 @@ class TvReceiverActivity : AppCompatActivity() {
                                     val newerIdx = dec.dequeueOutputBuffer(nextInfo, 0L)
                                     if (newerIdx >= 0) {
                                         dec.releaseOutputBuffer(outIdx, false)
+                                        synchronized(queueLock) {
+                                            if (queuedFrameTimesMs.isNotEmpty()) queuedFrameTimesMs.removeFirst()
+                                        }
                                         skippedFramesWindow.incrementAndGet()
-                                        info.set(nextInfo.offset, nextInfo.size, nextInfo.presentationTimeUs, nextInfo.flags)
                                         outIdx = newerIdx
                                     } else {
                                         break
                                     }
                                 }
                                 dec.releaseOutputBuffer(outIdx, true)
-                                val arrived = pollArrivedMsForPts(info.presentationTimeUs)
+                                val arrived = synchronized(queueLock) {
+                                    if (queuedFrameTimesMs.isNotEmpty()) queuedFrameTimesMs.removeFirst() else 0L
+                                }
                                 if (arrived > 0L) {
                                     val gap = (System.currentTimeMillis() - arrived).toInt().coerceIn(0, 1500)
                                     val prev = tvDecodeDelayMs.get()
@@ -696,14 +650,12 @@ class TvReceiverActivity : AppCompatActivity() {
 
             val inp = session.input
             session.socket.soTimeout = 15000
-            var rxFrameBuf = ByteArray(131072)
-            while (mirrorActive.get() && mySessionId == activeSessionId.get()) {
+            while (mirrorActive.get()) {
                 when (inp.readByte()) {
                     TvProjectionProtocol.PKT_VIDEO_CONFIG -> {
                         val len = inp.readInt().coerceIn(0, 1024 * 1024)
-                        val rawCfg = ByteArray(len)
-                        if (len > 0) inp.readFully(rawCfg)
-                        val cfg = if (rawCfg.isNotEmpty()) H264LowLatencySps.patchAnnexBConfig(rawCfg) else rawCfg
+                        val cfg = ByteArray(len)
+                        if (len > 0) inp.readFully(cfg)
                         if (!decoderStarted) {
                             ensureDecoderConfigured(cfg)
                         } else if (cfg.isNotEmpty()) {
@@ -722,21 +674,20 @@ class TvReceiverActivity : AppCompatActivity() {
                         val flags = inp.readInt()
                         val ptsUs = inp.readLong()
                         val len = inp.readInt().coerceIn(0, 8 * 1024 * 1024)
-                        if (len > rxFrameBuf.size) {
-                            rxFrameBuf = ByteArray(maxOf(len, rxFrameBuf.size * 2))
-                        }
-                        if (len > 0) inp.readFully(rxFrameBuf, 0, len)
+                        val frame = ByteArray(len)
+                        if (len > 0) inp.readFully(frame)
                         val arrivedMs = System.currentTimeMillis()
                         val dec = ensureDecoderConfigured(null)
+                        // Block cleanly for a free decoder input slot rather than dropping P-frames!
                         val idx = dequeueInputSlotBlocking(dec)
                         if (idx >= 0) {
                             val buf = dec.getInputBuffer(idx)
                             if (buf != null && buf.capacity() >= len) {
                                 buf.clear()
-                                buf.put(rxFrameBuf, 0, len)
+                                buf.put(frame)
                                 synchronized(queueLock) {
-                                    if (queuedFrameTimes.size >= 32) queuedFrameTimes.removeFirst()
-                                    queuedFrameTimes.addLast(ptsUs to arrivedMs)
+                                    if (queuedFrameTimesMs.size > 32) queuedFrameTimesMs.removeFirst()
+                                    queuedFrameTimesMs.addLast(arrivedMs)
                                 }
                                 dec.queueInputBuffer(idx, 0, len, ptsUs, flags)
                             } else {
@@ -810,11 +761,8 @@ class TvReceiverActivity : AppCompatActivity() {
             }
         } catch (_: Throwable) {
         } finally {
-            if (mySessionId == activeSessionId.get()) {
-                mirrorActive.set(false)
-            }
+            mirrorActive.set(false)
             runCatching { drainThread?.interrupt() }
-            runCatching { drainThread?.join(250L) }
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { audioTrack?.stop() }
@@ -823,18 +771,13 @@ class TvReceiverActivity : AppCompatActivity() {
             if (activeMirrorSession === session) {
                 activeMirrorSession = null
             }
-            if (activeMirrorThread === Thread.currentThread()) {
-                activeMirrorThread = null
-            }
-            if (mySessionId == activeSessionId.get()) {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed && retroView == null && mySessionId == activeSessionId.get()) {
-                        daisyMenu.hide()
-                        hudBadge.visibility = View.GONE
-                        mirrorContainer.visibility = View.GONE
-                        waitingLayout.visibility = View.VISIBLE
-                        refreshIpBanner()
-                    }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && retroView == null) {
+                    daisyMenu.hide()
+                    hudBadge.visibility = View.GONE
+                    mirrorContainer.visibility = View.GONE
+                    waitingLayout.visibility = View.VISIBLE
+                    refreshIpBanner()
                 }
             }
         }
@@ -873,37 +816,16 @@ class TvReceiverActivity : AppCompatActivity() {
     }
 
     private fun sendReverseKey(action: Int, keyCode: Int, port: Int) {
-        val addr = phoneReverseAddr
-        val udp = reverseUdpSocket
-        val session = activeMirrorSession
-        if (addr == null && session == null) return
+        val session = activeMirrorSession ?: return
         runCatching {
             reverseTxExecutor.execute {
-                var sentUdp = false
-                if (addr != null && udp != null && !udp.isClosed) {
-                    sentUdp = runCatching {
-                        val bb = ByteBuffer.allocate(9).apply {
-                            put(TvProjectionProtocol.REVERSE_UDP_MAGIC_0)
-                            put(TvProjectionProtocol.REVERSE_UDP_MAGIC_1)
-                            put(TvProjectionProtocol.CMD_REMOTE_KEY)
-                            put(action.toByte())
-                            putInt(keyCode)
-                            put(port.toByte())
-                        }
-                        val arr = bb.array()
-                        udp.send(DatagramPacket(arr, arr.size, addr, TvProjectionProtocol.UDP_REVERSE_INPUT_PORT))
-                        true
-                    }.getOrDefault(false)
-                }
-                if (!sentUdp && session != null) {
-                    runCatching {
-                        synchronized(session.output) {
-                            session.output.writeByte(TvProjectionProtocol.CMD_REMOTE_KEY.toInt())
-                            session.output.writeByte(action)
-                            session.output.writeInt(keyCode)
-                            session.output.writeByte(port)
-                            session.output.flush()
-                        }
+                runCatching {
+                    synchronized(session.output) {
+                        session.output.writeByte(TvProjectionProtocol.CMD_REMOTE_KEY.toInt())
+                        session.output.writeByte(action)
+                        session.output.writeInt(keyCode)
+                        session.output.writeByte(port)
+                        session.output.flush()
                     }
                 }
             }
@@ -911,39 +833,17 @@ class TvReceiverActivity : AppCompatActivity() {
     }
 
     private fun sendReverseMotion(port: Int, source: Int, x: Float, y: Float) {
-        val addr = phoneReverseAddr
-        val udp = reverseUdpSocket
-        val session = activeMirrorSession
-        if (addr == null && session == null) return
+        val session = activeMirrorSession ?: return
         runCatching {
             reverseTxExecutor.execute {
-                var sentUdp = false
-                if (addr != null && udp != null && !udp.isClosed) {
-                    sentUdp = runCatching {
-                        val bb = ByteBuffer.allocate(16).apply {
-                            put(TvProjectionProtocol.REVERSE_UDP_MAGIC_0)
-                            put(TvProjectionProtocol.REVERSE_UDP_MAGIC_1)
-                            put(TvProjectionProtocol.CMD_REMOTE_MOTION)
-                            put(port.toByte())
-                            putInt(source)
-                            putFloat(x)
-                            putFloat(y)
-                        }
-                        val arr = bb.array()
-                        udp.send(DatagramPacket(arr, arr.size, addr, TvProjectionProtocol.UDP_REVERSE_INPUT_PORT))
-                        true
-                    }.getOrDefault(false)
-                }
-                if (!sentUdp && session != null) {
-                    runCatching {
-                        synchronized(session.output) {
-                            session.output.writeByte(TvProjectionProtocol.CMD_REMOTE_MOTION.toInt())
-                            session.output.writeByte(port)
-                            session.output.writeInt(source)
-                            session.output.writeFloat(x)
-                            session.output.writeFloat(y)
-                            session.output.flush()
-                        }
+                runCatching {
+                    synchronized(session.output) {
+                        session.output.writeByte(TvProjectionProtocol.CMD_REMOTE_MOTION.toInt())
+                        session.output.writeByte(port)
+                        session.output.writeInt(source)
+                        session.output.writeFloat(x)
+                        session.output.writeFloat(y)
+                        session.output.flush()
                     }
                 }
             }
@@ -1352,8 +1252,6 @@ class TvReceiverActivity : AppCompatActivity() {
     override fun onDestroy() {
         uiHandler.removeCallbacks(hideHudRunnable)
         stopCurrentMirrorSession()
-        runCatching { reverseUdpSocket?.close() }
-        reverseUdpSocket = null
         stopNetworkReceivers()
         runCatching { reverseTxExecutor.shutdownNow() }
         runCatching { multicastLock?.release() }
