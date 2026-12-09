@@ -23,6 +23,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -81,6 +82,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         private const val TV_PREFS = "igruxa_tv_prefs"
         private const val KEY_LAST_IP = "last_tv_ip"
         private const val KEY_LAST_NAME = "last_tv_name"
+        private const val KEY_STREAM_QUALITY = "tv_stream_quality_v1"
     }
 
     private enum class ShellTab {
@@ -101,6 +103,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     private lateinit var nesCardMeta: TextView
     private lateinit var segaCardMeta: TextView
     private lateinit var ps1CardMeta: TextView
+    private lateinit var ps2CardMeta: TextView
     private lateinit var pickerGamepadStatus: TextView
     private lateinit var firstConsoleCard: LinearLayout
 
@@ -174,6 +177,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     private var pendingTv: DiscoveredTv? = null
     private var pendingOpenRomId: String? = null
     private var currentStatus = MirrorHostStatus()
+    private var streamQuality = TvStreamQuality.BALANCED
     private var currentShader = ShaderPreset.XBR2
     private var padAlpha = 0.78f
     private var sixButtonSega = true
@@ -191,26 +195,48 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     private var remapDiagTextView: TextView? = null
     private var remapRebuilder: (() -> Unit)? = null
 
-    // Reusable 640x480 capture bitmap for menu mirror
+    // Event-driven 640x480 capture bitmap for menu mirror (throttled ~24 FPS on UI changes + 1s keepalive)
     private val uiHandler = Handler(Looper.getMainLooper())
     private var menuCaptureBitmap: Bitmap? = null
     private var menuCaptureCanvas: Canvas? = null
-    private val captureRunnable = object : Runnable {
+    private var lastMenuCaptureMs = 0L
+    private var captureDispatchQueued = false
+    private var drawListenerAttached = false
+    private val captureDispatchRunnable = Runnable {
+        captureDispatchQueued = false
+        if (shouldCaptureMenuMirror()) {
+            lastMenuCaptureMs = android.os.SystemClock.uptimeMillis()
+            captureMirrorFrame()
+        }
+    }
+    private val idleKeepaliveRunnable = object : Runnable {
         override fun run() {
-            if (!isFinishing && !isDestroyed &&
-                mirrorHostContainer.visibility == View.VISIBLE &&
-                ConsoleMirrorHostService.isCurrentlyRunning()
-            ) {
-                captureMirrorFrame()
+            if (isFinishing || isDestroyed) return
+            if (shouldCaptureMenuMirror()) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastMenuCaptureMs >= 900L && !captureDispatchQueued) {
+                    lastMenuCaptureMs = now
+                    captureMirrorFrame()
+                }
+                uiHandler.postDelayed(this, 1000L)
             }
-            uiHandler.postDelayed(this, 44L) // ~22 FPS smooth menu streaming
+        }
+    }
+    private val mirrorDrawListener = ViewTreeObserver.OnDrawListener {
+        if (shouldCaptureMenuMirror()) {
+            scheduleMirrorCapture(immediate = false)
         }
     }
 
     private val audioProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
-        val tv = pendingTv ?: return@registerForActivityResult
+        val tv = pendingTv ?: run {
+            val tvPrefs = getSharedPreferences(TV_PREFS, MODE_PRIVATE)
+            val savedIp = tvPrefs.getString(KEY_LAST_IP, null)
+            val savedName = tvPrefs.getString(KEY_LAST_NAME, "Android TV") ?: "Android TV"
+            if (!savedIp.isNullOrBlank()) DiscoveredTv(savedIp, savedName) else null
+        } ?: return@registerForActivityResult
         startMirrorConnection(tv, res.resultCode, res.data)
     }
 
@@ -241,6 +267,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
 
         val prefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
         currentShader = ShaderPreset.fromId(prefs.getString("tv_shader_preset_v4", ShaderPreset.XBR2.id), ShaderPreset.XBR2)
+        streamQuality = TvStreamQuality.fromId(prefs.getString(KEY_STREAM_QUALITY, TvStreamQuality.BALANCED.id))
         padAlpha = prefs.getFloat("pad_alpha", 0.78f).coerceIn(0.25f, 1.0f)
         sixButtonSega = prefs.getBoolean("sega_6btn", true)
         dualShockMode = HardwareControllerConfig.isPs1DualShockEnabled(this)
@@ -282,12 +309,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         refreshLibrary()
         loadCatalog()
         handleIncomingIntent(intent)
-        uiHandler.post(captureRunnable)
+        startMirrorCaptureLoop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        refreshLibrary()
         handleIncomingIntent(intent)
     }
 
@@ -307,6 +335,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
 
         if (ConsoleMirrorHostService.isCurrentlyRunning()) {
             connectOverlay.visibility = View.GONE
+            syncFocusContainment()
             if (launchRom != null) {
                 pendingOpenRomId = null
                 launchGameOnMirror(launchRom)
@@ -325,6 +354,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             connectOverlay.visibility = View.VISIBLE
             mirrorHostContainer.visibility = View.VISIBLE
             playControllerContainer.visibility = View.GONE
+            syncFocusContainment()
             scanForTvs()
         }
     }
@@ -356,7 +386,17 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                 "Двойной тап по экрану — вернуть пульт"
 
         if (st.connected) {
-            connectOverlay.visibility = View.GONE
+            if (connectOverlay.visibility == View.VISIBLE) {
+                connectOverlay.visibility = View.GONE
+                syncFocusContainment()
+                if (mirrorHostContainer.visibility == View.VISIBLE &&
+                    pauseOverlay.visibility != View.VISIBLE &&
+                    modalBackdrop.visibility != View.VISIBLE &&
+                    selectedConsole == null
+                ) {
+                    firstConsoleCard.post { firstConsoleCard.requestFocus() }
+                }
+            }
             disconnectToastShown = false
         }
 
@@ -375,6 +415,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             mirrorHostContainer.visibility = View.VISIBLE
             playControllerContainer.visibility = View.GONE
             pauseOverlay.visibility = View.GONE
+            syncFocusContainment()
             connectStatusText.text = "⚠ ${st.errorMessage}"
             Toast.makeText(this, st.errorMessage, Toast.LENGTH_LONG).show()
         }
@@ -393,12 +434,18 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                 val availH = bottom - top
                 if (availW > 0 && availH > 0 && ::mirrorUiRoot.isInitialized) {
                     val targetW = (availH * 1.48f).roundToInt().coerceIn(480, availW)
-                    val lp = mirrorUiRoot.layoutParams as FrameLayout.LayoutParams
+                    val lp = mirrorUiRoot.layoutParams as? FrameLayout.LayoutParams ?: return@addOnLayoutChangeListener
                     if (lp.width != targetW || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
-                        lp.width = targetW
-                        lp.height = ViewGroup.LayoutParams.MATCH_PARENT
-                        lp.gravity = Gravity.CENTER
-                        mirrorUiRoot.layoutParams = lp
+                        mirrorUiRoot.post {
+                            if (isFinishing || isDestroyed) return@post
+                            val curLp = mirrorUiRoot.layoutParams as? FrameLayout.LayoutParams ?: return@post
+                            if (curLp.width != targetW || curLp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                                curLp.width = targetW
+                                curLp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                                curLp.gravity = Gravity.CENTER
+                                mirrorUiRoot.layoutParams = curLp
+                            }
+                        }
                     }
                 }
             }
@@ -443,7 +490,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     }
 
     // -------------------------------------------------------------------------
-    // WINDOW №2: MIRRORED CONSOLE PICKER (DENDY / SEGA / PS1)
+    // WINDOW №2: MIRRORED CONSOLE PICKER (DENDY / SEGA / PS1 / PS2)
     // -------------------------------------------------------------------------
     private fun buildWindow2PickerScreen(): ScrollView {
         val scroll = ScrollView(this).apply { isFillViewport = true }
@@ -483,27 +530,57 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         header.addView(disconnectBtn)
         content.addView(header)
 
+        val rowGap = UiKit.dp(this, 8)
+        val colGap = UiKit.dp(this, 8)
+
         val (nesCard, nesMeta) = buildConsoleCard(
             ConsoleSystem.NES, UiKit.NES_RED, "8-BIT",
-            "DENDY / NES", "8-бит классика · xBR 2× / 3× · Единая ТВ сессия"
+            "DENDY / NES", "8-бит классика · xBR 2× / 3×"
         ) { enterConsoleShell(ConsoleSystem.NES) }
         firstConsoleCard = nesCard
         nesCardMeta = nesMeta
-        content.addView(nesCard, cardMarginParams())
 
         val (segaCard, segaMeta) = buildConsoleCard(
             ConsoleSystem.SEGA_MD, UiKit.SEGA_BLUE, "16-BIT",
-            "SEGA MEGA DRIVE", "6-кнопочный пад · Mortal Kombat / Sonic / Hollow Knight"
+            "SEGA MEGA DRIVE", "6 кнопок · Mortal Kombat / Hollow Knight"
         ) { enterConsoleShell(ConsoleSystem.SEGA_MD) }
         segaCardMeta = segaMeta
-        content.addView(segaCard, cardMarginParams())
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+            addView(nesCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = colGap
+            })
+            addView(segaCard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        }
+        content.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = rowGap
+        })
 
         val (ps1Card, ps1Meta) = buildConsoleCard(
             ConsoleSystem.PS1, UiKit.PS_INDIGO, "PS1",
-            "PLAYSTATION 1 (PSX)", "DualShock · 2× NEON HD · .chd / .pbp / .cue"
+            "PLAYSTATION 1", "DualShock · 2× NEON · .chd / .cue"
         ) { enterConsoleShell(ConsoleSystem.PS1) }
         ps1CardMeta = ps1Meta
-        content.addView(ps1Card, cardMarginParams())
+
+        val (ps2Card, ps2Meta) = buildConsoleCard(
+            ConsoleSystem.PS2, UiKit.PS2_CYAN, "PS2",
+            "PLAYSTATION 2", "Play! GLES3 · HLE BIOS · .iso / .chd"
+        ) { enterConsoleShell(ConsoleSystem.PS2) }
+        ps2CardMeta = ps2Meta
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+            addView(ps1Card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                marginEnd = colGap
+            })
+            addView(ps2Card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        }
+        content.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = rowGap
+        })
 
         val footerCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -546,8 +623,8 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             orientation = LinearLayout.VERTICAL
             isClickable = true
             isFocusable = true
-            background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_PANEL, accentHex = accentHex, radiusDp = 10)
-            setPadding(UiKit.dp(context, 14), UiKit.dp(context, 10), UiKit.dp(context, 12), UiKit.dp(context, 10))
+            background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_PANEL, accentHex = accentHex, radiusDp = 10, focusRing = true)
+            setPadding(UiKit.dp(context, 12), UiKit.dp(context, 10), UiKit.dp(context, 10), UiKit.dp(context, 10))
             setOnClickListener { onClick() }
         }
         val top = LinearLayout(this).apply {
@@ -559,39 +636,35 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
             textSize = 10f
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            setPadding(UiKit.dp(context, 8), UiKit.dp(context, 3), UiKit.dp(context, 8), UiKit.dp(context, 3))
+            setPadding(UiKit.dp(context, 7), UiKit.dp(context, 3), UiKit.dp(context, 7), UiKit.dp(context, 3))
             background = makeSystemTagBg(context, system)
         }
         val titleTv = TextView(this).apply {
             text = title
             setTextColor(Color.parseColor(UiKit.TEXT_MAIN))
-            textSize = 16f
+            textSize = 14f
             setTypeface(null, Typeface.BOLD)
-            setPadding(UiKit.dp(context, 10), 0, 0, 0)
-        }
-        val metaTv = TextView(this).apply {
-            text = "Моих: 0"
-            setTextColor(Color.parseColor(accentHex))
-            textSize = 11f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(UiKit.dp(context, 8), 0, 0, 0)
         }
         top.addView(badge)
         top.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(metaTv)
         card.addView(top)
+        val metaTv = TextView(this).apply {
+            text = "Моих: 0"
+            setTextColor(Color.parseColor(accentHex))
+            textSize = 10f
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(0, UiKit.dp(context, 5), 0, 0)
+        }
+        card.addView(metaTv)
         card.addView(TextView(this).apply {
             text = subtitle
             setTextColor(Color.parseColor(UiKit.TEXT_MUTED))
-            textSize = 11f
-            setPadding(0, UiKit.dp(context, 4), 0, 0)
+            textSize = 10f
+            setPadding(0, UiKit.dp(context, 2), 0, 0)
         })
         return card to metaTv
     }
-
-    private fun cardMarginParams() = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { bottomMargin = UiKit.dp(this@TvServerActivity, 8) }
 
     // -------------------------------------------------------------------------
     // CONSOLE SHELL (TV LIBRARY + CATALOG, ZERO LOCAL BUTTONS)
@@ -809,11 +882,15 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         )
 
         recyclerView = RecyclerView(this).apply {
+            id = View.generateViewId()
             layoutManager = LinearLayoutManager(this@TvServerActivity)
             adapter = localAdapter
+            itemAnimator = null
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             setPadding(0, UiKit.dp(this@TvServerActivity, 4), 0, UiKit.dp(this@TvServerActivity, 6))
             clipToPadding = false
         }
+        searchInput.nextFocusDownId = recyclerView.id
         shell.addView(recyclerView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         return shell
     }
@@ -954,6 +1031,25 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         ).apply {
             setOnClickListener { showInTreeShaderModal() }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        pauseButtonsContainer.addView(UiKit.makeHardwareButton(
+            this, "Стрим ТВ: ${streamQuality.shortLabel} (60 FPS)",
+            fillHex = "#10241D", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0", textSizeSp = 11f, padV = 8
+        ).apply {
+            setOnClickListener {
+                streamQuality = streamQuality.next()
+                getSharedPreferences("igruxa_prefs", MODE_PRIVATE).edit()
+                    .putString(KEY_STREAM_QUALITY, streamQuality.id).apply()
+                Toast.makeText(
+                    this@TvServerActivity,
+                    "${streamQuality.shortLabel}: переподключи ТВ для нового разрешения",
+                    Toast.LENGTH_SHORT
+                ).show()
+                rebuildPauseButtons()
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = gap
+        })
+
         fRow.addView(UiKit.makeHardwareButton(
             this, "OLED 0% экран",
             fillHex = "#090D16", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0", textSizeSp = 11f, padV = 8
@@ -981,7 +1077,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        if (sys == ConsoleSystem.PS1) {
+        if (sys == ConsoleSystem.PS1 || sys == ConsoleSystem.PS2) {
             val psRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             psRow.addView(UiKit.makeHardwareButton(
                 this, if (dualShockMode) "DualShock ✓" else "PS1 Digital", textSizeSp = 11f, padV = 8
@@ -1120,8 +1216,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         modalContentContainer.removeAllViews()
         builder(modalContentContainer)
         modalBackdrop.visibility = View.VISIBLE
+        syncFocusContainment()
         syncHostMenuContext()
-        modalContentContainer.post { modalContentContainer.requestFocus() }
+        modalContentContainer.post {
+            if (!modalContentContainer.requestFocus(View.FOCUS_DOWN)) {
+                modalBackdrop.requestFocus(View.FOCUS_DOWN)
+            }
+        }
     }
 
     private fun closeInTreeModal() {
@@ -1133,7 +1234,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         val cb = modalCloseListener
         modalCloseListener = null
         cb?.invoke()
+        syncFocusContainment()
         syncHostMenuContext()
+        when {
+            pauseOverlay.visibility == View.VISIBLE -> pauseButtonsContainer.post { pauseButtonsContainer.requestFocus(View.FOCUS_DOWN) }
+            shellScreen.visibility == View.VISIBLE -> recyclerView.post { recyclerView.requestFocus(View.FOCUS_DOWN) }
+            pickerScreen.visibility == View.VISIBLE -> firstConsoleCard.post { firstConsoleCard.requestFocus() }
+        }
     }
 
     private fun showInTreeSlotModal(isSave: Boolean) {
@@ -1552,7 +1659,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         mountedPadSystem = system
         padHolder.removeAllViews()
         val hapticsLvl = getSharedPreferences("igruxa_prefs", MODE_PRIVATE).getInt("haptics_level", 2).coerceIn(0, 3)
-        if (system == ConsoleSystem.PS1) {
+        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
             classicPad = null
             ps1Pad = Ps1MultiTouchGamepadView(this).apply {
                 hapticsLevel = hapticsLvl
@@ -1894,6 +2001,9 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             putExtra(ConsoleMirrorHostService.EXTRA_HOST_IP, tv.hostIp)
             putExtra(ConsoleMirrorHostService.EXTRA_HOST_PORT, tv.tcpPort)
             putExtra(ConsoleMirrorHostService.EXTRA_HOST_NAME, tv.deviceName)
+            putExtra(ConsoleMirrorHostService.EXTRA_STREAM_WIDTH, streamQuality.width)
+            putExtra(ConsoleMirrorHostService.EXTRA_STREAM_HEIGHT, streamQuality.height)
+            putExtra(ConsoleMirrorHostService.EXTRA_INITIAL_BITRATE, streamQuality.bitrateBps)
             pendingOpenRomId?.let { putExtra(ConsoleMirrorHostService.EXTRA_ROM_ID, it) }
             pendingOpenRomId = null
             putExtra(ConsoleMirrorHostService.EXTRA_PROJ_CODE, projCode)
@@ -1916,6 +2026,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         modalBackdrop.visibility = View.GONE
         switchToMirrorMenu()
         updateConsolePickerCounts()
+        syncFocusContainment()
         firstConsoleCard.post { firstConsoleCard.requestFocus() }
     }
 
@@ -1947,6 +2058,8 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         mirrorHostContainer.visibility = View.VISIBLE
         playControllerContainer.visibility = View.GONE
         syncHostMenuContext()
+        startMirrorCaptureLoop()
+        scheduleMirrorCapture(immediate = true)
     }
 
     private fun switchToGameplayController(system: ConsoleSystem) {
@@ -1955,10 +2068,57 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         pauseOverlay.visibility = View.GONE
         modalBackdrop.visibility = View.GONE
         playControllerContainer.visibility = View.VISIBLE
+        stopMirrorCaptureLoop()
         syncHostMenuContext()
     }
 
+    private fun syncFocusContainment() {
+        val hasConnect = connectOverlay.visibility == View.VISIBLE
+        val hasCharger = chargerOverlay.visibility == View.VISIBLE
+        val hasModal = modalBackdrop.visibility == View.VISIBLE
+        val hasPause = pauseOverlay.visibility == View.VISIBLE
+        val inPlayPad = playControllerContainer.visibility == View.VISIBLE
+
+        mirrorHostContainer.descendantFocusability = if (hasConnect || hasCharger || inPlayPad) {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        playControllerContainer.descendantFocusability = if (hasConnect || hasCharger || !inPlayPad) {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        connectOverlay.descendantFocusability = if (hasConnect && !hasCharger) {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+        modalBackdrop.descendantFocusability = if (hasModal && !hasConnect && !hasCharger) {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+        pauseOverlay.descendantFocusability = if (hasPause && !hasModal && !hasConnect && !hasCharger) {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+        val bgBlocked = hasConnect || hasCharger || hasModal || hasPause || inPlayPad
+        pickerScreen.descendantFocusability = if (!bgBlocked && pickerScreen.visibility == View.VISIBLE) {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+        shellScreen.descendantFocusability = if (!bgBlocked && shellScreen.visibility == View.VISIBLE) {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+    }
+
     private fun syncHostMenuContext() {
+        syncFocusContainment()
         val host = ConsoleMirrorHostService.activeHost ?: return
         val inMenu = mirrorHostContainer.visibility == View.VISIBLE ||
             !currentStatus.gameLoaded ||
@@ -1972,21 +2132,90 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             else -> "Меню IGRUXA · Окно №2"
         }
         host.updateMenuContext(sys, title, inMenu)
+        if (inMenu) {
+            startMirrorCaptureLoop()
+            scheduleMirrorCapture(immediate = true)
+        } else {
+            stopMirrorCaptureLoop()
+        }
+    }
+
+    private fun shouldCaptureMenuMirror(): Boolean {
+        return !isFinishing && !isDestroyed &&
+            ::mirrorUiRoot.isInitialized && mirrorUiRoot.isAttachedToWindow &&
+            mirrorHostContainer.visibility == View.VISIBLE &&
+            ConsoleMirrorHostService.isCurrentlyRunning()
+    }
+
+    private fun startMirrorCaptureLoop() {
+        if (!::mirrorUiRoot.isInitialized || isFinishing || isDestroyed) return
+        if (!drawListenerAttached) {
+            runCatching {
+                mirrorUiRoot.viewTreeObserver.addOnDrawListener(mirrorDrawListener)
+                drawListenerAttached = true
+            }
+        }
+        uiHandler.removeCallbacks(idleKeepaliveRunnable)
+        if (mirrorHostContainer.visibility == View.VISIBLE) {
+            uiHandler.postDelayed(idleKeepaliveRunnable, 1000L)
+            scheduleMirrorCapture(immediate = true)
+        }
+    }
+
+    private fun stopMirrorCaptureLoop() {
+        uiHandler.removeCallbacks(captureDispatchRunnable)
+        uiHandler.removeCallbacks(idleKeepaliveRunnable)
+        captureDispatchQueued = false
+        if (drawListenerAttached && ::mirrorUiRoot.isInitialized) {
+            runCatching {
+                if (mirrorUiRoot.viewTreeObserver.isAlive) {
+                    mirrorUiRoot.viewTreeObserver.removeOnDrawListener(mirrorDrawListener)
+                }
+            }
+            drawListenerAttached = false
+        }
+    }
+
+    private fun scheduleMirrorCapture(immediate: Boolean = false) {
+        if (!shouldCaptureMenuMirror()) return
+        val now = android.os.SystemClock.uptimeMillis()
+        val minIntervalMs = 42L // ~24 FPS cap during menu animations/scrolling; 0% CPU when static
+        if (immediate) {
+            uiHandler.removeCallbacks(captureDispatchRunnable)
+            captureDispatchQueued = true
+            uiHandler.post(captureDispatchRunnable)
+            return
+        }
+        if (captureDispatchQueued) return
+        val elapsed = now - lastMenuCaptureMs
+        val delay = if (elapsed >= minIntervalMs) 0L else (minIntervalMs - elapsed)
+        captureDispatchQueued = true
+        uiHandler.postDelayed(captureDispatchRunnable, delay)
     }
 
     private fun captureMirrorFrame() {
+        if (isFinishing || isDestroyed || !mirrorUiRoot.isAttachedToWindow) return
         val w = mirrorUiRoot.width
         val h = mirrorUiRoot.height
         if (w <= 0 || h <= 0) return
-        val bmp = menuCaptureBitmap ?: Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888).also {
-            menuCaptureBitmap = it
-            menuCaptureCanvas = Canvas(it)
+        val cw = streamQuality.width
+        val ch = streamQuality.height
+        val existing = menuCaptureBitmap
+        val bmp = if (existing != null && !existing.isRecycled && existing.width == cw && existing.height == ch) {
+            existing
+        } else {
+            menuCaptureCanvas = null
+            existing?.recycle()
+            Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888).also {
+                menuCaptureBitmap = it
+                menuCaptureCanvas = Canvas(it)
+            }
         }
         val c = menuCaptureCanvas ?: return
         c.drawColor(Color.parseColor(UiKit.BG_CHASSIS))
         c.save()
-        c.scale(640f / w.toFloat(), 480f / h.toFloat())
-        mirrorUiRoot.draw(c)
+        c.scale(cw.toFloat() / w.toFloat(), ch.toFloat() / h.toFloat())
+        runCatching { mirrorUiRoot.draw(c) }
         c.restore()
         ConsoleMirrorHostService.activeHost?.submitMenuFrame(bmp)
     }
@@ -2019,10 +2248,24 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             Toast.makeText(this, "Дождись окончания текущей загрузки", Toast.LENGTH_SHORT).show()
             return
         }
+        val expectedBytes = game.sizeBytes
+        if (expectedBytes > 0L) {
+            val required = if (game.fileName.lowercase().endsWith(".zip")) {
+                expectedBytes * 2L + 96L * 1024L * 1024L
+            } else {
+                expectedBytes + 96L * 1024L * 1024L
+            }
+            val spaceErr = runCatching { repo.checkFreeSpaceForBytes(required) }.exceptionOrNull()
+            if (spaceErr != null) {
+                catalogStatusText.text = spaceErr.message
+                Toast.makeText(this, spaceErr.message, Toast.LENGTH_LONG).show()
+                return
+            }
+        }
 
         downloadingId = game.id
         downloadPercent = 0
-        catalogAdapter.notifyDataSetChanged()
+        catalogAdapter.notifyProgress(game.id)
         catalogStatusText.text = "Скачивание ${game.title}..."
 
         lifecycleScope.launch {
@@ -2032,7 +2275,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                     if (downloadPercent != pct) {
                         downloadPercent = pct
                         catalogStatusText.text = "$pct%"
-                        catalogAdapter.notifyDataSetChanged()
+                        catalogAdapter.notifyProgress(game.id)
                     }
                 }
             }
@@ -2041,8 +2284,9 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                     val biosRes = withContext(Dispatchers.IO) {
                         try { BiosManager.installFromFile(this@TvServerActivity, downloadedFile) } finally { downloadedFile.delete() }
                     }
+                    val finishedId = downloadingId
                     downloadingId = null
-                    catalogAdapter.notifyDataSetChanged()
+                    catalogAdapter.notifyProgress(finishedId)
                     biosRes.onSuccess { msg ->
                         catalogStatusText.text = msg
                         Toast.makeText(this@TvServerActivity, msg, Toast.LENGTH_LONG).show()
@@ -2069,14 +2313,16 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                     catalogStatusText.text = "Запуск ${entry.title}"
                     launchGameOnMirror(entry)
                 }.onFailure { err ->
+                    val failedId = downloadingId
                     downloadingId = null
-                    catalogAdapter.notifyDataSetChanged()
+                    catalogAdapter.notifyProgress(failedId)
                     catalogStatusText.text = "Ошибка: ${err.message}"
                 }
             }.onFailure { err ->
                 tmpFile.delete()
+                val failedId = downloadingId
                 downloadingId = null
-                catalogAdapter.notifyDataSetChanged()
+                catalogAdapter.notifyProgress(failedId)
                 catalogStatusText.text = "Сеть: ${err.message}"
             }
         }
@@ -2110,14 +2356,20 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         val nesLocal = allLocalRoms.count { it.system == ConsoleSystem.NES }
         val mdLocal = allLocalRoms.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Local = allLocalRoms.count { it.system == ConsoleSystem.PS1 }
+        val ps2Local = allLocalRoms.count { it.system == ConsoleSystem.PS2 }
         val nesCat = allCatalogGames.count { it.system == ConsoleSystem.NES }
         val mdCat = allCatalogGames.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Cat = allCatalogGames.count { it.system == ConsoleSystem.PS1 }
-
+        val ps2Cat = allCatalogGames.count { it.system == ConsoleSystem.PS2 }
         nesCardMeta.text = "Моих: $nesLocal · Каталог: ${if (nesCat > 0) nesCat else 69}"
-        segaCardMeta.text = "Моих: $mdLocal · Каталог: ${if (mdCat > 0) mdCat else 106}"
+        segaCardMeta.text = "Моих: $mdLocal · Каталог: ${if (mdCat > 0) mdCat else 105}"
         val bios = BiosManager.getStatus(this)
-        ps1CardMeta.text = "Моих: $ps1Local · ${bios.shortLabel()}"
+        val effPs1Cat = if (ps1Cat > 0) ps1Cat else 73
+        ps1CardMeta.text = "Моих: $ps1Local · Каталог: $effPs1Cat · ${bios.shortLabel()}"
+        if (::ps2CardMeta.isInitialized) {
+            val effPs2Cat = if (ps2Cat > 0) ps2Cat else 37
+            ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat · HLE BIOS"
+        }
 
         val pads = HardwareControllerConfig.getConnectedControllers()
         val p1 = HardwareControllerConfig.getPort1Priority(this)
@@ -2167,6 +2419,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         val activeStroke = when (selectedConsole) {
             ConsoleSystem.NES -> UiKit.NES_RED
             ConsoleSystem.PS1 -> UiKit.PS_INDIGO
+            ConsoleSystem.PS2 -> UiKit.PS2_CYAN
             else -> UiKit.SEGA_BLUE
         }
         UiKit.styleHardwareButton(
@@ -2422,6 +2675,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     private fun setOledChargerMode(enable: Boolean) {
         oledChargerMode = enable
         chargerOverlay.visibility = if (enable) View.VISIBLE else View.GONE
+        syncFocusContainment()
         window.attributes = window.attributes.apply {
             screenBrightness = if (enable) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         }
@@ -2456,6 +2710,12 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         refreshGamepadBadge()
         refreshLibrary()
         RetroHostHelper.enableImmersiveFullscreen(this)
+        startMirrorCaptureLoop()
+    }
+
+    override fun onPause() {
+        stopMirrorCaptureLoop()
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -2464,10 +2724,11 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     }
 
     override fun onDestroy() {
-        uiHandler.removeCallbacks(captureRunnable)
+        stopMirrorCaptureLoop()
         if (ConsoleMirrorHostService.remoteListener === this) {
             ConsoleMirrorHostService.remoteListener = null
         }
+        menuCaptureCanvas = null
         menuCaptureBitmap?.recycle()
         menuCaptureBitmap = null
         super.onDestroy()
@@ -2477,12 +2738,14 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         ConsoleSystem.NES -> UiKit.NES_RED
         ConsoleSystem.SEGA_MD -> UiKit.SEGA_BLUE
         ConsoleSystem.PS1 -> UiKit.PS_INDIGO
+        ConsoleSystem.PS2 -> UiKit.PS2_CYAN
     }
 
     private fun fillFor(sys: ConsoleSystem): String = when (sys) {
         ConsoleSystem.NES -> "#2C1416"
         ConsoleSystem.SEGA_MD -> "#132038"
         ConsoleSystem.PS1 -> "#1E1B4B"
+        ConsoleSystem.PS2 -> "#0B293D"
     }
 
     private fun makeSystemTagBg(ctx: android.content.Context, sys: ConsoleSystem): GradientDrawable {
@@ -2500,6 +2763,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     ) : RecyclerView.Adapter<TvRomAdapter.Holder>() {
 
         private var items: List<RomEntry> = emptyList()
+
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long = items[position].id.hashCode().toLong()
+
         fun submitList(newItems: List<RomEntry>) {
             items = newItems
             notifyDataSetChanged()
@@ -2589,6 +2859,55 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
     ) : RecyclerView.Adapter<TvCatalogAdapter.Holder>() {
 
         private var items: List<CatalogGame> = emptyList()
+
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long = items[position].id.hashCode().toLong()
+
+        fun notifyProgress(gameId: String?) {
+            if (gameId == null) return
+            recyclerView.post {
+                if (isFinishing || isDestroyed || recyclerView.isComputingLayout) return@post
+                val idx = items.indexOfFirst { it.id == gameId }
+                if (idx >= 0) runCatching { notifyItemChanged(idx, "progress") }
+            }
+        }
+
+        override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.contains("progress")) {
+                bindActionState(holder, items[position])
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
+        }
+
+        private fun bindActionState(holder: Holder, game: CatalogGame) {
+            val downloaded = isDownloaded(game)
+            val loading = isDownloading(game)
+            val isBios = game.category == "bios"
+            when {
+                loading -> {
+                    val p = getProgress()
+                    holder.actionBtn.text = if (p > 0) "ЗАГРУЗКА $p%" else "ЗАГРУЗКА..."
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#2A2010", UiKit.AMBER, "#FDE68A")
+                }
+                isBios -> {
+                    holder.actionBtn.text = "УСТАНОВИТЬ BIOS"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
+                }
+                downloaded -> {
+                    holder.actionBtn.text = "ЗАПУСТИТЬ НА ТВ ▶"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#133528", UiKit.EMERALD, "#D1FAE5")
+                }
+                else -> {
+                    holder.actionBtn.text = "СКАЧАТЬ И ЗАПУСТИТЬ НА ТВ"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, UiKit.SURFACE_KEY, UiKit.BORDER_ACTIVE, UiKit.TEXT_MAIN)
+                }
+            }
+        }
+
         fun submitList(newItems: List<CatalogGame>) {
             items = newItems
             notifyDataSetChanged()
@@ -2659,25 +2978,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             holder.meta.text = game.sizeLabel()
             holder.desc.text = if (game.description.isNotBlank()) "${game.genre} · ${game.description}" else game.genre
 
-            when {
-                loading -> {
-                    val p = getProgress()
-                    holder.actionBtn.text = if (p > 0) "ЗАГРУЗКА $p%" else "ЗАГРУЗКА..."
-                    UiKit.styleHardwareButton(holder.actionBtn, true, "#2A2010", UiKit.AMBER, "#FDE68A")
-                }
-                isBios -> {
-                    holder.actionBtn.text = "УСТАНОВИТЬ BIOS"
-                    UiKit.styleHardwareButton(holder.actionBtn, true, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
-                }
-                downloaded -> {
-                    holder.actionBtn.text = "ЗАПУСТИТЬ НА ТВ ▶"
-                    UiKit.styleHardwareButton(holder.actionBtn, true, "#133528", UiKit.EMERALD, "#D1FAE5")
-                }
-                else -> {
-                    holder.actionBtn.text = "СКАЧАТЬ И ЗАПУСТИТЬ НА ТВ"
-                    UiKit.styleHardwareButton(holder.actionBtn, true, UiKit.SURFACE_KEY, UiKit.BORDER_ACTIVE, UiKit.TEXT_MAIN)
-                }
-            }
+            bindActionState(holder, game)
             holder.actionBtn.setOnClickListener { onLaunchOrDownloadTv(game) }
         }
 

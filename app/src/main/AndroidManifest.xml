@@ -31,6 +31,7 @@
         android:icon="@mipmap/ic_launcher"
         android:isGame="true"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.IGRUXA"
@@ -71,19 +72,39 @@
                 <data android:pathPattern=".*\\.BIN" />
                 <data android:pathPattern=".*\\.chd" />
                 <data android:pathPattern=".*\\.CHD" />
+                <data android:pathPattern=".*\\..*\\.chd" />
+                <data android:pathPattern=".*\\..*\\.CHD" />
+                <data android:pathPattern=".*\\..*\\..*\\.chd" />
                 <data android:pathPattern=".*\\.pbp" />
                 <data android:pathPattern=".*\\.PBP" />
                 <data android:pathPattern=".*\\.cue" />
                 <data android:pathPattern=".*\\.CUE" />
+                <data android:pathPattern=".*\\..*\\.cue" />
                 <data android:pathPattern=".*\\.iso" />
                 <data android:pathPattern=".*\\.ISO" />
+                <data android:pathPattern=".*\\..*\\.iso" />
+                <data android:pathPattern=".*\\..*\\.ISO" />
+                <data android:pathPattern=".*\\..*\\..*\\.iso" />
+                <data android:pathPattern=".*\\..*\\..*\\.ISO" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.iso" />
                 <data android:pathPattern=".*\\.img" />
                 <data android:pathPattern=".*\\.IMG" />
                 <data android:pathPattern=".*\\.ccd" />
                 <data android:pathPattern=".*\\.m3u" />
                 <data android:pathPattern=".*\\.M3U" />
+                <data android:pathPattern=".*\\.cso" />
+                <data android:pathPattern=".*\\.CSO" />
+                <data android:pathPattern=".*\\..*\\.cso" />
+                <data android:pathPattern=".*\\.isz" />
+                <data android:pathPattern=".*\\.ISZ" />
+                <data android:pathPattern=".*\\..*\\.isz" />
+                <data android:pathPattern=".*\\.elf" />
+                <data android:pathPattern=".*\\.ELF" />
                 <data android:pathPattern=".*\\.zip" />
                 <data android:pathPattern=".*\\.ZIP" />
+                <data android:pathPattern=".*\\..*\\.zip" />
+                <data android:pathPattern=".*\\..*\\.ZIP" />
+                <data android:pathPattern=".*\\..*\\..*\\.zip" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -96,6 +117,11 @@
                 <data android:mimeType="application/x-sega-cd-rom" />
                 <data android:mimeType="application/x-cd-image" />
                 <data android:mimeType="application/x-iso9660-image" />
+                <data android:mimeType="application/x-udf-image" />
+                <data android:mimeType="application/x-disc-image" />
+                <data android:mimeType="application/x-chd" />
+                <data android:mimeType="application/x-cso" />
+                <data android:mimeType="application/x-compress-iso" />
                 <data android:mimeType="application/x-cue" />
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />
@@ -108,7 +134,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="false"
             android:launchMode="singleTop"
-            android:process=":game"
+            android:process=":localgame"
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.IGRUXA.Game" />
 

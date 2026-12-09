@@ -65,7 +65,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nesCardMeta: TextView
     private lateinit var segaCardMeta: TextView
     private lateinit var ps1CardMeta: TextView
+    private lateinit var ps2CardMeta: TextView
     private lateinit var pickerGamepadStatus: TextView
+    private lateinit var firstModeCard: LinearLayout
     private lateinit var firstConsoleCard: LinearLayout
 
     // Console Shell header + Port 1 / Controller Config bar
@@ -299,7 +301,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             isClickable = true
             isFocusable = true
-            background = UiKit.makeCardDrawable(context, fillHex = "#10241D", accentHex = UiKit.EMERALD, radiusDp = 12)
+            background = UiKit.makeCardDrawable(context, fillHex = "#10241D", accentHex = UiKit.EMERALD, radiusDp = 12, focusRing = true)
             setPadding(UiKit.dp(context, 18), UiKit.dp(context, 16), UiKit.dp(context, 16), UiKit.dp(context, 16))
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, TvServerActivity::class.java))
@@ -324,6 +326,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setPadding(0, UiKit.dp(context, 8), 0, 0)
         })
+        firstModeCard = tvCard
         content.addView(tvCard, cardMarginParams())
 
         // Choice 2: Play on Phone (pure local mode, zero TV mentions inside)
@@ -331,7 +334,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             isClickable = true
             isFocusable = true
-            background = UiKit.makeCardDrawable(context, fillHex = "#111B2E", accentHex = UiKit.SEGA_BLUE, radiusDp = 12)
+            background = UiKit.makeCardDrawable(context, fillHex = "#111B2E", accentHex = UiKit.SEGA_BLUE, radiusDp = 12, focusRing = true)
             setPadding(UiKit.dp(context, 18), UiKit.dp(context, 16), UiKit.dp(context, 16), UiKit.dp(context, 16))
             setOnClickListener { showConsolePicker() }
         }
@@ -349,7 +352,7 @@ class MainActivity : AppCompatActivity() {
         ).apply { isClickable = false; isFocusable = false })
         phoneCard.addView(phoneTop)
         phoneCard.addView(TextView(this).apply {
-            text = "Локальная игра на смартфоне: Dendy 8-Bit, Sega 16-Bit и PlayStation 1 с сенсорными кнопками или Bluetooth/USB геймпадами."
+            text = "Локальная игра на смартфоне: Dendy 8-Bit, Sega 16-Bit, PS1 и PS2 с сенсорными кнопками или Bluetooth/USB геймпадами."
             setTextColor(Color.parseColor("#BFDBFE"))
             textSize = 12f
             setPadding(0, UiKit.dp(context, 8), 0, 0)
@@ -466,7 +469,7 @@ class MainActivity : AppCompatActivity() {
             accentHex = UiKit.SEGA_BLUE,
             badgeText = "16-BIT",
             title = "SEGA MEGA DRIVE",
-            subtitle = "6-кнопочный пад · Hollow Knight 16-Bit · 106 игр в каталоге"
+            subtitle = "6-кнопочный пад · Hollow Knight 16-Bit · 105 игр в каталоге"
         ) { enterConsoleShell(ConsoleSystem.SEGA_MD) }
         segaCardMeta = segaMeta
         content.addView(segaCard, cardMarginParams())
@@ -476,10 +479,20 @@ class MainActivity : AppCompatActivity() {
             accentHex = UiKit.PS_INDIGO,
             badgeText = "PS1",
             title = "PLAYSTATION 1 (PSX)",
-            subtitle = "DualShock · .chd / .pbp / .cue / .zip · 28 игр в каталоге"
+            subtitle = "DualShock · .chd / .zip · 73 русские игры в каталоге"
         ) { enterConsoleShell(ConsoleSystem.PS1) }
         ps1CardMeta = ps1Meta
         content.addView(ps1Card, cardMarginParams())
+
+        val (ps2Card, ps2Meta) = buildConsoleChoiceCard(
+            system = ConsoleSystem.PS2,
+            accentHex = UiKit.PS2_CYAN,
+            badgeText = "PS2",
+            title = "PLAYSTATION 2 (PS2)",
+            subtitle = "Ядро Play! (GLES3) · HLE BIOS · 37 русских игр (.iso / .chd)"
+        ) { enterConsoleShell(ConsoleSystem.PS2) }
+        ps2CardMeta = ps2Meta
+        content.addView(ps2Card, cardMarginParams())
 
         val utilCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -526,7 +539,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             isClickable = true
             isFocusable = true
-            background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_PANEL, accentHex = accentHex, radiusDp = 12)
+            background = UiKit.makeCardDrawable(context, fillHex = UiKit.SURFACE_PANEL, accentHex = accentHex, radiusDp = 12, focusRing = true)
             setPadding(UiKit.dp(context, 18), UiKit.dp(context, 14), UiKit.dp(context, 16), UiKit.dp(context, 14))
             setOnClickListener { onClick() }
         }
@@ -816,15 +829,37 @@ class MainActivity : AppCompatActivity() {
         )
 
         recyclerView = RecyclerView(this).apply {
+            id = View.generateViewId()
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = localAdapter
+            itemAnimator = null
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             setPadding(0, UiKit.dp(this@MainActivity, 4), 0, UiKit.dp(this@MainActivity, 8))
             clipToPadding = false
         }
+        searchInput.nextFocusDownId = recyclerView.id
         shell.addView(recyclerView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         updateNavStyles()
         return shell
+    }
+
+    private fun syncMainScreenFocusLock() {
+        modeScreen.descendantFocusability = if (modeScreen.visibility == View.VISIBLE) {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+        pickerScreen.descendantFocusability = if (pickerScreen.visibility == View.VISIBLE) {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
+        shellScreen.descendantFocusability = if (shellScreen.visibility == View.VISIBLE) {
+            ViewGroup.FOCUS_AFTER_DESCENDANTS
+        } else {
+            ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        }
     }
 
     private fun showModePicker() {
@@ -833,7 +868,11 @@ class MainActivity : AppCompatActivity() {
         modeScreen.visibility = View.VISIBLE
         pickerScreen.visibility = View.GONE
         shellScreen.visibility = View.GONE
+        syncMainScreenFocusLock()
         updateConsolePickerCounts()
+        if (::firstModeCard.isInitialized) {
+            firstModeCard.post { firstModeCard.requestFocus() }
+        }
     }
 
     private fun showConsolePicker() {
@@ -842,6 +881,7 @@ class MainActivity : AppCompatActivity() {
         modeScreen.visibility = View.GONE
         pickerScreen.visibility = View.VISIBLE
         shellScreen.visibility = View.GONE
+        syncMainScreenFocusLock()
         updateConsolePickerCounts()
         firstConsoleCard.post { firstConsoleCard.requestFocus() }
     }
@@ -853,6 +893,7 @@ class MainActivity : AppCompatActivity() {
         modeScreen.visibility = View.GONE
         pickerScreen.visibility = View.GONE
         shellScreen.visibility = View.VISIBLE
+        syncMainScreenFocusLock()
 
         searchQuery = ""
         searchInput.setText("")
@@ -860,8 +901,10 @@ class MainActivity : AppCompatActivity() {
             ConsoleSystem.NES -> "Поиск Dendy: Contra, Battle City, Mario, Chip 'n Dale..."
             ConsoleSystem.SEGA_MD -> "Поиск Sega: Mortal Kombat, Sonic, Hollow Knight, Streets of Rage..."
             ConsoleSystem.PS1 -> "Поиск PS1: Tekken 3, Resident Evil, Silent Hill, Diablo..."
+            ConsoleSystem.PS2 -> "Поиск PS2: .iso / .cso / .isz / .elf..."
         }
         emptyStateDesc.text = when (system) {
+            ConsoleSystem.PS2 -> "Открой свой образ PS2 (.iso, .cso, .isz, .elf, .zip) через «+ ФАЙЛ» или проводник — игра добавится в библиотеку. Встроенный HLE BIOS уже активен!"
             ConsoleSystem.PS1 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS1 в один клик, либо открой файл (.chd, .pbp, .cue, .bin, .iso, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.SEGA_MD -> "Открой «КАТАЛОГ ИГР» и скачай игру Sega в один клик, либо открой файл (.md, .gen, .smd, .bin, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.NES -> "Открой «КАТАЛОГ ИГР» и скачай игру Dendy в один клик, либо открой файл (.nes, .fds, .zip) из проводника — он сразу добавится в список."
@@ -887,15 +930,19 @@ class MainActivity : AppCompatActivity() {
         val nesLocal = allLocalRoms.count { it.system == ConsoleSystem.NES }
         val mdLocal = allLocalRoms.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Local = allLocalRoms.count { it.system == ConsoleSystem.PS1 }
-
+        val ps2Local = allLocalRoms.count { it.system == ConsoleSystem.PS2 }
         val nesCat = allCatalogGames.count { it.system == ConsoleSystem.NES }
         val mdCat = allCatalogGames.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Cat = allCatalogGames.count { it.system == ConsoleSystem.PS1 }
-
+        val ps2Cat = allCatalogGames.count { it.system == ConsoleSystem.PS2 }
         nesCardMeta.text = "На телефоне: $nesLocal  ·  В каталоге: ${if (nesCat > 0) nesCat else 69}"
-        segaCardMeta.text = "На телефоне: $mdLocal  ·  В каталоге: ${if (mdCat > 0) mdCat else 106}"
+        segaCardMeta.text = "На телефоне: $mdLocal  ·  В каталоге: ${if (mdCat > 0) mdCat else 105}"
         val bios = BiosManager.getStatus(this)
-        ps1CardMeta.text = "На телефоне: $ps1Local  ·  В каталоге: ${if (ps1Cat > 0) ps1Cat else 28}  ·  ${bios.shortLabel()}"
+        ps1CardMeta.text = "На телефоне: $ps1Local  ·  В каталоге: ${if (ps1Cat > 0) ps1Cat else 73}  ·  ${bios.shortLabel()}"
+        if (::ps2CardMeta.isInitialized) {
+            val effPs2Cat = if (ps2Cat > 0) ps2Cat else 37
+            ps2CardMeta.text = "На телефоне: $ps2Local  ·  В каталоге: $effPs2Cat  ·  HLE BIOS ✓"
+        }
         pickerGamepadStatus.text = padSummary
     }
 
@@ -952,6 +999,7 @@ class MainActivity : AppCompatActivity() {
         val activeStroke = when (selectedConsole) {
             ConsoleSystem.NES -> UiKit.NES_RED
             ConsoleSystem.PS1 -> UiKit.PS_INDIGO
+            ConsoleSystem.PS2 -> UiKit.PS2_CYAN
             else -> UiKit.SEGA_BLUE
         }
         UiKit.styleHardwareButton(
@@ -1046,7 +1094,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Закрыть", null)
-            .show()
+            .let { dlg -> if (!isFinishing && !isDestroyed) runCatching { dlg.show() } }
     }
 
     private fun promptBiosUrlDialog() {
@@ -1076,7 +1124,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Отмена", null)
-            .show()
+            .let { urlDlg -> if (!isFinishing && !isDestroyed) runCatching { urlDlg.show() } }
     }
 
     private fun renderActiveList() {
@@ -1125,10 +1173,24 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Дождись окончания текущей загрузки", Toast.LENGTH_SHORT).show()
             return
         }
+        val expectedBytes = game.sizeBytes
+        if (expectedBytes > 0L) {
+            val required = if (game.fileName.lowercase().endsWith(".zip")) {
+                expectedBytes * 2L + 96L * 1024L * 1024L
+            } else {
+                expectedBytes + 96L * 1024L * 1024L
+            }
+            val spaceErr = runCatching { repo.checkFreeSpaceForBytes(required) }.exceptionOrNull()
+            if (spaceErr != null) {
+                catalogStatusText.text = spaceErr.message
+                Toast.makeText(this, spaceErr.message, Toast.LENGTH_LONG).show()
+                return
+            }
+        }
 
         downloadingId = game.id
         downloadPercent = 0
-        catalogAdapter.notifyDataSetChanged()
+        catalogAdapter.notifyProgress(game.id)
         catalogStatusText.text = "Скачиваем «${game.title}»..."
 
         lifecycleScope.launch {
@@ -1151,7 +1213,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (downloadPercent != pct) {
                         downloadPercent = pct
-                        catalogAdapter.notifyDataSetChanged()
+                        catalogAdapter.notifyProgress(game.id)
                     }
                 }
             }
@@ -1165,8 +1227,9 @@ class MainActivity : AppCompatActivity() {
                             downloadedFile.delete()
                         }
                     }
+                    val finishedId = downloadingId
                     downloadingId = null
-                    catalogAdapter.notifyDataSetChanged()
+                    catalogAdapter.notifyProgress(finishedId)
                     biosRes.onSuccess { msg ->
                         catalogStatusText.text = msg
                         Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
@@ -1199,15 +1262,17 @@ class MainActivity : AppCompatActivity() {
                     catalogStatusText.text = "Готово: ${entry.title}"
                     launchPhone(entry)
                 }.onFailure { err ->
+                    val failedId = downloadingId
                     downloadingId = null
-                    catalogAdapter.notifyDataSetChanged()
+                    catalogAdapter.notifyProgress(failedId)
                     catalogStatusText.text = "Ошибка импорта: ${err.message}"
                     Toast.makeText(this@MainActivity, "Ошибка ROM: ${err.message}", Toast.LENGTH_LONG).show()
                 }
             }.onFailure { err ->
                 tmpFile.delete()
+                val failedId = downloadingId
                 downloadingId = null
-                catalogAdapter.notifyDataSetChanged()
+                catalogAdapter.notifyProgress(failedId)
                 catalogStatusText.text = "Ошибка сети: ${err.message}"
                 Toast.makeText(this@MainActivity, "Ошибка скачивания: ${err.message}", Toast.LENGTH_LONG).show()
             }
@@ -1225,12 +1290,14 @@ class MainActivity : AppCompatActivity() {
         ConsoleSystem.NES -> UiKit.NES_RED
         ConsoleSystem.SEGA_MD -> UiKit.SEGA_BLUE
         ConsoleSystem.PS1 -> UiKit.PS_INDIGO
+        ConsoleSystem.PS2 -> UiKit.PS2_CYAN
     }
 
     private fun fillFor(sys: ConsoleSystem): String = when (sys) {
         ConsoleSystem.NES -> "#2C1416"
         ConsoleSystem.SEGA_MD -> "#132038"
         ConsoleSystem.PS1 -> "#1E1B4B"
+        ConsoleSystem.PS2 -> "#0B293D"
     }
 
     private fun makeSystemTagBg(ctx: android.content.Context, sys: ConsoleSystem): GradientDrawable {
@@ -1248,6 +1315,12 @@ class MainActivity : AppCompatActivity() {
     ) : RecyclerView.Adapter<RomAdapter.Holder>() {
 
         private var items: List<RomEntry> = emptyList()
+
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long = items[position].id.hashCode().toLong()
 
         fun submitList(newItems: List<RomEntry>) {
             items = newItems
@@ -1349,6 +1422,55 @@ class MainActivity : AppCompatActivity() {
 
         private var items: List<CatalogGame> = emptyList()
 
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long = items[position].id.hashCode().toLong()
+
+        fun notifyProgress(gameId: String?) {
+            if (gameId == null) return
+            recyclerView.post {
+                if (isFinishing || isDestroyed || recyclerView.isComputingLayout) return@post
+                val idx = items.indexOfFirst { it.id == gameId }
+                if (idx >= 0) runCatching { notifyItemChanged(idx, "progress") }
+            }
+        }
+
+        override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.contains("progress")) {
+                val game = items[position]
+                bindButtonState(holder, game)
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
+        }
+
+        private fun bindButtonState(holder: Holder, game: CatalogGame) {
+            val downloaded = isDownloaded(game)
+            val loading = isDownloading(game)
+            val isBios = game.category == "bios"
+            when {
+                loading -> {
+                    val p = getProgress()
+                    holder.actionBtn.text = if (p > 0) "ЗАГРУЗКА $p%" else "ЗАГРУЗКА..."
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#2A2010", UiKit.AMBER, "#FDE68A")
+                }
+                isBios -> {
+                    holder.actionBtn.text = "УСТАНОВИТЬ BIOS"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
+                }
+                downloaded -> {
+                    holder.actionBtn.text = "ИГРАТЬ ▶"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, "#133528", UiKit.EMERALD, "#D1FAE5")
+                }
+                else -> {
+                    holder.actionBtn.text = "СКАЧАТЬ И ИГРАТЬ"
+                    UiKit.styleHardwareButton(holder.actionBtn, true, UiKit.SURFACE_KEY, UiKit.BORDER_ACTIVE, UiKit.TEXT_MAIN)
+                }
+            }
+        }
+
         fun submitList(newItems: List<CatalogGame>) {
             items = newItems
             notifyDataSetChanged()
@@ -1431,25 +1553,7 @@ class MainActivity : AppCompatActivity() {
                 "${game.genre} · ${game.fileName}"
             }
 
-            when {
-                loading -> {
-                    val p = getProgress()
-                    holder.actionBtn.text = if (p > 0) "ЗАГРУЗКА $p%" else "ЗАГРУЗКА..."
-                    UiKit.styleHardwareButton(holder.actionBtn, true, "#2A2010", UiKit.AMBER, "#FDE68A")
-                }
-                isBios -> {
-                    holder.actionBtn.text = "УСТАНОВИТЬ BIOS"
-                    UiKit.styleHardwareButton(holder.actionBtn, true, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
-                }
-                downloaded -> {
-                    holder.actionBtn.text = "ИГРАТЬ ▶"
-                    UiKit.styleHardwareButton(holder.actionBtn, true, "#133528", UiKit.EMERALD, "#D1FAE5")
-                }
-                else -> {
-                    holder.actionBtn.text = "СКАЧАТЬ И ИГРАТЬ"
-                    UiKit.styleHardwareButton(holder.actionBtn, true, UiKit.SURFACE_KEY, UiKit.BORDER_ACTIVE, UiKit.TEXT_MAIN)
-                }
-            }
+            bindButtonState(holder, game)
 
             holder.actionBtn.setOnClickListener { onDownloadOrPlay(game) }
         }

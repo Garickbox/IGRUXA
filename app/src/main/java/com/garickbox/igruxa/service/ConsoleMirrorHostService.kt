@@ -49,6 +49,7 @@ import com.garickbox.igruxa.core.HardwareControllerConfig
 import com.garickbox.igruxa.core.PadButtons
 import com.garickbox.igruxa.core.Ps1Buttons
 import com.garickbox.igruxa.net.ImaAdpcmCodec
+import com.garickbox.igruxa.net.H264LowLatencySps
 import com.garickbox.igruxa.net.TvProjectionProtocol
 import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
@@ -62,6 +63,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
@@ -116,6 +120,7 @@ class ConsoleMirrorHostService : Service() {
         const val EXTRA_HOST_NAME = "extra_host_name"
         const val EXTRA_STREAM_WIDTH = "extra_stream_w"
         const val EXTRA_STREAM_HEIGHT = "extra_stream_h"
+        const val EXTRA_INITIAL_BITRATE = "extra_initial_bitrate"
         const val EXTRA_PROJ_CODE = "extra_proj_code"
         const val EXTRA_PROJ_DATA = "extra_proj_data"
 
@@ -123,9 +128,9 @@ class ConsoleMirrorHostService : Service() {
         private const val NOTIF_ID = 4591
         private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val EGL_OPENGL_ES3_BIT = 0x0040
-        private const val INITIAL_BITRATE = 1_800_000
-        private const val MIN_BITRATE = 550_000
-        private const val MAX_BITRATE = 3_200_000
+        private const val INITIAL_BITRATE = 1_150_000
+        private const val MIN_BITRATE = 300_000
+        private const val MAX_BITRATE = 2_400_000
 
         @Volatile
         var activeHost: ConsoleMirrorHostService? = null
@@ -169,6 +174,8 @@ class ConsoleMirrorHostService : Service() {
     private var currentBitrate = INITIAL_BITRATE
     @Volatile
     private var videoSwapDivider = 1
+    @Volatile
+    private var dropDeltaUntilKeyframe = false
     private var healthyStreak = 0
 
     private var repo: RomRepository? = null
@@ -223,6 +230,12 @@ class ConsoleMirrorHostService : Service() {
     private var activeGlesVersion = 2
     private var lastConfigSent: ByteArray? = null
     private val cleaned = AtomicBoolean(false)
+    private val sessionEpoch = AtomicLong(0L)
+    private val controlSignal = Object()
+    private var initialBitrateTarget = INITIAL_BITRATE
+    @Volatile
+    private var reverseUdpSocket: DatagramSocket? = null
+    private var reverseUdpThread: Thread? = null
 
     // Menu mirror quad state (GLThread-owned GL resources + synchronized staging Bitmap)
     private val menuBitmapLock = Any()
@@ -258,8 +271,9 @@ class ConsoleMirrorHostService : Service() {
         hostPort = intent?.getIntExtra(EXTRA_HOST_PORT, TvProjectionProtocol.TCP_CONTROL_PORT)
             ?: TvProjectionProtocol.TCP_CONTROL_PORT
         hostName = intent?.getStringExtra(EXTRA_HOST_NAME) ?: "Android TV"
-        streamW = (intent?.getIntExtra(EXTRA_STREAM_WIDTH, 640) ?: 640).coerceIn(480, 1280)
-        streamH = (intent?.getIntExtra(EXTRA_STREAM_HEIGHT, 480) ?: 480).coerceIn(360, 960)
+        streamW = (intent?.getIntExtra(EXTRA_STREAM_WIDTH, 640) ?: 640).coerceIn(320, 1280)
+        streamH = (intent?.getIntExtra(EXTRA_STREAM_HEIGHT, 480) ?: 480).coerceIn(240, 960)
+        initialBitrateTarget = (intent?.getIntExtra(EXTRA_INITIAL_BITRATE, INITIAL_BITRATE) ?: INITIAL_BITRATE).coerceIn(MIN_BITRATE, MAX_BITRATE)
         val projCode = intent?.getIntExtra(EXTRA_PROJ_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         @Suppress("DEPRECATION")
         val projData: Intent? = intent?.getParcelableExtra(EXTRA_PROJ_DATA)
@@ -296,15 +310,24 @@ class ConsoleMirrorHostService : Service() {
         showMenuUi = found == null
         gameLoaded = false
         gamePaused = false
-        cleaned.set(false)
-
-        startSafeForeground(found, withProjection = false)
-        if (streaming.getAndSet(true)) {
+        if (streaming.get()) {
             if (found != null) {
                 loadGame(found)
             }
             return START_NOT_STICKY
         }
+        // Wait briefly if a previous session was still shutting down so we never collide on ports/encoders
+        runCatching { glThread?.join(700L) }
+        val myEpoch = sessionEpoch.incrementAndGet()
+        cleaned.set(false)
+        streaming.set(true)
+        pendingVideoBytes.set(0)
+        pendingAudioPackets.set(0)
+        videoSwapDivider = 1
+        dropDeltaUntilKeyframe = false
+        healthyStreak = 0
+        lastConfigSent = null
+        startSafeForeground(found, withProjection = false)
 
         _status.value = MirrorHostStatus(
             running = true,
@@ -322,7 +345,7 @@ class ConsoleMirrorHostService : Service() {
             statusText = "Подключение к $hostName ($hostIp)..."
         )
         acquireLocks()
-        launchMirrorEngine(found, projCode, projData)
+        launchMirrorEngine(found, projCode, projData, myEpoch)
         return START_NOT_STICKY
     }
 
@@ -400,9 +423,10 @@ class ConsoleMirrorHostService : Service() {
         }
     }
 
-    private fun launchMirrorEngine(initialRom: RomEntry?, projCode: Int, projData: Intent?) {
+    private fun launchMirrorEngine(initialRom: RomEntry?, projCode: Int, projData: Intent?, myEpoch: Long) {
         val bootThread = Thread {
             try {
+                if (myEpoch != sessionEpoch.get()) return@Thread
                 val wantsAudio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                     projCode == Activity.RESULT_OK &&
                     projData != null
@@ -450,24 +474,27 @@ class ConsoleMirrorHostService : Service() {
                     }
                 )
 
-                startSenderThread()
-                startEncoderDrainThread()
+                startSenderThread(myEpoch)
+                startEncoderDrainThread(myEpoch)
                 startReverseCommandThread()
+                startReverseUdpInputThread()
                 if (audioReady) {
                     startAudioStreamThread()
                 }
-                startUnifiedGlThread(initialRom, audioReady)
+                startUnifiedGlThread(initialRom, audioReady, myEpoch)
             } catch (t: Throwable) {
-                val errMsg = t.message ?: "Не удалось подключиться к $hostName ($hostIp)"
-                if (streaming.get()) {
-                    _status.value = _status.value.copy(
-                        running = false,
-                        connected = false,
-                        errorMessage = errMsg
-                    )
+                if (myEpoch == sessionEpoch.get()) {
+                    val errMsg = t.message ?: "Не удалось подключиться к $hostName ($hostIp)"
+                    if (streaming.get()) {
+                        _status.value = _status.value.copy(
+                            running = false,
+                            connected = false,
+                            errorMessage = errMsg
+                        )
+                    }
+                    remoteListener?.onMirrorDisconnected(errMsg)
+                    cleanupResources(myEpoch)
                 }
-                remoteListener?.onMirrorDisconnected(errMsg)
-                cleanupResources()
             }
         }
         bootThread.name = "IgruxaMirrorBoot"
@@ -475,22 +502,34 @@ class ConsoleMirrorHostService : Service() {
     }
 
     private fun setupVideoEncoderWithFallback(): Boolean {
-        val candidates = listOf(streamW to streamH, 512 to 384)
+        val candidates = listOf(streamW to streamH, 512 to 384, 480 to 360).distinct()
+        data class EncProfile(val noBFramesAndLowLat: Boolean, val lowLatOnly: Boolean)
+        val profiles = listOf(
+            EncProfile(noBFramesAndLowLat = true, lowLatOnly = true),
+            EncProfile(noBFramesAndLowLat = false, lowLatOnly = true),
+            EncProfile(noBFramesAndLowLat = false, lowLatOnly = false)
+        )
         for ((w, h) in candidates) {
-            for (useLowLatency in listOf(true, false)) {
+            for (prof in profiles) {
+                var enc: MediaCodec? = null
                 try {
-                    currentBitrate = INITIAL_BITRATE
+                    currentBitrate = initialBitrateTarget.coerceIn(MIN_BITRATE, MAX_BITRATE)
+                    // Keep default VBR + 3s IDR interval (Build 23 sweet spot: simple 8-bit frames compress tiny instead of CBR stuffing)
                     val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                        setInteger(MediaFormat.KEY_PRIORITY, 0)
-                        if (useLowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3)
+                        runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                        if (prof.noBFramesAndLowLat && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
+                            runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
+                        }
+                        if (prof.lowLatOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
                         }
                     }
-                    val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                     enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                     val surf = enc.createInputSurface()
                     enc.start()
@@ -500,6 +539,7 @@ class ConsoleMirrorHostService : Service() {
                     streamH = h
                     return true
                 } catch (_: Throwable) {
+                    runCatching { enc?.release() }
                 }
             }
         }
@@ -567,7 +607,7 @@ class ConsoleMirrorHostService : Service() {
             val adpcmState = ImaAdpcmCodec.EncoderState()
             try {
                 rec.startRecording()
-                // 20 ms chunks at 44.1kHz stereo 16-bit (3528 bytes) -> ~445 bytes IMA-ADPCM
+                // 20 ms chunks at 44.1kHz stereo 16-bit (3528 bytes) -> ~445 bytes IMA-ADPCM (~50 pkt/s, low Wi-Fi overhead)
                 val chunk = ByteArray(3528)
                 while (streaming.get()) {
                     val n = rec.read(chunk, 0, chunk.size)
@@ -594,35 +634,36 @@ class ConsoleMirrorHostService : Service() {
         }
     }
 
-    private fun startSenderThread() {
+    private fun startSenderThread(myEpoch: Long) {
         senderThread = Thread {
             try {
-                while (streaming.get()) {
+                while (streaming.get() && myEpoch == sessionEpoch.get()) {
                     val pkt = txQueue.poll()
                     if (pkt == null) {
                         synchronized(senderSignal) {
-                            if (txQueue.isEmpty() && streaming.get()) {
-                                senderSignal.wait(250L)
+                            if (txQueue.isEmpty() && streaming.get() && myEpoch == sessionEpoch.get()) {
+                                senderSignal.wait(200L)
                             }
                         }
                         continue
                     }
                     val t0 = System.currentTimeMillis()
-                    writePacketToStream(pkt, flushNow = txQueue.isEmpty() || pkt.type != TvProjectionProtocol.PKT_AUDIO_ADPCM)
+                    val shouldFlush = txQueue.isEmpty() || pkt.type != TvProjectionProtocol.PKT_AUDIO_ADPCM
+                    writePacketToStream(pkt, flushNow = shouldFlush)
                     val writeMs = (System.currentTimeMillis() - t0).toInt().coerceAtLeast(0)
                     if (writeMs > maxWriteMsWindow.get()) {
                         maxWriteMsWindow.set(writeMs)
                     }
                     when (pkt.type) {
                         TvProjectionProtocol.PKT_VIDEO_FRAME ->
-                            pendingVideoBytes.addAndGet(-pkt.length).coerceAtLeast(0)
+                            pendingVideoBytes.updateAndGet { (it - pkt.length).coerceAtLeast(0) }
                         TvProjectionProtocol.PKT_AUDIO_ADPCM,
                         TvProjectionProtocol.PKT_AUDIO_PCM ->
-                            pendingAudioPackets.decrementAndGet().coerceAtLeast(0)
+                            pendingAudioPackets.updateAndGet { (it - 1).coerceAtLeast(0) }
                     }
                 }
             } catch (t: Throwable) {
-                if (streaming.get()) {
+                if (streaming.get() && myEpoch == sessionEpoch.get()) {
                     val msg = "Соединение с ТВ прервано: ${t.message}"
                     _status.value = _status.value.copy(
                         running = false,
@@ -641,7 +682,7 @@ class ConsoleMirrorHostService : Service() {
         }
     }
 
-    private fun startEncoderDrainThread() {
+    private fun startEncoderDrainThread(myEpoch: Long) {
         val enc = videoEncoder ?: return
         drainThread = Thread {
             val info = MediaCodec.BufferInfo()
@@ -666,15 +707,20 @@ class ConsoleMirrorHostService : Service() {
                             if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 sendCodecConfigIfChanged(data)
                             } else {
+                                val outFrame = if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                                    H264LowLatencySps.patchKeyframeAnnexBIfContainsSps(data)
+                                } else {
+                                    data
+                                }
                                 enqueuePacket(
                                     TvProjectionProtocol.PKT_VIDEO_FRAME,
                                     info.flags,
                                     info.presentationTimeUs,
-                                    data,
-                                    data.size
+                                    outFrame,
+                                    outFrame.size
                                 )
                                 framesInSec++
-                                bytesInSec += data.size
+                                bytesInSec += outFrame.size
                             }
                         }
                         enc.releaseOutputBuffer(outIdx, false)
@@ -704,7 +750,7 @@ class ConsoleMirrorHostService : Service() {
                     }
                 }
             } catch (t: Throwable) {
-                if (streaming.get()) {
+                if (streaming.get() && myEpoch == sessionEpoch.get()) {
                     val msg = "Ошибка видеопотока: ${t.message}"
                     _status.value = _status.value.copy(
                         running = false,
@@ -742,7 +788,7 @@ class ConsoleMirrorHostService : Service() {
 
         var nextBitrate = currentBitrate
         var nextDivider = videoSwapDivider
-
+        // Match Build 23 responsive queue discipline: keep Wi-Fi buffer near empty so inputs stay instant
         when {
             qBytes > 72_000 || writeMs > 45 || rttMs > 110 || tvDelay > 60 || tvSkip >= 4 -> {
                 healthyStreak = 0
@@ -752,24 +798,24 @@ class ConsoleMirrorHostService : Service() {
             qBytes > 28_000 || writeMs > 24 || rttMs > 70 || tvDelay > 36 || tvSkip >= 2 -> {
                 healthyStreak = 0
                 nextBitrate = (currentBitrate * 0.84f).toInt().coerceAtLeast(MIN_BITRATE)
-                if (nextBitrate <= 900_000 || tvDelay > 45) {
+                if (nextBitrate <= 850_000 || tvDelay > 45) {
                     nextDivider = 2
                 }
             }
-            qBytes < 12_000 && writeMs < 14 && rttMs < 52 && tvDelay < 25 && tvSkip == 0 -> {
+            qBytes < 14_000 && writeMs < 15 && rttMs < 55 && tvDelay < 30 && tvSkip == 0 -> {
                 healthyStreak++
                 if (healthyStreak >= 2) {
                     nextDivider = 1
                 }
+                val ceiling = maxOf(initialBitrateTarget, MAX_BITRATE)
                 if (healthyStreak >= 3 && nextDivider == 1) {
-                    nextBitrate = (currentBitrate + 200_000).coerceAtMost(MAX_BITRATE)
+                    nextBitrate = (currentBitrate + 180_000).coerceAtMost(ceiling)
                 }
             }
             else -> {
                 healthyStreak = 0
             }
         }
-
         videoSwapDivider = nextDivider
         if (abs(nextBitrate - currentBitrate) >= 50_000) {
             currentBitrate = nextBitrate
@@ -854,6 +900,66 @@ class ConsoleMirrorHostService : Service() {
         sendStateInfoToTv()
     }
 
+    private fun startReverseUdpInputThread() {
+        reverseUdpThread = Thread {
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    soTimeout = 400
+                    bind(InetSocketAddress(TvProjectionProtocol.UDP_REVERSE_INPUT_PORT))
+                }
+                reverseUdpSocket = sock
+                val buf = ByteArray(64)
+                val packet = DatagramPacket(buf, buf.size)
+                while (streaming.get()) {
+                    try {
+                        sock.receive(packet)
+                        if (packet.length < 3) continue
+                        if (buf[0] != TvProjectionProtocol.REVERSE_UDP_MAGIC_0 ||
+                            buf[1] != TvProjectionProtocol.REVERSE_UDP_MAGIC_1
+                        ) continue
+                        val bb = ByteBuffer.wrap(buf, 2, packet.length - 2)
+                        val cmd = bb.get()
+                        when (cmd) {
+                            TvProjectionProtocol.CMD_REMOTE_KEY -> {
+                                if (bb.remaining() < 6) continue
+                                val action = bb.get().toInt()
+                                val keyCode = bb.getInt()
+                                val port = bb.get().toInt().coerceIn(0, 1)
+                                if (showMenuUi || !gameLoaded || gamePaused) {
+                                    remoteListener?.onRemoteMenuKey(action, keyCode)
+                                } else {
+                                    sendKeyEvent(action, keyCode, port)
+                                }
+                            }
+                            TvProjectionProtocol.CMD_REMOTE_MOTION -> {
+                                if (bb.remaining() < 13) continue
+                                val port = bb.get().toInt().coerceIn(0, 1)
+                                val source = bb.getInt()
+                                val x = bb.getFloat()
+                                val y = bb.getFloat()
+                                if (!showMenuUi && gameLoaded && !gamePaused) {
+                                    sendMotionEvent(source, x, y, port)
+                                }
+                            }
+                        }
+                    } catch (_: SocketTimeoutException) {
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { sock?.close() }
+                if (reverseUdpSocket === sock) reverseUdpSocket = null
+            }
+        }.apply {
+            name = "IgruxaMirrorUdpIn"
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
     private fun sendStateInfoToTv() {
         val out = outStream ?: return
         val st = _status.value
@@ -895,10 +1001,11 @@ class ConsoleMirrorHostService : Service() {
 
     private fun sendCodecConfigIfChanged(cfg: ByteArray) {
         if (cfg.isEmpty()) return
+        val lowLatCfg = H264LowLatencySps.patchAnnexBConfig(cfg)
         val prev = lastConfigSent
-        if (prev != null && prev.contentEquals(cfg)) return
-        lastConfigSent = cfg
-        enqueuePacket(TvProjectionProtocol.PKT_VIDEO_CONFIG, 0, 0L, cfg, cfg.size)
+        if (prev != null && prev.contentEquals(lowLatCfg)) return
+        lastConfigSent = lowLatCfg
+        enqueuePacket(TvProjectionProtocol.PKT_VIDEO_CONFIG, 0, 0L, lowLatCfg, lowLatCfg.size)
     }
 
     private fun enqueuePacket(type: Byte, flags: Int, ptsUs: Long, data: ByteArray, length: Int) {
@@ -907,6 +1014,16 @@ class ConsoleMirrorHostService : Service() {
             if (pendingAudioPackets.get() >= 5) return
             pendingAudioPackets.incrementAndGet()
         } else if (type == TvProjectionProtocol.PKT_VIDEO_FRAME) {
+            val isKey = (flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+            if (isKey) {
+                dropDeltaUntilKeyframe = false
+            } else if (dropDeltaUntilKeyframe) {
+                return
+            } else if (pendingVideoBytes.get() > 90_000) {
+                dropDeltaUntilKeyframe = true
+                requestSyncFrame()
+                return
+            }
             pendingVideoBytes.addAndGet(length)
         }
         txQueue.offer(OutboundPacket(type, flags, ptsUs, data, length))
@@ -945,7 +1062,7 @@ class ConsoleMirrorHostService : Service() {
         }
     }
 
-    private fun startUnifiedGlThread(initialRom: RomEntry?, hasAudio: Boolean) {
+    private fun startUnifiedGlThread(initialRom: RomEntry?, hasAudio: Boolean, myEpoch: Long) {
         glThread = Thread({
             try {
                 val glesVersion = RetroHostHelper.getGlesVersion(this@ConsoleMirrorHostService)
@@ -960,53 +1077,62 @@ class ConsoleMirrorHostService : Service() {
                 }
 
                 val gameFrameNs = 16_683_350L
-                val menuFrameNs = 40_000_000L // ~25 FPS crisp menu mirror
+                val menuFrameNs = 16_683_350L // ~60 FPS snappy menu mirror
                 var nextFrameAtNs = System.nanoTime()
                 var frameIndex = 0L
 
-                while (streaming.get()) {
+                while (streaming.get() && myEpoch == sessionEpoch.get()) {
                     while (true) {
                         val task = controlQueue.poll() ?: break
                         runCatching { task.run() }
                     }
-
                     val activeView = callbackView
                     val renderingMenu = showMenuUi || !gameLoaded || gamePaused || activeView == null
-
                     if (renderingMenu) {
                         drawMenuQuadOnGlThread()
                         val ptsNs = System.nanoTime()
                         EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
                         EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                         menuFrameDirty = false
-
                         val deadlineNs = ptsNs + menuFrameNs
-                        while (streaming.get() && System.nanoTime() < deadlineNs && !menuFrameDirty) {
+                        while (streaming.get() && myEpoch == sessionEpoch.get() && System.nanoTime() < deadlineNs && !menuFrameDirty) {
                             while (true) {
                                 val task = controlQueue.poll() ?: break
                                 runCatching { task.run() }
                             }
-                            if (showMenuUi.not() && gameLoaded && !gamePaused && callbackView != null) break
-                            Thread.sleep(6L)
+                            if (!showMenuUi && gameLoaded && !gamePaused && callbackView != null) break
+                            synchronized(controlSignal) {
+                                if (controlQueue.isEmpty() && !menuFrameDirty && streaming.get()) {
+                                    controlSignal.wait(6L)
+                                }
+                            }
                         }
                         nextFrameAtNs = System.nanoTime()
                     } else {
                         GLES20.glViewport(0, 0, streamW, streamH)
                         LibretroDroid.step(activeView!!)
-
+                        // Drain any button presses that arrived during core step immediately
+                        while (true) {
+                            val task = controlQueue.poll() ?: break
+                            runCatching { task.run() }
+                        }
                         val divider = videoSwapDivider.coerceIn(1, 3)
-                        val networkBusy = pendingVideoBytes.get() > 110_000
+                        val networkBusy = pendingVideoBytes.get() > 26_000
                         if ((frameIndex % divider == 0L) && !networkBusy) {
                             val ptsNs = System.nanoTime()
                             EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsNs)
                             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                         }
                         frameIndex++
-
                         nextFrameAtNs += gameFrameNs
                         val sleepNs = nextFrameAtNs - System.nanoTime()
                         if (sleepNs > 1_000_000L) {
-                            Thread.sleep(sleepNs / 1_000_000L, (sleepNs % 1_000_000L).toInt())
+                            val ms = (sleepNs / 1_000_000L).coerceAtMost(18L)
+                            synchronized(controlSignal) {
+                                if (controlQueue.isEmpty() && streaming.get()) {
+                                    controlSignal.wait(ms)
+                                }
+                            }
                         } else if (sleepNs < -gameFrameNs * 4L) {
                             nextFrameAtNs = System.nanoTime()
                         }
@@ -1019,7 +1145,7 @@ class ConsoleMirrorHostService : Service() {
                 }
                 unloadActiveGameOnGlThread()
             } catch (t: Throwable) {
-                if (streaming.get()) {
+                if (streaming.get() && myEpoch == sessionEpoch.get()) {
                     val msg = t.message ?: "Ошибка эмуляции ${activeSystem.badge}"
                     _status.value = _status.value.copy(
                         running = false,
@@ -1029,7 +1155,7 @@ class ConsoleMirrorHostService : Service() {
                     remoteListener?.onMirrorDisconnected(msg)
                 }
             } finally {
-                cleanupResources()
+                cleanupResources(myEpoch)
             }
         }, "GLThread-IgruxaMirror") // MUST start with "GLThread" for GLRetroView.runOnEmulationThread
         glThread?.priority = Thread.MAX_PRIORITY
@@ -1084,16 +1210,21 @@ class ConsoleMirrorHostService : Service() {
         activeSystem = rom.system
         menuTitle = rom.title
 
-        LibretroDroid.loadGameFromPath(rom.filePath)
-        data.saveRAMState?.let {
-            LibretroDroid.unserializeSRAM(it)
-            data.saveRAMState = null
-        }
-        LibretroDroid.onSurfaceCreated()
-        LibretroDroid.onSurfaceChanged(streamW, streamH)
+        try {
+            LibretroDroid.loadGameFromPath(rom.filePath)
+            data.saveRAMState?.let {
+                LibretroDroid.unserializeSRAM(it)
+                data.saveRAMState = null
+            }
+            LibretroDroid.onSurfaceCreated()
+            LibretroDroid.onSurfaceChanged(streamW, streamH)
 
-        applyControllerTypeOnGlThread(rom.system)
-        LibretroDroid.resume()
+            applyControllerTypeOnGlThread(rom.system)
+            LibretroDroid.resume()
+        } catch (t: Throwable) {
+            unloadActiveGameOnGlThread()
+            throw t
+        }
 
         val discs = if (rom.system == ConsoleSystem.PS1) {
             runCatching { LibretroDroid.availableDisks() }.getOrDefault(1).coerceAtLeast(1)
@@ -1128,15 +1259,15 @@ class ConsoleMirrorHostService : Service() {
 
     private fun unloadActiveGameOnGlThread() {
         val oldView = callbackView
-        val oldOwner = callbackOwner
         if (oldView == null && !gameLoaded) return
-
         saveSramBlockingOnGlThread()
         runCatching { LibretroDroid.pause() }
         if (oldView != null) {
+            // GLRetroView.onDestroy() calls LibretroDroid.destroy() internally; calling both double-frees native state
             runCatching { oldView.onDestroy() }
+        } else {
+            runCatching { LibretroDroid.destroy() }
         }
-        runCatching { LibretroDroid.destroy() }
         callbackView = null
         callbackOwner = null
         callbackRegistry = null
@@ -1213,6 +1344,8 @@ class ConsoleMirrorHostService : Service() {
             runCatching { GLES30.glBindVertexArray(0) }
         }
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDisable(GLES20.GL_STENCIL_TEST)
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
@@ -1280,6 +1413,10 @@ class ConsoleMirrorHostService : Service() {
                 LibretroDroid.setControllerType(0, t)
                 LibretroDroid.setControllerType(1, t)
             }
+            ConsoleSystem.PS2 -> {
+                LibretroDroid.setControllerType(0, 1)
+                LibretroDroid.setControllerType(1, 1)
+            }
             ConsoleSystem.NES -> Unit
         }
     }
@@ -1344,6 +1481,7 @@ class ConsoleMirrorHostService : Service() {
         eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, chosenConfig, surface, intArrayOf(EGL14.EGL_NONE), 0)
         if (eglSurface == EGL14.EGL_NO_SURFACE) error("eglCreateWindowSurface failed")
         if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) error("eglMakeCurrent failed")
+        runCatching { EGL14.eglSwapInterval(eglDisplay, 0) }
     }
 
     private fun saveSramBlockingOnGlThread() {
@@ -1375,6 +1513,7 @@ class ConsoleMirrorHostService : Service() {
             }
             menuFrameDirty = true
         }
+        synchronized(controlSignal) { controlSignal.notifyAll() }
     }
 
     fun updateMenuContext(system: ConsoleSystem, title: String, inMenu: Boolean) {
@@ -1454,11 +1593,13 @@ class ConsoleMirrorHostService : Service() {
     fun sendKeyEvent(action: Int, keyCode: Int, port: Int = 0) {
         if (!gameLoaded || gamePaused || showMenuUi) return
         controlQueue.offer(Runnable { LibretroDroid.onKeyEvent(port, action, keyCode) })
+        synchronized(controlSignal) { controlSignal.notify() }
     }
 
     fun sendMotionEvent(source: Int, xAxis: Float, yAxis: Float, port: Int = 0) {
         if (!gameLoaded || gamePaused || showMenuUi) return
         controlQueue.offer(Runnable { LibretroDroid.onMotionEvent(port, source, xAxis, yAxis) })
+        synchronized(controlSignal) { controlSignal.notify() }
     }
 
     fun toggleDualShockMode(): Boolean {
@@ -1549,10 +1690,12 @@ class ConsoleMirrorHostService : Service() {
     }
 
     fun stopMirrorAndDisconnect() {
+        val epoch = sessionEpoch.get()
         if (!streaming.getAndSet(false)) {
-            cleanupResources()
+            cleanupResources(epoch)
             return
         }
+        synchronized(controlSignal) { controlSignal.notifyAll() }
         val latch = CountDownLatch(1)
         controlQueue.offer(Runnable {
             saveSramBlockingOnGlThread()
@@ -1561,8 +1704,10 @@ class ConsoleMirrorHostService : Service() {
         Thread {
             runCatching { latch.await(600L, TimeUnit.MILLISECONDS) }
             runCatching { glThread?.join(900L) }
-            cleanupResources()
-            remoteListener?.onMirrorDisconnected(null)
+            cleanupResources(epoch)
+            if (epoch == sessionEpoch.get()) {
+                remoteListener?.onMirrorDisconnected(null)
+            }
         }.start()
     }
 
@@ -1570,8 +1715,11 @@ class ConsoleMirrorHostService : Service() {
         stopMirrorAndDisconnect()
     }
 
-    private fun cleanupResources() {
+    private fun cleanupResources(expectedEpoch: Long = sessionEpoch.get()) {
+        if (expectedEpoch != sessionEpoch.get()) return
         if (!cleaned.compareAndSet(false, true)) return
+        runCatching { reverseUdpSocket?.close() }
+        reverseUdpSocket = null
         streaming.set(false)
         gameLoaded = false
         gamePaused = false
@@ -1635,7 +1783,7 @@ class ConsoleMirrorHostService : Service() {
 
     override fun onDestroy() {
         activeHost = null
-        cleanupResources()
+        cleanupResources(sessionEpoch.get())
         super.onDestroy()
     }
 }

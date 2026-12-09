@@ -10,6 +10,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.system.Os
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -29,11 +30,13 @@ import com.garickbox.igruxa.rom.RomEntry
 import com.garickbox.igruxa.rom.RomRepository
 import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.GLRetroViewData
+import com.swordfish.libretrodroid.LibretroDroid
 import com.swordfish.libretrodroid.ShaderConfig
 import com.swordfish.libretrodroid.Variable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.abs
 
 enum class ShaderPreset(
@@ -120,6 +123,51 @@ enum class ShaderPreset(
     }
 }
 
+enum class TvStreamQuality(
+    val id: String,
+    val width: Int,
+    val height: Int,
+    val bitrateBps: Int,
+    val shortLabel: String,
+    val description: String
+) {
+    FAST_LOW_PING(
+        id = "fast",
+        width = 480,
+        height = 360,
+        bitrateBps = 850_000,
+        shortLabel = "480×360 (Мин. пинг)",
+        description = "Минимальная задержка и нагрузка на слабый Wi-Fi 2.4 ГГц (60 FPS)"
+    ),
+    BALANCED(
+        id = "balanced",
+        width = 640,
+        height = 480,
+        bitrateBps = 1_200_000,
+        shortLabel = "640×480 (Баланс)",
+        description = "Оптимально: чёткая картинка и низкий пинг 60 FPS"
+    ),
+    CRISP(
+        id = "crisp",
+        width = 800,
+        height = 600,
+        bitrateBps = 2_000_000,
+        shortLabel = "800×600 (Чёткий)",
+        description = "Повышенная чёткость (лучше 5 ГГц Wi-Fi или точка доступа)"
+    );
+
+    fun next(): TvStreamQuality = when (this) {
+        FAST_LOW_PING -> BALANCED
+        BALANCED -> CRISP
+        CRISP -> FAST_LOW_PING
+    }
+
+    companion object {
+        fun fromId(id: String?, fallback: TvStreamQuality = BALANCED): TvStreamQuality =
+            entries.firstOrNull { it.id == id } ?: fallback
+    }
+}
+
 enum class TvRenderScale(
     val id: String,
     val maxHeight: Int,
@@ -193,12 +241,34 @@ object RetroHostHelper {
                     Variable("pcsx_rearmed_show_bios_bootlogo", "disabled")
                 )
             }
+            ConsoleSystem.PS2 -> {
+                if (Build.SUPPORTED_64_BIT_ABIS.isEmpty()) {
+                    error("Эмуляция PS2 (Play!) работает только на 64-битных устройствах (arm64-v8a)")
+                }
+                if (getGlesVersion(context) < 3) {
+                    error("PS2 (Play!) требует OpenGL ES 3.0+, на устройстве только GLES 2.0")
+                }
+                if (!rom.fileExists()) {
+                    error("Файл образа PS2 не найден")
+                }
+                preparePlayDataEnv(context, repo)
+                arrayOf(
+                    Variable("igruxa_real_core", realCorePath),
+                    Variable("igruxa_upscale", "passthrough"),
+                    Variable("play_res_multi", "1x"),
+                    Variable("play_presentation_mode", "Fit Screen"),
+                    Variable("play_bilinear_filtering", "false")
+                )
+            }
         }
-
-        val resolvedCorePath = if (rom.system == ConsoleSystem.PS1) {
-            ConsoleSystem.PS1.coreSoName
+        val resolvedCorePath = when (rom.system) {
+            ConsoleSystem.PS1 -> ConsoleSystem.PS1.coreSoName
+            ConsoleSystem.NES, ConsoleSystem.SEGA_MD, ConsoleSystem.PS2 -> "libigruxa_upscale.so"
+        }
+        val safeShader = if (rom.system == ConsoleSystem.PS2 && (shaderPreset == ShaderPreset.CUT3 || shaderPreset == ShaderPreset.XBR3)) {
+            ShaderConfig.Sharp
         } else {
-            "libigruxa_upscale.so"
+            shaderPreset.toConfig()
         }
 
         return GLRetroViewData(context).apply {
@@ -206,12 +276,19 @@ object RetroHostHelper {
             gameFilePath = rom.filePath
             systemDirectory = repo.getSystemDirectory().absolutePath
             savesDirectory = repo.getSavesDirectory().absolutePath
-            saveRAMState = savedSram
-            shader = shaderPreset.toConfig()
+            saveRAMState = if (rom.system == ConsoleSystem.PS2) null else savedSram
+            shader = safeShader
             this.variables = variables
             preferLowLatencyAudio = true
             rumbleEventsEnabled = rumbleEnabled && rom.system == ConsoleSystem.PS1
         }
+    }
+
+    fun formatRetroErrorCode(errorCode: Int, system: ConsoleSystem): String = when (errorCode) {
+        LibretroDroid.ERROR_LOAD_LIBRARY -> "Не удалось загрузить ядро ${system.badge}"
+        LibretroDroid.ERROR_LOAD_GAME -> "Не удалось открыть образ игры ${system.badge} (проверь формат .iso / .chd)"
+        LibretroDroid.ERROR_GL_NOT_COMPATIBLE -> "${system.badge}: несовместимый OpenGL ES на устройстве"
+        else -> "Сбой запуска игры ${system.badge} (код $errorCode)"
     }
 
     fun createRetroView(
@@ -221,7 +298,8 @@ object RetroHostHelper {
         shaderPreset: ShaderPreset,
         sixButtonSega: Boolean,
         dualShockMode: Boolean,
-        scope: CoroutineScope
+        scope: CoroutineScope,
+        onCoreError: ((String) -> Unit)? = null
     ): GLRetroView {
         val data = buildRetroViewData(
             context = context,
@@ -237,6 +315,13 @@ object RetroHostHelper {
             retroView.getGLRetroEvents().collectLatest { evt ->
                 if (evt is GLRetroView.GLRetroEvents.SurfaceCreated) {
                     applyControllerMode(retroView, rom.system, sixButtonSega, dualShockMode)
+                }
+            }
+        }
+        if (onCoreError != null) {
+            scope.launch {
+                retroView.getGLRetroErrors().collectLatest { code ->
+                    onCoreError(formatRetroErrorCode(code, rom.system))
                 }
             }
         }
@@ -262,6 +347,14 @@ object RetroHostHelper {
         return retroView
     }
 
+    private fun preparePlayDataEnv(context: Context, repo: RomRepository) {
+        val playRoot = File(context.filesDir, "play_env").apply { mkdirs() }
+        File(playRoot, "Play Data Files").mkdirs()
+        File(repo.getSystemDirectory(), "Play Data Files").mkdirs()
+        File(repo.getSavesDirectory(), "Play!").mkdirs()
+        runCatching { Os.setenv("EXTERNAL_STORAGE", playRoot.absolutePath, true) }
+    }
+
     fun applyControllerMode(
         retroView: GLRetroView?,
         system: ConsoleSystem,
@@ -281,6 +374,10 @@ object RetroHostHelper {
                     rv.setControllerType(0, t)
                     rv.setControllerType(1, t)
                 }
+                ConsoleSystem.PS2 -> {
+                    rv.setControllerType(0, 1)
+                    rv.setControllerType(1, 1)
+                }
                 ConsoleSystem.NES -> {
                     rv.setControllerType(0, 1)
                     rv.setControllerType(1, 1)
@@ -296,18 +393,22 @@ object RetroHostHelper {
     ) {
         val rv = retroView ?: return
         runCatching {
-            if (system == ConsoleSystem.PS1) {
-                rv.updateVariables(
-                    Variable(
-                        "pcsx_rearmed_neon_enhancement_enable",
-                        if (preset.ps1Neon2x) "enabled" else "disabled"
+            when (system) {
+                ConsoleSystem.PS1 -> {
+                    rv.updateVariables(
+                        Variable(
+                            "pcsx_rearmed_neon_enhancement_enable",
+                            if (preset.ps1Neon2x) "enabled" else "disabled"
+                        )
                     )
-                )
-            } else {
-                rv.updateVariables(Variable("igruxa_upscale", preset.cpuUpscaleVar))
+                }
+                ConsoleSystem.PS2 -> Unit
+                ConsoleSystem.NES, ConsoleSystem.SEGA_MD -> {
+                    rv.updateVariables(Variable("igruxa_upscale", preset.cpuUpscaleVar))
+                }
             }
         }
-        rv.shader = preset.toConfig()
+        rv.shader = if (system == ConsoleSystem.PS2 && (preset == ShaderPreset.CUT3 || preset == ShaderPreset.XBR3)) ShaderConfig.Sharp else preset.toConfig()
     }
 
     fun applyAspectBounds(
@@ -451,6 +552,30 @@ object RetroHostHelper {
 
     private val triggerL2Pressed = BooleanArray(2)
     private val triggerR2Pressed = BooleanArray(2)
+    private val prevDpadX = FloatArray(2) { Float.NaN }
+    private val prevDpadY = FloatArray(2) { Float.NaN }
+    private val prevLeftX = FloatArray(2) { Float.NaN }
+    private val prevLeftY = FloatArray(2) { Float.NaN }
+    private val prevRightX = FloatArray(2) { Float.NaN }
+    private val prevRightY = FloatArray(2) { Float.NaN }
+
+    private fun shouldEmitMotion(prevArrX: FloatArray, prevArrY: FloatArray, port: Int, x: Float, y: Float): Boolean {
+        if (port !in 0..1) return true
+        val px = prevArrX[port]
+        val py = prevArrY[port]
+        if (px.isNaN() || py.isNaN()) {
+            prevArrX[port] = x
+            prevArrY[port] = y
+            return true
+        }
+        val toZero = (x == 0f && px != 0f) || (y == 0f && py != 0f)
+        val changed = toZero || abs(x - px) >= 0.03f || abs(y - py) >= 0.03f
+        if (changed) {
+            prevArrX[port] = x
+            prevArrY[port] = y
+        }
+        return changed
+    }
 
     fun handleHardwareKey(
         context: Context,
@@ -557,12 +682,18 @@ object RetroHostHelper {
         val rx = deadzone(event.getAxisValue(MotionEvent.AXIS_Z), 0.14f)
         val ry = deadzone(event.getAxisValue(MotionEvent.AXIS_RZ), 0.14f)
 
-        if (system == ConsoleSystem.PS1 && dualShockMode) {
+        if ((system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) && dualShockMode) {
             val dx = when { hatX < -0.35f -> -1f; hatX > 0.35f -> 1f; else -> 0f }
             val dy = when { hatY < -0.35f -> -1f; hatY > 0.35f -> 1f; else -> 0f }
-            onMotion(GLRetroView.MOTION_SOURCE_DPAD, dx, dy, port)
-            onMotion(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, lx, ly, port)
-            onMotion(GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, rx, ry, port)
+            if (shouldEmitMotion(prevDpadX, prevDpadY, port, dx, dy)) {
+                onMotion(GLRetroView.MOTION_SOURCE_DPAD, dx, dy, port)
+            }
+            if (shouldEmitMotion(prevLeftX, prevLeftY, port, lx, ly)) {
+                onMotion(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, lx, ly, port)
+            }
+            if (shouldEmitMotion(prevRightX, prevRightY, port, rx, ry)) {
+                onMotion(GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, rx, ry, port)
+            }
         } else {
             val fx = when {
                 abs(hatX) > 0.35f -> hatX
@@ -584,7 +715,9 @@ object RetroHostHelper {
                 fy > 0.35f -> 1f
                 else -> 0f
             }
-            onMotion(GLRetroView.MOTION_SOURCE_DPAD, finalX, finalY, port)
+            if (shouldEmitMotion(prevDpadX, prevDpadY, port, finalX, finalY)) {
+                onMotion(GLRetroView.MOTION_SOURCE_DPAD, finalX, finalY, port)
+            }
         }
 
         val l2Val = maxOf(
@@ -765,8 +898,10 @@ object RetroHostHelper {
         val h = (dm.heightPixels * 0.84f).toInt().coerceAtMost(UiKit.dp(context, 580))
         dialog.window?.setLayout(w, h)
         dialog.setOnDismissListener { onDismiss?.invoke() }
-        dialog.show()
-        targetFocusView?.let { v -> v.post { v.requestFocus() } }
+        if ((context as? Activity)?.let { it.isFinishing || it.isDestroyed } == true) return
+        runCatching { dialog.show() }.onSuccess {
+            targetFocusView?.let { v -> v.post { v.requestFocus() } }
+        }
     }
 
     fun showShaderPickerDialog(

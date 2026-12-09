@@ -346,7 +346,7 @@ class TvMirrorControllerActivity : AppCompatActivity() {
     private fun mountGamepadForSystem(system: ConsoleSystem) {
         padHolder.removeAllViews()
         val hapticsLvl = getSharedPreferences("igruxa_prefs", MODE_PRIVATE).getInt("haptics_level", 2).coerceIn(0, 3)
-        if (system == ConsoleSystem.PS1) {
+        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
             classicPad = null
             ps1Pad = Ps1MultiTouchGamepadView(this).apply {
                 hapticsLevel = hapticsLvl

@@ -3,6 +3,7 @@ package com.garickbox.igruxa.rom
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.garickbox.igruxa.core.BiosManager
@@ -15,6 +16,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipFile
@@ -57,6 +61,158 @@ class RomRepository(private val context: Context) {
 
     fun getSramFile(romId: String): File = File(savesDir, "$romId.sram")
     fun getStateFile(romId: String, slot: Int): File = File(statesDir, "${romId}_slot$slot.state")
+
+    fun availableStorageBytes(): Long = runCatching {
+        val st = StatFs(romsDir.absolutePath)
+        st.availableBytes
+    }.getOrDefault(Long.MAX_VALUE)
+
+    fun checkFreeSpaceForBytes(requiredBytes: Long) {
+        if (requiredBytes <= 0L) return
+        val avail = availableStorageBytes()
+        if (avail < requiredBytes) {
+            error("Недостаточно памяти: нужно ~${formatBytes(requiredBytes)}, свободно ${formatBytes(avail)}")
+        }
+    }
+
+    private enum class HeaderKind {
+        HTML_OR_TEXT,
+        ARCHIVE_RAR,
+        ARCHIVE_7Z,
+        ARCHIVE_GZIP,
+        ZIP,
+        CHD,
+        CSO,
+        ISZ,
+        ELF,
+        ISO9660_DISC,
+        UDF_DISC,
+        NES,
+        SEGA_MD,
+        UNKNOWN
+    }
+
+    private fun sniffHeaderKind(head: ByteArray, len: Int): HeaderKind {
+        if (len <= 0) return HeaderKind.UNKNOWN
+        if (len >= 8 &&
+            head[0] == 'M'.code.toByte() && head[1] == 'C'.code.toByte() &&
+            head[2] == 'o'.code.toByte() && head[3] == 'm'.code.toByte() &&
+            head[4] == 'p'.code.toByte() && head[5] == 'r'.code.toByte() &&
+            head[6] == 'H'.code.toByte() && head[7] == 'D'.code.toByte()
+        ) return HeaderKind.CHD
+
+        if (len >= 4) {
+            if (head[0] == 'C'.code.toByte() && head[1] == 'I'.code.toByte() &&
+                head[2] == 'S'.code.toByte() && head[3] == 'O'.code.toByte()
+            ) return HeaderKind.CSO
+            if (head[0] == 'I'.code.toByte() && head[1] == 's'.code.toByte() &&
+                head[2] == 'Z'.code.toByte() && head[3] == '!'.code.toByte()
+            ) return HeaderKind.ISZ
+            if (head[0] == 0x7F.toByte() && head[1] == 'E'.code.toByte() &&
+                head[2] == 'L'.code.toByte() && head[3] == 'F'.code.toByte()
+            ) return HeaderKind.ELF
+            if (head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() &&
+                ((head[2] == 0x03.toByte() && head[3] == 0x04.toByte()) ||
+                    (head[2] == 0x05.toByte() && head[3] == 0x06.toByte()))
+            ) return HeaderKind.ZIP
+            if (head[0] == 'R'.code.toByte() && head[1] == 'a'.code.toByte() &&
+                head[2] == 'r'.code.toByte() && head[3] == '!'.code.toByte()
+            ) return HeaderKind.ARCHIVE_RAR
+            if (head[0] == 'N'.code.toByte() && head[1] == 'E'.code.toByte() &&
+                head[2] == 'S'.code.toByte() && head[3] == 0x1A.toByte()
+            ) return HeaderKind.NES
+        }
+        if (len >= 6 &&
+            head[0] == '7'.code.toByte() && head[1] == 'z'.code.toByte() &&
+            head[2] == 0xBC.toByte() && head[3] == 0xAF.toByte() &&
+            head[4] == 0x27.toByte() && head[5] == 0x1C.toByte()
+        ) return HeaderKind.ARCHIVE_7Z
+
+        if (len >= 2 && head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()) {
+            return HeaderKind.ARCHIVE_GZIP
+        }
+
+        if (matchesAsciiAt(head, len, 0x8001, "CD001") ||
+            matchesAsciiAt(head, len, 0x9319, "CD001")
+        ) return HeaderKind.ISO9660_DISC
+
+        if (matchesAsciiAt(head, len, 0x8001, "BEA01") ||
+            matchesAsciiAt(head, len, 0x8801, "NSR02") ||
+            matchesAsciiAt(head, len, 0x8801, "NSR03") ||
+            matchesAsciiAt(head, len, 0x9001, "NSR02") ||
+            matchesAsciiAt(head, len, 0x9001, "NSR03")
+        ) return HeaderKind.UDF_DISC
+
+        if (len >= 0x104 && matchesAsciiAt(head, len, 0x100, "SEGA")) {
+            return HeaderKind.SEGA_MD
+        }
+
+        val prefixText = String(head, 0, minOf(len, 256), Charsets.UTF_8).trimStart().lowercase()
+        if (prefixText.startsWith("<!doctype") ||
+            prefixText.startsWith("<html") ||
+            prefixText.startsWith("<?xml") ||
+            prefixText.startsWith("<error")
+        ) {
+            return HeaderKind.HTML_OR_TEXT
+        }
+        return HeaderKind.UNKNOWN
+    }
+
+    private fun matchesAsciiAt(buf: ByteArray, len: Int, offset: Int, ascii: String): Boolean {
+        if (offset < 0 || offset + ascii.length > len) return false
+        for (i in ascii.indices) {
+            if (buf[offset + i].toInt().toChar() != ascii[i]) return false
+        }
+        return true
+    }
+
+    private fun rejectInvalidHeaderOrArchive(kind: HeaderKind) {
+        when (kind) {
+            HeaderKind.HTML_OR_TEXT -> error("Файл является HTML-страницей сайта, а не образом игры. Скачай прямой .iso / .chd / .zip файл.")
+            HeaderKind.ARCHIVE_RAR -> error("Формат .rar не поддерживается напрямую — сначала распакуй архив в .iso или .chd")
+            HeaderKind.ARCHIVE_7Z -> error("Формат .7z не поддерживается напрямую — сначала распакуй архив в .iso или .chd")
+            HeaderKind.ARCHIVE_GZIP -> error("Сжатый .gz файл сначала нужно распаковать в .iso или .chd")
+            else -> Unit
+        }
+    }
+
+    private fun normalizeDiscFileName(rawName: String, kind: HeaderKind): String {
+        val safe = sanitizeFileName(rawName)
+        val ext = safe.substringAfterLast('.', "").lowercase()
+        val detectedExt = when (kind) {
+            HeaderKind.CHD -> "chd"
+            HeaderKind.CSO -> "cso"
+            HeaderKind.ISZ -> "isz"
+            HeaderKind.ELF -> "elf"
+            HeaderKind.ZIP -> "zip"
+            HeaderKind.ISO9660_DISC, HeaderKind.UDF_DISC -> "iso"
+            else -> null
+        } ?: return safe
+        val supportedDisc = ext in setOf("iso", "chd", "cso", "isz", "elf", "zip", "cue", "bin", "img", "pbp", "ccd", "m3u")
+        if (supportedDisc && !(ext == "bin" && detectedExt == "iso") && !(ext == "bin" && detectedExt == "chd")) {
+            return safe
+        }
+        val stem = if (ext.isNotEmpty() && ext.length <= 8) safe.substringBeforeLast('.') else safe
+        return "$stem.$detectedExt"
+    }
+
+    private fun readUpTo(input: InputStream, maxBytes: Int): Pair<ByteArray, Int> {
+        val buf = ByteArray(maxBytes)
+        var total = 0
+        while (total < maxBytes) {
+            val n = input.read(buf, total, maxBytes - total)
+            if (n <= 0) break
+            total += n
+        }
+        return buf to total
+    }
+
+    private fun moveOrCopyFile(src: File, dest: File) {
+        if (src.absolutePath == dest.absolutePath) return
+        if (dest.exists()) dest.delete()
+        if (src.renameTo(dest)) return
+        src.copyTo(dest, overwrite = true)
+    }
 
     @Synchronized
     fun listRoms(): List<RomEntry> {
@@ -106,7 +262,7 @@ class RomRepository(private val context: Context) {
         val victim = current.firstOrNull { it.id == romId }
         if (victim != null) {
             val ps1SubDir = if (victim.dirPath.isNotBlank()) File(victim.dirPath) else null
-            if (victim.system == ConsoleSystem.PS1 &&
+            if ((victim.system == ConsoleSystem.PS1 || victim.system == ConsoleSystem.PS2) &&
                 ps1SubDir != null &&
                 ps1SubDir.exists() &&
                 ps1SubDir.canonicalPath != romsDir.canonicalPath &&
@@ -132,55 +288,7 @@ class RomRepository(private val context: Context) {
     }
 
     fun importFromViewUri(uri: Uri): Result<ViewImportOutcome> = runCatching {
-        val displayName = sanitizeFileName(resolveDisplayName(uri) ?: "game.bin")
-        val ext = displayName.substringAfterLast('.', "").lowercase()
-        val declaredSize = resolveSizeBytes(uri)
-
-        if (ext != "zip" && ext !in ConsoleSystem.PS1.extensions && ConsoleSystem.fromExtension(ext, declaredSize) == null) {
-            if (!((ext == "bin" || ext == "rom") && (declaredSize == 524288L || declaredSize == 4194304L))) {
-                error("Формат .$ext не поддерживается")
-            }
-        }
-
-        if (ext == "zip") {
-            val entries = importSingleUri(uri, hintSystem = null)
-            return@runCatching ViewImportOutcome.Games(entries)
-        }
-
-        if (ext in ConsoleSystem.PS1.extensions || (ext == "bin" && declaredSize > 8L * 1024L * 1024L)) {
-            val entries = importSingleUri(uri, hintSystem = ConsoleSystem.PS1)
-            return@runCatching ViewImportOutcome.Games(entries)
-        }
-
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("Не удалось прочитать файл")
-        if (bytes.isEmpty()) error("Файл пуст")
-
-        if ((ext == "bin" || ext == "rom") && (bytes.size == 524288 || bytes.size == 4194304)) {
-            if (BiosManager.inspectBiosBytes(bytes, displayName) != null) {
-                val installed = BiosManager.installBiosBytes(context, bytes, displayName).getOrThrow()
-                return@runCatching ViewImportOutcome.BiosInstalled(
-                    "Установлен BIOS: ${installed.canonicalName} (${installed.regionLabel})"
-                )
-            }
-        }
-
-        val system = ConsoleSystem.fromExtension(ext, bytes.size.toLong())
-            ?: error("Неподдерживаемый формат .$ext")
-        if (system == ConsoleSystem.PS1) {
-            val id = "ps1_" + UUID.randomUUID().toString().take(8)
-            val gameDir = File(romsDir, id).apply { mkdirs() }
-            val entry = try {
-                File(gameDir, displayName).writeBytes(bytes)
-                finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName)
-            } catch (t: Throwable) {
-                gameDir.deleteRecursively()
-                throw t
-            }
-            return@runCatching ViewImportOutcome.Games(listOf(entry))
-        }
-        val imported = persistCartridgeBatch(listOf(Triple(displayName, bytes, system)))
-        ViewImportOutcome.Games(imported)
+        importUriWithOutcome(uri, hintSystem = null, allowBiosInstall = true)
     }
 
     fun importBytes(fileName: String, bytes: ByteArray): Result<RomEntry> = runCatching {
@@ -203,13 +311,14 @@ class RomRepository(private val context: Context) {
         if (uris.isEmpty()) return emptyList()
         val names = uris.map { resolveDisplayName(it) ?: "game" }
         val looksLikePs1Set = hintSystem == ConsoleSystem.PS1 ||
+            hintSystem == ConsoleSystem.PS2 ||
             (uris.size > 1 && names.any { n ->
                 val ext = n.substringAfterLast('.', "").lowercase()
-                ext in setOf("cue", "ccd", "m3u", "chd", "pbp", "iso", "img")
+                ext in setOf("cue", "ccd", "m3u", "chd", "pbp", "iso", "img", "cso", "isz", "elf")
             })
-
         if (looksLikePs1Set) {
-            val id = "ps1_" + UUID.randomUUID().toString().take(8)
+            val idPrefix = if (hintSystem == ConsoleSystem.PS2) "ps2_" else "ps1_"
+            val id = idPrefix + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
             try {
                 for (uri in uris) {
@@ -224,7 +333,7 @@ class RomRepository(private val context: Context) {
                         }
                     } ?: error("Не удалось открыть $name")
                 }
-                val entry = finalizePs1Directory(id, gameDir, null, cleanTitle(names.first()))
+                val entry = finalizePs1Directory(id, gameDir, null, cleanTitle(names.first()), hintSystem)
                 return listOf(entry)
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
@@ -242,65 +351,193 @@ class RomRepository(private val context: Context) {
     }
 
     private fun importSingleUri(uri: Uri, hintSystem: ConsoleSystem? = null): List<RomEntry> {
-        val displayName = sanitizeFileName(resolveDisplayName(uri) ?: "game.nes")
-        val ext = displayName.substringAfterLast('.', "").lowercase()
-
-        if (ext == "zip") {
-            val tmpZip = File(context.cacheDir, "imp_${System.currentTimeMillis()}.zip")
-            try {
-                context.contentResolver.openInputStream(uri)?.use { inp ->
-                    FileOutputStream(tmpZip).use { out -> inp.copyTo(out, 65536) }
-                } ?: error("Не удалось прочитать архив")
-                return importFromFile(displayName, tmpZip, hintSystem = hintSystem).getOrThrow()
-            } finally {
-                tmpZip.delete()
-            }
+        return when (val res = importUriWithOutcome(uri, hintSystem, allowBiosInstall = false)) {
+            is ViewImportOutcome.Games -> res.entries
+            is ViewImportOutcome.BiosInstalled -> error(res.message)
         }
+    }
 
+    private fun importUriWithOutcome(
+        uri: Uri,
+        hintSystem: ConsoleSystem?,
+        allowBiosInstall: Boolean
+    ): ViewImportOutcome {
+        val rawName = sanitizeFileName(resolveDisplayName(uri) ?: "game.bin")
         val declaredSize = resolveSizeBytes(uri)
-        if (hintSystem == ConsoleSystem.PS1 ||
-            ext in ConsoleSystem.PS1.extensions ||
-            (ext == "bin" && declaredSize > 8L * 1024L * 1024L)
-        ) {
-            val id = "ps1_" + UUID.randomUUID().toString().take(8)
-            val gameDir = File(romsDir, id).apply { mkdirs() }
-            return try {
-                context.contentResolver.openInputStream(uri)?.use { inp ->
-                    FileOutputStream(File(gameDir, displayName)).use { out -> inp.copyTo(out, 65536) }
-                } ?: error("Не удалось прочитать файл PS1")
-                listOf(finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName))
-            } catch (t: Throwable) {
-                gameDir.deleteRecursively()
-                throw t
+        if (declaredSize > 0L) {
+            val needed = if (rawName.lowercase().endsWith(".zip")) {
+                declaredSize * 2L + 64L * 1024L * 1024L
+            } else {
+                declaredSize + 48L * 1024L * 1024L
             }
+            checkFreeSpaceForBytes(needed)
         }
 
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: error("Не удалось прочитать файл")
-        if (bytes.isEmpty()) error("Файл пуст")
+        context.contentResolver.openInputStream(uri)?.use { rawInp ->
+            val inp = BufferedInputStream(rawInp, 65536)
+            val (head, headLen) = readUpTo(inp, 65536)
+            if (headLen <= 0) error("Файл пуст")
 
-        // Auto-detect PS1 BIOS (.bin 512KB / 4MB)
-        if ((ext == "bin" || ext == "rom") && (bytes.size == 524288 || bytes.size == 4194304)) {
-            if (BiosManager.inspectBiosBytes(bytes, displayName) != null) {
-                BiosManager.installBiosBytes(context, bytes, displayName)
-                error("Файл определён как PS1 BIOS и установлен в System/BIOS")
-            }
-        }
+            val kind = sniffHeaderKind(head, headLen)
+            rejectInvalidHeaderOrArchive(kind)
 
-        val system = ConsoleSystem.fromExtension(ext, bytes.size.toLong())
-            ?: error("Неподдерживаемый формат .$ext")
-        if (system == ConsoleSystem.PS1) {
-            val id = "ps1_" + UUID.randomUUID().toString().take(8)
-            val gameDir = File(romsDir, id).apply { mkdirs() }
-            return try {
-                File(gameDir, displayName).writeBytes(bytes)
-                listOf(finalizePs1Directory(id, gameDir, cleanTitle(displayName), displayName))
-            } catch (t: Throwable) {
-                gameDir.deleteRecursively()
-                throw t
+            val effectiveName = normalizeDiscFileName(rawName, kind)
+            val ext = effectiveName.substringAfterLast('.', "").lowercase()
+            val extraByte = inp.read()
+
+            if (extraByte == -1) {
+                val exactBytes = if (headLen == head.size) head else head.copyOf(headLen)
+                if (ext == "zip" || kind == HeaderKind.ZIP) {
+                    val tmpZip = File(context.cacheDir, "imp_${System.currentTimeMillis()}.zip")
+                    try {
+                        tmpZip.writeBytes(exactBytes)
+                        return ViewImportOutcome.Games(importFromFile(effectiveName, tmpZip, hintSystem = hintSystem).getOrThrow())
+                    } finally {
+                        tmpZip.delete()
+                    }
+                }
+                val system = when {
+                    kind == HeaderKind.ELF -> ConsoleSystem.PS2
+                    kind == HeaderKind.NES -> ConsoleSystem.NES
+                    kind == HeaderKind.SEGA_MD -> ConsoleSystem.SEGA_MD
+                    else -> hintSystem ?: ConsoleSystem.fromExtension(ext, exactBytes.size.toLong())
+                } ?: error("Формат .$ext не поддерживается")
+
+                if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
+                    val idPrefix = if (system == ConsoleSystem.PS2) "ps2_" else "ps1_"
+                    val id = idPrefix + UUID.randomUUID().toString().take(8)
+                    val gameDir = File(romsDir, id).apply { mkdirs() }
+                    val entry = try {
+                        File(gameDir, effectiveName).writeBytes(exactBytes)
+                        finalizePs1Directory(id, gameDir, cleanTitle(effectiveName), effectiveName, system)
+                    } catch (t: Throwable) {
+                        gameDir.deleteRecursively()
+                        throw t
+                    }
+                    return ViewImportOutcome.Games(listOf(entry))
+                }
+                return ViewImportOutcome.Games(persistCartridgeBatch(listOf(Triple(effectiveName, exactBytes, system))))
             }
-        }
-        return persistCartridgeBatch(listOf(Triple(displayName, bytes, system)))
+
+            // Stream (> 64 KB) directly to disk — never read unbounded giant files into RAM!
+            if (ext == "zip" || kind == HeaderKind.ZIP) {
+                val tmpZip = File(context.cacheDir, "imp_${System.currentTimeMillis()}.zip")
+                try {
+                    FileOutputStream(tmpZip).use { out ->
+                        out.write(head, 0, headLen)
+                        out.write(extraByte)
+                        inp.copyTo(out, 131072)
+                    }
+                    return ViewImportOutcome.Games(importFromFile(effectiveName, tmpZip, hintSystem = hintSystem).getOrThrow())
+                } finally {
+                    tmpZip.delete()
+                }
+            }
+
+            val isDiscHeader = kind in setOf(
+                HeaderKind.ISO9660_DISC, HeaderKind.UDF_DISC, HeaderKind.CHD,
+                HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF
+            )
+            val isDiscLike = isDiscHeader ||
+                hintSystem == ConsoleSystem.PS1 ||
+                hintSystem == ConsoleSystem.PS2 ||
+                ext in ConsoleSystem.PS1.extensions ||
+                ext in ConsoleSystem.PS2.extensions ||
+                declaredSize > 8L * 1024L * 1024L
+
+            if (isDiscLike) {
+                val ps2Likely = hintSystem == ConsoleSystem.PS2 ||
+                    kind in setOf(HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF, HeaderKind.UDF_DISC) ||
+                    ext in setOf("cso", "isz", "elf") ||
+                    declaredSize > 760L * 1024L * 1024L
+                val idPrefix = if (ps2Likely) "ps2_" else "ps1_"
+                val id = idPrefix + UUID.randomUUID().toString().take(8)
+                val gameDir = File(romsDir, id).apply { mkdirs() }
+                val destFile = File(gameDir, effectiveName)
+                val entry = try {
+                    FileOutputStream(destFile).use { out ->
+                        out.write(head, 0, headLen)
+                        out.write(extraByte)
+                        inp.copyTo(out, 131072)
+                    }
+                    finalizePs1Directory(id, gameDir, cleanTitle(effectiveName), effectiveName, hintSystem)
+                } catch (t: Throwable) {
+                    gameDir.deleteRecursively()
+                    throw t
+                }
+                return ViewImportOutcome.Games(listOf(entry))
+            }
+
+            // Cartridge or BIOS stream capped safely at 32 MB; overflows promote cleanly to disk
+            val capBytes = 32 * 1024 * 1024
+            val baos = ByteArrayOutputStream(minOf(capBytes, (declaredSize.coerceAtLeast(131072L)).toInt()))
+            baos.write(head, 0, headLen)
+            baos.write(extraByte)
+            val buf = ByteArray(65536)
+            var overflowed = false
+            var tmpLargeFile: File? = null
+            var tmpLargeOut: FileOutputStream? = null
+            try {
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    if (!overflowed && baos.size() + n <= capBytes) {
+                        baos.write(buf, 0, n)
+                    } else {
+                        if (!overflowed) {
+                            overflowed = true
+                            tmpLargeFile = File(context.cacheDir, "big_${System.currentTimeMillis()}_$effectiveName")
+                            tmpLargeOut = FileOutputStream(tmpLargeFile).apply {
+                                write(baos.toByteArray())
+                            }
+                        }
+                        tmpLargeOut?.write(buf, 0, n)
+                    }
+                }
+            } finally {
+                runCatching { tmpLargeOut?.close() }
+            }
+
+            val large = tmpLargeFile
+            if (large != null) {
+                try {
+                    return ViewImportOutcome.Games(importFromFile(effectiveName, large, hintSystem = hintSystem).getOrThrow())
+                } finally {
+                    large.delete()
+                }
+            }
+
+            val bytes = baos.toByteArray()
+            if ((ext == "bin" || ext == "rom") && (bytes.size == 524288 || bytes.size == 4194304)) {
+                if (BiosManager.inspectBiosBytes(bytes, effectiveName) != null) {
+                    val installed = BiosManager.installBiosBytes(context, bytes, effectiveName).getOrThrow()
+                    val msg = "Установлен BIOS: ${installed.canonicalName} (${installed.regionLabel})"
+                    if (allowBiosInstall) return ViewImportOutcome.BiosInstalled(msg)
+                    error(msg)
+                }
+            }
+
+            val system = when {
+                kind == HeaderKind.NES -> ConsoleSystem.NES
+                kind == HeaderKind.SEGA_MD -> ConsoleSystem.SEGA_MD
+                else -> hintSystem ?: ConsoleSystem.fromExtension(ext, bytes.size.toLong())
+            } ?: error("Формат .$ext не поддерживается")
+
+            if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
+                val idPrefix = if (system == ConsoleSystem.PS2) "ps2_" else "ps1_"
+                val id = idPrefix + UUID.randomUUID().toString().take(8)
+                val gameDir = File(romsDir, id).apply { mkdirs() }
+                val entry = try {
+                    File(gameDir, effectiveName).writeBytes(bytes)
+                    finalizePs1Directory(id, gameDir, cleanTitle(effectiveName), effectiveName, system)
+                } catch (t: Throwable) {
+                    gameDir.deleteRecursively()
+                    throw t
+                }
+                return ViewImportOutcome.Games(listOf(entry))
+            }
+            return ViewImportOutcome.Games(persistCartridgeBatch(listOf(Triple(effectiveName, bytes, system))))
+        } ?: error("Не удалось открыть файл")
     }
 
     fun importFolderTree(treeUri: Uri): Int {
@@ -350,16 +587,23 @@ class RomRepository(private val context: Context) {
         hintSystem: ConsoleSystem? = null
     ): Result<List<RomEntry>> = runCatching {
         if (!file.exists() || file.length() == 0L) error("Пустой файл")
-        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val (head, headLen) = FileInputStream(file).use { readUpTo(it, 65536) }
+        val kind = sniffHeaderKind(head, headLen)
+        rejectInvalidHeaderOrArchive(kind)
 
-        if (ext == "zip") {
-            val isPs1Archive = hintSystem == ConsoleSystem.PS1 || zipLooksLikePs1(file)
+        val effectiveName = normalizeDiscFileName(fileName, kind)
+        val ext = effectiveName.substringAfterLast('.', "").lowercase()
+
+        if (ext == "zip" || kind == HeaderKind.ZIP) {
+            val isPs1Archive = hintSystem == ConsoleSystem.PS1 || hintSystem == ConsoleSystem.PS2 || zipLooksLikePs1(file)
             if (isPs1Archive) {
-                val id = "ps1_" + UUID.randomUUID().toString().take(8)
+                checkFreeSpaceForBytes(file.length() + 48L * 1024L * 1024L)
+                val idPrefix = if (hintSystem == ConsoleSystem.PS2) "ps2_" else "ps1_"
+                val id = idPrefix + UUID.randomUUID().toString().take(8)
                 val gameDir = File(romsDir, id).apply { mkdirs() }
                 return@runCatching try {
                     extractZipIntoDirectory(FileInputStream(file), gameDir)
-                    listOf(finalizePs1Directory(id, gameDir, preferredTitle, fileName))
+                    listOf(finalizePs1Directory(id, gameDir, preferredTitle, effectiveName, hintSystem))
                 } catch (t: Throwable) {
                     gameDir.deleteRecursively()
                     throw t
@@ -368,15 +612,27 @@ class RomRepository(private val context: Context) {
             return@runCatching extractCartridgesFromZipFile(file, preferredTitle)
         }
 
-        if (hintSystem == ConsoleSystem.PS1 ||
+        val isDiscHeader = kind in setOf(
+            HeaderKind.ISO9660_DISC, HeaderKind.UDF_DISC, HeaderKind.CHD,
+            HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF
+        )
+        if (isDiscHeader ||
+            hintSystem == ConsoleSystem.PS1 ||
+            hintSystem == ConsoleSystem.PS2 ||
             ext in ConsoleSystem.PS1.extensions ||
+            ext in ConsoleSystem.PS2.extensions ||
             (ext == "bin" && file.length() > 8L * 1024L * 1024L)
         ) {
-            val id = "ps1_" + UUID.randomUUID().toString().take(8)
+            val ps2Likely = hintSystem == ConsoleSystem.PS2 ||
+                kind in setOf(HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF, HeaderKind.UDF_DISC) ||
+                ext in setOf("cso", "isz", "elf") ||
+                file.length() > 760L * 1024L * 1024L
+            val idPrefix = if (ps2Likely) "ps2_" else "ps1_"
+            val id = idPrefix + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
             return@runCatching try {
-                file.copyTo(File(gameDir, sanitizeFileName(fileName)), overwrite = true)
-                listOf(finalizePs1Directory(id, gameDir, preferredTitle, fileName))
+                moveOrCopyFile(file, File(gameDir, effectiveName))
+                listOf(finalizePs1Directory(id, gameDir, preferredTitle, effectiveName, hintSystem))
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
                 throw t
@@ -386,7 +642,7 @@ class RomRepository(private val context: Context) {
         val system = hintSystem ?: ConsoleSystem.fromExtension(ext, file.length())
             ?: error("Неизвестное расширение ROM: .$ext")
         persistCartridgeBatch(
-            listOf(Triple(fileName, file.readBytes(), system)),
+            listOf(Triple(effectiveName, file.readBytes(), system)),
             preferredTitle = preferredTitle
         )
     }
@@ -413,7 +669,7 @@ class RomRepository(private val context: Context) {
             }
             names.any { (n, sz) ->
                 val ext = n.substringAfterLast('.', "")
-                ext in setOf("cue", "chd", "pbp", "iso", "img", "ccd", "m3u") ||
+                ext in setOf("cue", "chd", "pbp", "iso", "img", "ccd", "m3u", "cso", "isz", "elf") ||
                     (ext == "bin" && sz > 8L * 1024L * 1024L) ||
                     (ext == "bin" && sz == 524288L)
             }
@@ -462,15 +718,162 @@ class RomRepository(private val context: Context) {
         }
     }
 
+    private fun readChdLogicalBytes(file: File): Long {
+        if (file.length() < 40L) return 0L
+        return runCatching {
+            val hdr = ByteArray(40)
+            FileInputStream(file).use { if (it.read(hdr) < 40) return 0L }
+            if (!matchesAsciiAt(hdr, 40, 0, "MComprHD")) return 0L
+            val bb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+            val version = bb.getInt(12)
+            when (version) {
+                3, 4 -> bb.getLong(28)
+                5 -> bb.getLong(32)
+                else -> 0L
+            }
+        }.getOrDefault(0L)
+    }
+
+    private fun probeIsoForBoot2(file: File): Boolean? {
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                if (raf.length() < 0x8100L) return null
+                val pvd = ByteArray(2048)
+                raf.seek(0x8000L)
+                raf.readFully(pvd)
+                if (matchesAsciiAt(pvd, 2048, 1, "CD001") && (pvd[0].toInt() and 0xFF) == 1) {
+                    val bb = ByteBuffer.wrap(pvd).order(ByteOrder.LITTLE_ENDIAN)
+                    val rootLba = bb.getInt(156 + 2).toLong() and 0xFFFFFFFFL
+                    val rootLen = (bb.getInt(156 + 10).toLong() and 0xFFFFFFFFL).coerceIn(2048L, 131072L)
+                    if (rootLba > 0L && rootLba * 2048L + rootLen <= raf.length()) {
+                        val rootBuf = ByteArray(rootLen.toInt())
+                        raf.seek(rootLba * 2048L)
+                        raf.readFully(rootBuf)
+                        var off = 0
+                        while (off + 34 <= rootBuf.size) {
+                            val recLen = rootBuf[off].toInt() and 0xFF
+                            if (recLen == 0) {
+                                off = ((off / 2048) + 1) * 2048
+                                continue
+                            }
+                            if (off + recLen > rootBuf.size) break
+                            val nameLen = rootBuf[off + 32].toInt() and 0xFF
+                            if (nameLen > 0 && off + 33 + nameLen <= off + recLen) {
+                                val entryName = String(rootBuf, off + 33, nameLen, Charsets.ISO_8859_1)
+                                    .substringBefore(';').uppercase()
+                                if (entryName == "SYSTEM.CNF") {
+                                    val recBb = ByteBuffer.wrap(rootBuf, off, recLen).order(ByteOrder.LITTLE_ENDIAN)
+                                    val cnfLba = recBb.getInt(2).toLong() and 0xFFFFFFFFL
+                                    val cnfLen = (recBb.getInt(10).toLong() and 0xFFFFFFFFL).coerceIn(1L, 8192L)
+                                    if (cnfLba > 0L && cnfLba * 2048L + cnfLen <= raf.length()) {
+                                        val cnfBuf = ByteArray(cnfLen.toInt())
+                                        raf.seek(cnfLba * 2048L)
+                                        raf.readFully(cnfBuf)
+                                        val text = String(cnfBuf, Charsets.ISO_8859_1).uppercase()
+                                        if ("BOOT2" in text) return true
+                                        if ("BOOT" in text) return false
+                                    }
+                                }
+                            }
+                            off += recLen
+                        }
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun detectDiscSystem(files: List<File>, hintSystem: ConsoleSystem?): ConsoleSystem {
+        if (hintSystem == ConsoleSystem.PS2) return ConsoleSystem.PS2
+        if (hintSystem == ConsoleSystem.PS1) return ConsoleSystem.PS1
+        if (files.any { it.extension.lowercase() in setOf("cso", "isz", "elf") }) {
+            return ConsoleSystem.PS2
+        }
+        val chdFiles = files.filter { it.extension.equals("chd", ignoreCase = true) }
+        for (chd in chdFiles) {
+            if (readChdLogicalBytes(chd) > 820L * 1024L * 1024L) {
+                return ConsoleSystem.PS2
+            }
+        }
+        val probeFiles = files.filter { it.extension.lowercase() in setOf("iso", "bin", "img") }
+        for (f in probeFiles) {
+            if (f.extension.equals("iso", ignoreCase = true)) {
+                probeIsoForBoot2(f)?.let { isPs2 ->
+                    return if (isPs2) ConsoleSystem.PS2 else ConsoleSystem.PS1
+                }
+            }
+        }
+        val totalDiscBytes = files.sumOf { it.length() }
+        if (totalDiscBytes > 760L * 1024L * 1024L) {
+            return ConsoleSystem.PS2
+        }
+        val buf = ByteArray(131072)
+        for (f in probeFiles) {
+            val isPs2 = runCatching {
+                FileInputStream(f).use { inp ->
+                    var scanned = 0L
+                    var hit = false
+                    while (scanned < 4L * 1024L * 1024L) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        val chunk = String(buf, 0, n, Charsets.ISO_8859_1)
+                        if ("BOOT2" in chunk || "PLAYSTATION2" in chunk) {
+                            hit = true
+                            break
+                        }
+                        scanned += n
+                    }
+                    hit
+                }
+            }.getOrDefault(false)
+            if (isPs2) {
+                return ConsoleSystem.PS2
+            }
+        }
+        return ConsoleSystem.PS1
+    }
+
+    private fun validateDiscImageFile(bootFile: File, system: ConsoleSystem) {
+        if (!bootFile.exists() || bootFile.length() == 0L) {
+            error("Файл образа диска пуст")
+        }
+        val (head, headLen) = FileInputStream(bootFile).use { readUpTo(it, 65536) }
+        val kind = sniffHeaderKind(head, headLen)
+        rejectInvalidHeaderOrArchive(kind)
+
+        val ext = bootFile.extension.lowercase()
+        if (ext == "chd" && kind != HeaderKind.CHD) {
+            error("Файл .chd повреждён (отсутствует заголовок MComprHD)")
+        }
+        if (ext == "cso" && kind != HeaderKind.CSO) {
+            error("Файл .cso повреждён (отсутствует заголовок CISO)")
+        }
+        if (ext == "isz" && kind != HeaderKind.ISZ) {
+            error("Файл .isz повреждён (отсутствует заголовок IsZ!)")
+        }
+        if (ext == "elf" && kind != HeaderKind.ELF) {
+            error("Файл .elf повреждён (неверный заголовок ELF)")
+        }
+        if (system == ConsoleSystem.PS2 && ext == "iso") {
+            if (bootFile.length() < 64L * 1024L ||
+                (kind != HeaderKind.ISO9660_DISC && kind != HeaderKind.UDF_DISC)
+            ) {
+                error("Файл .iso не содержит файловую систему диска PS2 (ISO9660/UDF) — возможно, образ недокачан или повреждён")
+            }
+        }
+    }
+
     @Synchronized
     private fun finalizePs1Directory(
         id: String,
         gameDir: File,
         titleHint: String?,
-        archiveNameHint: String
+        archiveNameHint: String,
+        hintSystem: ConsoleSystem? = null
     ): RomEntry {
         val files = gameDir.listFiles()?.filter { it.isFile }.orEmpty()
-        if (files.isEmpty()) error("Внутри архива нет файлов игры PS1")
+        if (files.isEmpty()) error("Внутри архива нет файлов игры")
 
         if (files.size == 1) {
             val f = files.first()
@@ -483,12 +886,13 @@ class RomRepository(private val context: Context) {
             }
         }
 
+        val resolvedSystem = detectDiscSystem(files, hintSystem)
         val cueFiles = files.filter { it.extension.equals("cue", ignoreCase = true) }.sortedBy { it.name }
         val existingCcd = files.filter { it.extension.equals("ccd", ignoreCase = true) }.sortedBy { it.name }
         for (cue in cueFiles) {
             repairCueSheet(cue, files)
         }
-        if (cueFiles.isEmpty() && existingCcd.isEmpty()) {
+        if (resolvedSystem == ConsoleSystem.PS1 && cueFiles.isEmpty() && existingCcd.isEmpty()) {
             val bareImages = files.filter {
                 (it.extension.equals("bin", ignoreCase = true) || it.extension.equals("img", ignoreCase = true)) &&
                     it.length() > 1024L * 1024L
@@ -509,27 +913,33 @@ class RomRepository(private val context: Context) {
         val pbpFiles = updatedFiles.filter { it.extension.equals("pbp", ignoreCase = true) }.sortedBy { it.name }
         val allCues = updatedFiles.filter { it.extension.equals("cue", ignoreCase = true) }.sortedBy { it.name }
         val ccdFiles = updatedFiles.filter { it.extension.equals("ccd", ignoreCase = true) }.sortedBy { it.name }
+        val csoFiles = updatedFiles.filter { it.extension.lowercase() in setOf("cso", "isz") }.sortedBy { it.name }
         val isoFiles = updatedFiles.filter { it.extension.equals("iso", ignoreCase = true) }.sortedBy { it.name }
+        val elfFiles = updatedFiles.filter { it.extension.equals("elf", ignoreCase = true) }.sortedBy { it.name }
         val exeFiles = updatedFiles.filter { it.extension.equals("exe", ignoreCase = true) }.sortedBy { it.name }
-
         val discCandidates = when {
+            csoFiles.isNotEmpty() -> csoFiles
             chdFiles.isNotEmpty() -> chdFiles
             allCues.isNotEmpty() -> allCues
             pbpFiles.isNotEmpty() -> pbpFiles
             ccdFiles.isNotEmpty() -> ccdFiles
             isoFiles.isNotEmpty() -> isoFiles
-            else -> updatedFiles.filter { ConsoleSystem.fromExtension(it.extension, it.length()) == ConsoleSystem.PS1 }
+            elfFiles.isNotEmpty() -> elfFiles
+            else -> updatedFiles.filter {
+                val s = ConsoleSystem.fromExtension(it.extension, it.length())
+                s == ConsoleSystem.PS1 || s == ConsoleSystem.PS2
+            }
         }
         if (discCandidates.isEmpty() && m3uExisting == null && exeFiles.isEmpty()) {
-            error("Не найдены поддерживаемые файлы PS1 (.chd, .pbp, .cue, .bin, .iso, .m3u)")
+            error("Не найдены поддерживаемые файлы образа (.chd, .iso, .cso, .pbp, .cue, .bin)")
         }
 
         val bootFile: File
         val discCount: Int
-        if (m3uExisting != null) {
+        if (m3uExisting != null && resolvedSystem != ConsoleSystem.PS2) {
             bootFile = m3uExisting
             discCount = m3uExisting.readLines().count { it.trim().isNotEmpty() && !it.trim().startsWith("#") }.coerceAtLeast(1)
-        } else if (discCandidates.size > 1) {
+        } else if (discCandidates.size > 1 && resolvedSystem != ConsoleSystem.PS2) {
             val autoM3u = File(gameDir, "playlist.m3u")
             autoM3u.writeText(discCandidates.joinToString("\n") { it.name } + "\n")
             bootFile = autoM3u
@@ -538,6 +948,7 @@ class RomRepository(private val context: Context) {
             bootFile = discCandidates.firstOrNull() ?: exeFiles.first()
             discCount = 1
         }
+        validateDiscImageFile(bootFile, resolvedSystem)
 
         val totalSize = updatedFiles.sumOf { it.length() }
         val finalTitle = (titleHint?.takeIf { it.isNotBlank() } ?: cleanTitle(archiveNameHint))
@@ -551,7 +962,7 @@ class RomRepository(private val context: Context) {
             title = finalTitle,
             fileName = archiveNameHint,
             filePath = bootFile.absolutePath,
-            system = ConsoleSystem.PS1,
+            system = resolvedSystem,
             dirPath = gameDir.absolutePath,
             discCount = discCount,
             sizeBytes = totalSize,
@@ -773,6 +1184,15 @@ class RomRepository(private val context: Context) {
     }
 
     companion object {
+        fun formatBytes(bytes: Long): String {
+            val mb = bytes / (1024.0 * 1024.0)
+            return when {
+                mb >= 1024.0 -> String.format("%.2f ГБ", mb / 1024.0)
+                mb >= 1.0 -> String.format("%.1f МБ", mb)
+                else -> "${(bytes / 1024L).coerceAtLeast(1L)} КБ"
+            }
+        }
+
         fun cleanTitle(fileName: String): String {
             return fileName.substringBeforeLast('.')
                 .replace('_', ' ')

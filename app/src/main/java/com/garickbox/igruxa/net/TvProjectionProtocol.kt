@@ -101,6 +101,9 @@ object TvProjectionProtocol {
     const val DISCOVERY_PORT = 7854
     const val TCP_CONTROL_PORT = 7855
     const val UDP_INPUT_PORT = 7856
+    const val UDP_REVERSE_INPUT_PORT = 7857
+    const val REVERSE_UDP_MAGIC_0: Byte = 0x49 // 'I'
+    const val REVERSE_UDP_MAGIC_1: Byte = 0x52 // 'R'
 
     private const val MAGIC_ROM = 0x49475258 // "IGRX"
     private const val MAGIC_PING = 0x49475049 // "IGPI"
@@ -440,10 +443,11 @@ object TvProjectionProtocol {
         val sock = Socket()
         try {
             sock.tcpNoDelay = true
-            sock.sendBufferSize = 48 * 1024
+            sock.sendBufferSize = 24 * 1024
+            runCatching { sock.trafficClass = 0x10 } // IPTOS_LOWDELAY
             sock.connect(InetSocketAddress(hostIp, port), 5000)
             sock.soTimeout = 5000
-            val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 16384))
+            val out = DataOutputStream(BufferedOutputStream(sock.getOutputStream(), 8192))
             val inp = DataInputStream(BufferedInputStream(sock.getInputStream()))
             out.writeInt(MAGIC_MIRROR)
             out.writeUTF(title)
@@ -572,9 +576,10 @@ object TvProjectionProtocol {
                         try {
                             client = server.accept()
                             client.tcpNoDelay = true
-                            client.receiveBufferSize = 64 * 1024
+                            runCatching { client.trafficClass = 0x10 }
+                            client.receiveBufferSize = 32 * 1024
                             client.soTimeout = 15000
-                            val input = DataInputStream(BufferedInputStream(client.getInputStream(), 32768))
+                            val input = DataInputStream(BufferedInputStream(client.getInputStream(), 8192))
                             val output = DataOutputStream(BufferedOutputStream(client.getOutputStream(), 4096))
                             val magic = input.readInt()
                             when (magic) {

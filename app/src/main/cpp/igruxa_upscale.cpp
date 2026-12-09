@@ -32,10 +32,68 @@ enum retro_pixel_format {
 };
 
 enum {
+    RETRO_ENVIRONMENT_SET_ROTATION       = 1,
+    RETRO_ENVIRONMENT_GET_OVERSCAN       = 2,
+    RETRO_ENVIRONMENT_GET_CAN_DUPE       = 3,
+    RETRO_ENVIRONMENT_SET_MESSAGE        = 6,
+    RETRO_ENVIRONMENT_SHUTDOWN           = 7,
+    RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL = 8,
+    RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY = 9,
     RETRO_ENVIRONMENT_SET_PIXEL_FORMAT   = 10,
+    RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS = 11,
+    RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK = 12,
+    RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE = 13,
+    RETRO_ENVIRONMENT_SET_HW_RENDER      = 14,
     RETRO_ENVIRONMENT_GET_VARIABLE       = 15,
+    RETRO_ENVIRONMENT_SET_VARIABLES      = 16,
+    RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE = 17,
+    RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME = 18,
+    RETRO_ENVIRONMENT_GET_LIBRETRO_PATH  = 19,
+    RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK = 21,
+    RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK = 22,
+    RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE = 23,
+    RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES = 24,
+    RETRO_ENVIRONMENT_GET_LOG_INTERFACE  = 27,
+    RETRO_ENVIRONMENT_GET_PERF_INTERFACE = 28,
+    RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY = 30,
+    RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY = 31,
     RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO = 32,
-    RETRO_ENVIRONMENT_SET_GEOMETRY       = 37
+    RETRO_ENVIRONMENT_SET_PROC_ADDRESS_CALLBACK = 33,
+    RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO = 34,
+    RETRO_ENVIRONMENT_SET_CONTROLLER_INFO = 35,
+    RETRO_ENVIRONMENT_SET_MEMORY_MAPS    = 36,
+    RETRO_ENVIRONMENT_SET_GEOMETRY       = 37,
+    RETRO_ENVIRONMENT_GET_USERNAME       = 38,
+    RETRO_ENVIRONMENT_GET_LANGUAGE       = 39,
+    RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER = 40,
+    RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE = 41,
+    RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS = 42,
+    RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE = 43,
+    RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER = 44
+};
+
+#ifndef RETRO_HW_FRAME_BUFFER_VALID
+#define RETRO_HW_FRAME_BUFFER_VALID ((void*)-1)
+#endif
+
+typedef void (*retro_hw_context_reset_t)(void);
+typedef uintptr_t (*retro_hw_get_current_framebuffer_t)(void);
+typedef void (*retro_proc_address_t)(void);
+typedef retro_proc_address_t (*retro_hw_get_proc_address_t)(const char *sym);
+
+struct retro_hw_render_callback {
+    unsigned context_type;
+    retro_hw_context_reset_t context_reset;
+    retro_hw_get_current_framebuffer_t get_current_framebuffer;
+    retro_hw_get_proc_address_t get_proc_address;
+    bool depth;
+    bool stencil;
+    bool bottom_left_origin;
+    unsigned version_major;
+    unsigned version_minor;
+    bool cache_context;
+    retro_hw_context_reset_t context_destroy;
+    bool debug_context;
 };
 
 struct retro_system_info {
@@ -601,8 +659,13 @@ struct ProxyState {
     retro_input_state_t pendingInputState = nullptr;
 
     enum retro_pixel_format srcPixelFormat = RETRO_PIXEL_FORMAT_RGB565;
-    int upscaleScale = 2; // 1 = off, 2 = fast 2xBR, 3 = 3xBR
+    int upscaleScale = 2; // 0 = passthrough (no scaling/format override), 1 = off, 2 = 2xBR, 3 = 3xBR
+    bool passthrough = false;
+    bool coreFailed = false;
     uint32_t frameTick = 0;
+
+    retro_hw_context_reset_t realHwContextReset = nullptr;
+    retro_hw_context_reset_t realHwContextDestroy = nullptr;
 
     std::vector<uint16_t> conv565;
     std::vector<uint16_t> out565;
@@ -611,6 +674,30 @@ struct ProxyState {
 };
 
 ProxyState g_state;
+
+void guarded_hw_context_reset() {
+    if (!g_state.realHwContextReset || g_state.coreFailed) return;
+    try {
+        g_state.realHwContextReset();
+    } catch (const std::exception& e) {
+        LOGE("Uncaught C++ exception in context_reset: %s", e.what());
+        g_state.coreFailed = true;
+        if (g_state.hostEnv) g_state.hostEnv(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+    } catch (...) {
+        LOGE("Uncaught unknown C++ exception in context_reset");
+        g_state.coreFailed = true;
+        if (g_state.hostEnv) g_state.hostEnv(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+    }
+}
+
+void guarded_hw_context_destroy() {
+    if (!g_state.realHwContextDestroy) return;
+    try {
+        g_state.realHwContextDestroy();
+    } catch (...) {
+        LOGE("Caught C++ exception in context_destroy");
+    }
+}
 
 template <typename Fn>
 bool load_sym(void* h, const char* name, Fn& out) {
@@ -626,17 +713,44 @@ void refresh_upscale_mode() {
     if (!g_state.hostEnv) return;
     struct retro_variable v { "igruxa_upscale", nullptr };
     if (g_state.hostEnv(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value != nullptr) {
-        if (std::strcmp(v.value, "3x") == 0) {
+        if (std::strcmp(v.value, "passthrough") == 0) {
+            g_state.passthrough = true;
+            g_state.upscaleScale = 1;
+        } else if (std::strcmp(v.value, "3x") == 0) {
+            g_state.passthrough = false;
             g_state.upscaleScale = 3;
         } else if (std::strcmp(v.value, "2x") == 0) {
+            g_state.passthrough = false;
             g_state.upscaleScale = 2;
         } else {
+            g_state.passthrough = false;
             g_state.upscaleScale = 1;
         }
     }
 }
 
 bool proxy_environment(unsigned cmd, void* data) {
+    if (cmd == RETRO_ENVIRONMENT_SET_HW_RENDER && data != nullptr) {
+        auto* cb = static_cast<struct retro_hw_render_callback*>(data);
+        g_state.passthrough = true;
+        g_state.upscaleScale = 1;
+        struct retro_hw_render_callback patched = *cb;
+        g_state.realHwContextReset = cb->context_reset;
+        g_state.realHwContextDestroy = cb->context_destroy;
+        if (cb->context_reset) {
+            patched.context_reset = &guarded_hw_context_reset;
+        }
+        if (cb->context_destroy) {
+            patched.context_destroy = &guarded_hw_context_destroy;
+        }
+        bool ok = g_state.hostEnv ? g_state.hostEnv(cmd, &patched) : false;
+        cb->get_current_framebuffer = patched.get_current_framebuffer;
+        cb->get_proc_address = patched.get_proc_address;
+        return ok;
+    }
+    if (g_state.passthrough) {
+        return g_state.hostEnv ? g_state.hostEnv(cmd, data) : false;
+    }
     if (cmd == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT && data != nullptr) {
         auto fmt = *static_cast<enum retro_pixel_format*>(data);
         g_state.srcPixelFormat = fmt;
@@ -673,7 +787,7 @@ bool proxy_environment(unsigned cmd, void* data) {
 
 void proxy_video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
     if (!g_state.hostVideo) return;
-    if (data == nullptr || width == 0 || height == 0) {
+    if (g_state.passthrough || data == RETRO_HW_FRAME_BUFFER_VALID || data == nullptr || width == 0 || height == 0) {
         g_state.hostVideo(data, width, height, pitch);
         return;
     }
@@ -758,6 +872,10 @@ void ensure_core_loaded() {
         corePath = "libfceumm.so";
     }
     refresh_upscale_mode();
+    if (corePath.find("libplay") != std::string::npos) {
+        g_state.passthrough = true;
+        g_state.upscaleScale = 1;
+    }
 
     g_state.handle = dlopen(corePath.c_str(), RTLD_LOCAL | RTLD_LAZY);
     if (!g_state.handle) {
@@ -769,6 +887,7 @@ void ensure_core_loaded() {
     }
     if (!g_state.handle) {
         LOGE("Failed to dlopen %s: %s", corePath.c_str(), dlerror());
+        g_state.coreFailed = true;
         return;
     }
 
@@ -803,7 +922,7 @@ void ensure_core_loaded() {
     if (g_state.set_input_poll && g_state.pendingInputPoll) g_state.set_input_poll(g_state.pendingInputPoll);
     if (g_state.set_input_state && g_state.pendingInputState) g_state.set_input_state(g_state.pendingInputState);
 
-    if (!g_state.pool) {
+    if (!g_state.passthrough && !g_state.pool) {
         g_state.pool = new StripPool();
     }
 }
@@ -846,11 +965,22 @@ unsigned retro_api_version(void) {
 
 void retro_init(void) {
     ensure_core_loaded();
-    if (g_state.init) g_state.init();
+    if (!g_state.init || g_state.coreFailed) return;
+    try {
+        g_state.init();
+    } catch (const std::exception& e) {
+        LOGE("Uncaught exception in retro_init: %s", e.what());
+        g_state.coreFailed = true;
+    } catch (...) {
+        LOGE("Uncaught exception in retro_init");
+        g_state.coreFailed = true;
+    }
 }
 
 void retro_deinit(void) {
-    if (g_state.deinit) g_state.deinit();
+    if (g_state.deinit) {
+        try { g_state.deinit(); } catch (...) {}
+    }
     delete g_state.pool;
     g_state.pool = nullptr;
     if (g_state.handle) {
@@ -874,11 +1004,17 @@ void retro_get_system_info(struct retro_system_info* info) {
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
     if (!g_state.get_system_av_info || !info) return;
-    g_state.get_system_av_info(info);
+    try {
+        g_state.get_system_av_info(info);
+    } catch (...) {
+        g_state.coreFailed = true;
+        return;
+    }
     if (info->geometry.aspect_ratio <= 0.0f && info->geometry.base_height > 0) {
         info->geometry.aspect_ratio =
             static_cast<float>(info->geometry.base_width) / static_cast<float>(info->geometry.base_height);
     }
+    if (g_state.passthrough) return;
     refresh_upscale_mode();
     int sc = g_state.upscaleScale;
     info->geometry.base_width *= static_cast<unsigned>(sc);
@@ -888,58 +1024,97 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
-    if (g_state.set_controller_port_device) g_state.set_controller_port_device(port, device);
+    if (g_state.set_controller_port_device && !g_state.coreFailed) {
+        try { g_state.set_controller_port_device(port, device); } catch (...) {}
+    }
 }
 
 void retro_reset(void) {
-    if (g_state.reset) g_state.reset();
+    if (g_state.reset && !g_state.coreFailed) {
+        try { g_state.reset(); } catch (...) { g_state.coreFailed = true; }
+    }
 }
 
 void retro_run(void) {
+    if (g_state.coreFailed) return;
     // Poll Libretro variable only at startup and every 15 frames (~4x/s) to avoid LOGD IPC stalls
-    if (g_state.frameTick < 4 || (g_state.frameTick & 15u) == 0u) {
+    if (!g_state.passthrough && (g_state.frameTick < 4 || (g_state.frameTick & 15u) == 0u)) {
         refresh_upscale_mode();
     }
     g_state.frameTick++;
-    if (g_state.run) g_state.run();
+    if (g_state.run) {
+        try {
+            g_state.run();
+        } catch (const std::exception& e) {
+            LOGE("Uncaught exception in retro_run: %s", e.what());
+            g_state.coreFailed = true;
+            if (g_state.hostEnv) g_state.hostEnv(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+        } catch (...) {
+            LOGE("Uncaught unknown exception in retro_run");
+            g_state.coreFailed = true;
+            if (g_state.hostEnv) g_state.hostEnv(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
+        }
+    }
 }
 
 size_t retro_serialize_size(void) {
-    return g_state.serialize_size ? g_state.serialize_size() : 0;
+    if (!g_state.serialize_size || g_state.coreFailed) return 0;
+    try { return g_state.serialize_size(); } catch (...) { return 0; }
 }
 
 bool retro_serialize(void* data, size_t size) {
-    return g_state.serialize ? g_state.serialize(data, size) : false;
+    if (!g_state.serialize || g_state.coreFailed) return false;
+    try { return g_state.serialize(data, size); } catch (...) { return false; }
 }
 
 bool retro_unserialize(const void* data, size_t size) {
-    return g_state.unserialize ? g_state.unserialize(data, size) : false;
+    if (!g_state.unserialize || g_state.coreFailed) return false;
+    try { return g_state.unserialize(data, size); } catch (...) { return false; }
 }
 
 void retro_cheat_reset(void) {
-    if (g_state.cheat_reset) g_state.cheat_reset();
+    if (g_state.cheat_reset && !g_state.coreFailed) {
+        try { g_state.cheat_reset(); } catch (...) {}
+    }
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* code) {
-    if (g_state.cheat_set) g_state.cheat_set(index, enabled, code);
+    if (g_state.cheat_set && !g_state.coreFailed) {
+        try { g_state.cheat_set(index, enabled, code); } catch (...) {}
+    }
 }
 
 bool retro_load_game(const struct retro_game_info* game) {
     ensure_core_loaded();
-    refresh_upscale_mode();
-    return g_state.load_game ? g_state.load_game(game) : false;
+    if (g_state.coreFailed || !g_state.load_game) return false;
+    if (!g_state.passthrough) refresh_upscale_mode();
+    try {
+        return g_state.load_game(game);
+    } catch (const std::exception& e) {
+        LOGE("Uncaught exception in retro_load_game: %s", e.what());
+        g_state.coreFailed = true;
+        return false;
+    } catch (...) {
+        LOGE("Uncaught unknown exception in retro_load_game");
+        g_state.coreFailed = true;
+        return false;
+    }
 }
 
 void retro_unload_game(void) {
-    if (g_state.unload_game) g_state.unload_game();
+    if (g_state.unload_game) {
+        try { g_state.unload_game(); } catch (...) {}
+    }
 }
 
 void* retro_get_memory_data(unsigned id) {
-    return g_state.get_memory_data ? g_state.get_memory_data(id) : nullptr;
+    if (!g_state.get_memory_data || g_state.coreFailed) return nullptr;
+    try { return g_state.get_memory_data(id); } catch (...) { return nullptr; }
 }
 
 size_t retro_get_memory_size(unsigned id) {
-    return g_state.get_memory_size ? g_state.get_memory_size(id) : 0;
+    if (!g_state.get_memory_size || g_state.coreFailed) return 0;
+    try { return g_state.get_memory_size(id); } catch (...) { return 0; }
 }
 
 } // extern "C"

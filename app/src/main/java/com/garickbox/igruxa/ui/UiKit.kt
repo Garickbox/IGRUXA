@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.widget.TextView
+import java.util.WeakHashMap
 
 object UiKit {
     const val BG_CHASSIS = "#0B0D12"
@@ -23,6 +25,7 @@ object UiKit {
     const val NES_RED = "#E03E2D"
     const val SEGA_BLUE = "#3B82F6"
     const val PS_INDIGO = "#6366F1"
+    const val PS2_CYAN = "#0EA5E9"
     const val CORAL_RED = "#EF4444"
     const val AMBER = "#F59E0B"
     const val EMERALD = "#10B981"
@@ -56,18 +59,21 @@ object UiKit {
         return RippleDrawable(ColorStateList.valueOf(Color.parseColor(rippleHex)), states, null)
     }
 
-    fun makeCardDrawable(
+    private val buttonStyleCache = WeakHashMap<TextView, String>()
+
+    private fun buildCardLayer(
         ctx: Context,
-        accentHex: String? = null,
-        fillHex: String = SURFACE_PANEL,
-        strokeHex: String = BORDER_SUBTLE,
-        radiusDp: Int = 8
+        accentHex: String?,
+        fillHex: String,
+        strokeHex: String,
+        strokeDp: Int,
+        radiusDp: Int
     ): LayerDrawable {
         val outer = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(ctx, radiusDp).toFloat()
             setColor(Color.parseColor(fillHex))
-            setStroke(dp(ctx, 1).coerceAtLeast(1), Color.parseColor(strokeHex))
+            setStroke(dp(ctx, strokeDp).coerceAtLeast(1), Color.parseColor(strokeHex))
         }
         if (accentHex == null) {
             return LayerDrawable(arrayOf(outer))
@@ -83,10 +89,27 @@ object UiKit {
             setColor(Color.parseColor(accentHex))
         }
         val layers = LayerDrawable(arrayOf(outer, strip))
-        layers.setLayerInset(1, 0, dp(ctx, 1), 0, dp(ctx, 1))
+        layers.setLayerInset(1, 0, dp(ctx, strokeDp), 0, dp(ctx, strokeDp))
         layers.setLayerWidth(1, dp(ctx, 3))
         layers.setLayerGravity(1, Gravity.START or Gravity.FILL_VERTICAL)
         return layers
+    }
+
+    fun makeCardDrawable(
+        ctx: Context,
+        accentHex: String? = null,
+        fillHex: String = SURFACE_PANEL,
+        strokeHex: String = BORDER_SUBTLE,
+        radiusDp: Int = 8,
+        focusRing: Boolean = false
+    ): Drawable {
+        val base = buildCardLayer(ctx, accentHex, fillHex, strokeHex, strokeDp = 1, radiusDp = radiusDp)
+        if (!focusRing) return base
+        val focused = buildCardLayer(ctx, accentHex, "#1D2638", AMBER, strokeDp = 2, radiusDp = radiusDp)
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(), base)
+        }
     }
 
     fun makeHardwareButton(
@@ -126,13 +149,21 @@ object UiKit {
         idleText: String = TEXT_MUTED,
         radiusDp: Int = 6
     ) {
+        val fill = if (selected) accentFill else idleFill
+        val stroke = if (selected) accentStroke else idleStroke
+        val textCol = if (selected) accentText else idleText
+        val styleKey = "$fill|$stroke|$textCol|$radiusDp"
+        if (buttonStyleCache[btn] == styleKey && btn.background != null) {
+            return
+        }
+        buttonStyleCache[btn] = styleKey
         val ctx = btn.context
         btn.background = makeKeyDrawable(
             ctx = ctx,
-            fillHex = if (selected) accentFill else idleFill,
-            strokeHex = if (selected) accentStroke else idleStroke,
+            fillHex = fill,
+            strokeHex = stroke,
             radiusDp = radiusDp
         )
-        btn.setTextColor(Color.parseColor(if (selected) accentText else idleText))
+        btn.setTextColor(Color.parseColor(textCol))
     }
 }
