@@ -21,6 +21,11 @@
 #include <unistd.h>
 #include <cerrno>
 #include <chrono>
+#include <cctype>
+#include <cstdio>
+#include <ctime>
+#include <dirent.h>
+#include <unordered_map>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IGRUXA_UPSCALE", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "IGRUXA_UPSCALE", __VA_ARGS__)
 static std::atomic<JavaVM*> g_androidJavaVm{nullptr};
@@ -62,17 +67,28 @@ struct PerfMonitor {
     std::atomic<bool> hwGlesActive{false};
 
     std::atomic<int64_t> fpsX10{0};
+    std::atomic<int64_t> runHzX10{0};
     std::atomic<int64_t> emuAvgUs{0};
     std::atomic<int64_t> emuMaxUs{0};
     std::atomic<int64_t> glAvgUs{0};
+    std::atomic<int64_t> cpuAvgUs{0};
+    std::atomic<int64_t> preCbAvgUs{0};
 
     uint64_t windowFrames = 0;
     int64_t windowStartNs = 0;
     int64_t emuSumUs = 0;
     int64_t glSumUs = 0;
+    int64_t cpuSumUs = 0;
+    int64_t preCbSumUs = 0;
     int64_t emuMaxWindowUs = 0;
     uint64_t runSamples = 0;
     int64_t glTickAccumUs = 0;
+    int64_t runStartNs = 0;
+    int64_t firstCbUs = -1;
+
+    std::mutex procMutex;
+    std::unordered_map<int, uint64_t> prevThreadTicks;
+    int64_t prevProcSampleNs = 0;
 };
 
 AudioRingState g_audioRing;
@@ -91,17 +107,27 @@ void clear_last_error() {
 
 void reset_perf_monitor() {
     g_perf.fpsX10.store(0, std::memory_order_relaxed);
+    g_perf.runHzX10.store(0, std::memory_order_relaxed);
     g_perf.emuAvgUs.store(0, std::memory_order_relaxed);
     g_perf.emuMaxUs.store(0, std::memory_order_relaxed);
     g_perf.glAvgUs.store(0, std::memory_order_relaxed);
+    g_perf.cpuAvgUs.store(0, std::memory_order_relaxed);
+    g_perf.preCbAvgUs.store(0, std::memory_order_relaxed);
     g_perf.hwGlesActive.store(false, std::memory_order_relaxed);
     g_perf.windowFrames = 0;
     g_perf.windowStartNs = 0;
     g_perf.emuSumUs = 0;
     g_perf.glSumUs = 0;
+    g_perf.cpuSumUs = 0;
+    g_perf.preCbSumUs = 0;
     g_perf.emuMaxWindowUs = 0;
     g_perf.runSamples = 0;
     g_perf.glTickAccumUs = 0;
+    g_perf.runStartNs = 0;
+    g_perf.firstCbUs = -1;
+    std::lock_guard<std::mutex> lk(g_perf.procMutex);
+    g_perf.prevThreadTicks.clear();
+    g_perf.prevProcSampleNs = 0;
 }
 
 void clear_audio_ring() {
@@ -266,10 +292,18 @@ void perf_on_video_presented(bool isHw) {
     g_perf.windowFrames++;
 }
 
-void perf_record_run_sample(int64_t totalRunUs, int64_t glUs) {
+int64_t thread_cpu_now_ns() {
+    struct timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
+}
+
+void perf_record_run_sample(int64_t totalRunUs, int64_t glUs, int64_t cpuRunUs, int64_t preCbUs) {
     const int64_t emuUs = (totalRunUs > glUs) ? (totalRunUs - glUs) : 0;
     g_perf.emuSumUs += emuUs;
     g_perf.glSumUs += glUs;
+    g_perf.cpuSumUs += (cpuRunUs > 0) ? cpuRunUs : 0;
+    if (preCbUs >= 0) g_perf.preCbSumUs += preCbUs;
     if (emuUs > g_perf.emuMaxWindowUs) g_perf.emuMaxWindowUs = emuUs;
     g_perf.runSamples++;
 
@@ -284,19 +318,128 @@ void perf_record_run_sample(int64_t totalRunUs, int64_t glUs) {
     if (elapsedNs >= 500000000LL) {
         const double sec = static_cast<double>(elapsedNs) / 1e9;
         const int64_t fps10 = static_cast<int64_t>((static_cast<double>(g_perf.windowFrames) * 10.0) / sec + 0.5);
+        const int64_t run10 = static_cast<int64_t>((static_cast<double>(g_perf.runSamples) * 10.0) / sec + 0.5);
         g_perf.fpsX10.store(fps10, std::memory_order_relaxed);
+        g_perf.runHzX10.store(run10, std::memory_order_relaxed);
         if (g_perf.runSamples > 0) {
-            g_perf.emuAvgUs.store(g_perf.emuSumUs / static_cast<int64_t>(g_perf.runSamples), std::memory_order_relaxed);
-            g_perf.glAvgUs.store(g_perf.glSumUs / static_cast<int64_t>(g_perf.runSamples), std::memory_order_relaxed);
+            const int64_t n = static_cast<int64_t>(g_perf.runSamples);
+            g_perf.emuAvgUs.store(g_perf.emuSumUs / n, std::memory_order_relaxed);
+            g_perf.glAvgUs.store(g_perf.glSumUs / n, std::memory_order_relaxed);
+            g_perf.cpuAvgUs.store(g_perf.cpuSumUs / n, std::memory_order_relaxed);
+            g_perf.preCbAvgUs.store(g_perf.preCbSumUs / n, std::memory_order_relaxed);
             g_perf.emuMaxUs.store(g_perf.emuMaxWindowUs, std::memory_order_relaxed);
         }
         g_perf.windowFrames = 0;
         g_perf.emuSumUs = 0;
         g_perf.glSumUs = 0;
+        g_perf.cpuSumUs = 0;
+        g_perf.preCbSumUs = 0;
         g_perf.emuMaxWindowUs = 0;
         g_perf.runSamples = 0;
         g_perf.windowStartNs = nowNs;
     }
+}
+
+std::string sample_threads_and_clocks() {
+    std::lock_guard<std::mutex> lk(g_perf.procMutex);
+    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()
+    ).count();
+    const double elapsedSec = (g_perf.prevProcSampleNs > 0 && nowNs > g_perf.prevProcSampleNs)
+        ? static_cast<double>(nowNs - g_perf.prevProcSampleNs) / 1e9
+        : 0.0;
+    const long clkTck = sysconf(_SC_CLK_TCK);
+
+    struct ThreadInfo {
+        std::string name;
+        int pct;
+        int core;
+    };
+    std::vector<ThreadInfo> active;
+    std::unordered_map<int, uint64_t> nextTicks;
+
+    DIR* dir = opendir("/proc/self/task");
+    if (dir) {
+        struct dirent* ent = nullptr;
+        while ((ent = readdir(dir)) != nullptr) {
+            if (!std::isdigit(static_cast<unsigned char>(ent->d_name[0]))) continue;
+            const int tid = std::atoi(ent->d_name);
+            char path[128];
+            std::snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+            FILE* f = std::fopen(path, "r");
+            if (!f) continue;
+            char line[512];
+            const char* ok = std::fgets(line, sizeof(line), f);
+            std::fclose(f);
+            if (!ok) continue;
+
+            const char* lparen = std::strchr(line, '(');
+            const char* rparen = std::strrchr(line, ')');
+            if (!lparen || !rparen || rparen <= lparen + 1) continue;
+            std::string comm(lparen + 1, static_cast<size_t>(rparen - lparen - 1));
+            const char* p = rparen + 1;
+            while (*p == ' ') ++p;
+
+            std::vector<const char*> toks;
+            char* writable = const_cast<char*>(p);
+            char* cur = writable;
+            while (*cur) {
+                while (*cur == ' ') ++cur;
+                if (!*cur) break;
+                toks.push_back(cur);
+                while (*cur && *cur != ' ') ++cur;
+                if (*cur == ' ') { *cur = '\0'; ++cur; }
+            }
+            if (toks.size() < 37) continue;
+            const uint64_t utime = std::strtoull(toks[11], nullptr, 10);
+            const uint64_t stime = std::strtoull(toks[12], nullptr, 10);
+            const int core = std::atoi(toks[36]);
+            const uint64_t totalTicks = utime + stime;
+            nextTicks[tid] = totalTicks;
+
+            int pct = 0;
+            auto it = g_perf.prevThreadTicks.find(tid);
+            if (it != g_perf.prevThreadTicks.end() && elapsedSec > 0.05 && clkTck > 0 && totalTicks >= it->second) {
+                const double dSec = static_cast<double>(totalTicks - it->second) / static_cast<double>(clkTck);
+                pct = static_cast<int>((dSec * 100.0) / elapsedSec + 0.5);
+            }
+            if (pct >= 2) {
+                active.push_back({comm, pct, core});
+            }
+        }
+        closedir(dir);
+    }
+    g_perf.prevThreadTicks.swap(nextTicks);
+    g_perf.prevProcSampleNs = nowNs;
+
+    std::sort(active.begin(), active.end(), [](const ThreadInfo& a, const ThreadInfo& b) {
+        return a.pct > b.pct;
+    });
+
+    std::string out;
+    char tmp[128];
+    const size_t lim = std::min<size_t>(active.size(), 4);
+    for (size_t i = 0; i < lim; ++i) {
+        if (i > 0) out += " | ";
+        std::snprintf(tmp, sizeof(tmp), "%s:%d%%@c%d", active[i].name.c_str(), active[i].pct, active[i].core);
+        out += tmp;
+    }
+
+    auto readIntFile = [](const char* p) -> long {
+        FILE* fp = std::fopen(p, "r");
+        if (!fp) return -1;
+        long val = -1;
+        if (std::fscanf(fp, "%ld", &val) != 1) val = -1;
+        std::fclose(fp);
+        return val;
+    };
+    const long f0 = readIntFile("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
+    const long f6 = readIntFile("/sys/devices/system/cpu/cpu6/cpufreq/scaling_cur_freq");
+    if (f0 > 0 || f6 > 0) {
+        std::snprintf(tmp, sizeof(tmp), " | clk:%ld/%ldMHz", f0 > 0 ? f0 / 1000 : 0L, f6 > 0 ? f6 / 1000 : 0L);
+        out += tmp;
+    }
+    return out;
 }
 
 } // namespace
@@ -337,7 +480,7 @@ extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetPerfStats(
     JNIEnv* env, jclass /*clazz*/
 ) {
-    jlong values[7];
+    jlong values[10];
     values[0] = static_cast<jlong>(g_perf.fpsX10.load(std::memory_order_relaxed));
     values[1] = static_cast<jlong>(g_perf.emuAvgUs.load(std::memory_order_relaxed));
     values[2] = static_cast<jlong>(g_perf.emuMaxUs.load(std::memory_order_relaxed));
@@ -350,9 +493,39 @@ Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetPerfStats(
     if (g_perf.gameConfigBound.load(std::memory_order_relaxed)) flags |= 2;
     if (g_perf.hwGlesActive.load(std::memory_order_relaxed)) flags |= 4;
     values[6] = flags;
-    jlongArray out = env->NewLongArray(7);
-    if (out) env->SetLongArrayRegion(out, 0, 7, values);
+    values[7] = static_cast<jlong>(g_perf.cpuAvgUs.load(std::memory_order_relaxed));
+    values[8] = static_cast<jlong>(g_perf.preCbAvgUs.load(std::memory_order_relaxed));
+    values[9] = static_cast<jlong>(g_perf.runHzX10.load(std::memory_order_relaxed));
+    jlongArray out = env->NewLongArray(10);
+    if (out) env->SetLongArrayRegion(out, 0, 10, values);
     return out;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetDebugSnapshot(
+    JNIEnv* env, jclass /*clazz*/
+) {
+    const double fps = static_cast<double>(g_perf.fpsX10.load(std::memory_order_relaxed)) / 10.0;
+    const double runHz = static_cast<double>(g_perf.runHzX10.load(std::memory_order_relaxed)) / 10.0;
+    const double wallMs = static_cast<double>(g_perf.emuAvgUs.load(std::memory_order_relaxed)) / 1000.0;
+    const double maxMs = static_cast<double>(g_perf.emuMaxUs.load(std::memory_order_relaxed)) / 1000.0;
+    const double cpuMs = static_cast<double>(g_perf.cpuAvgUs.load(std::memory_order_relaxed)) / 1000.0;
+    const double preMs = static_cast<double>(g_perf.preCbAvgUs.load(std::memory_order_relaxed)) / 1000.0;
+    const double glMs = static_cast<double>(g_perf.glAvgUs.load(std::memory_order_relaxed)) / 1000.0;
+    const double waitMs = (wallMs > cpuMs) ? (wallMs - cpuMs) : 0.0;
+    const uint64_t audMs = (static_cast<uint64_t>(g_audioRing.queuedFrames.load(std::memory_order_relaxed)) * 1000ULL) / 44100ULL;
+    const unsigned long long drops = static_cast<unsigned long long>(g_audioRing.drops.load(std::memory_order_relaxed));
+    const std::string th = sample_threads_and_clocks();
+    char line[768];
+    std::snprintf(
+        line, sizeof(line),
+        "fps=%.1f run=%.1f wall=%.1f(max=%.1f) cpu=%.1f wait=%.1f pre=%.1f gl=%.1f aud=%llums drops=%llu gc=%d%s%s",
+        fps, runHz, wallMs, maxMs, cpuMs, waitMs, preMs, glMs,
+        static_cast<unsigned long long>(audMs), drops,
+        g_perf.gameConfigBound.load(std::memory_order_relaxed) ? 1 : 0,
+        th.empty() ? "" : " | ", th.c_str()
+    );
+    return env->NewStringUTF(line);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -1170,6 +1343,12 @@ void proxy_video_refresh(const void* data, unsigned width, unsigned height, size
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glActiveTexture(GL_TEXTURE0);
 
+            if (g_perf.firstCbUs < 0 && g_perf.runStartNs > 0) {
+                const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()
+                ).count();
+                g_perf.firstCbUs = (nowNs - g_perf.runStartNs) / 1000LL;
+            }
             const auto tGl0 = std::chrono::steady_clock::now();
             g_state.hostVideo(data, width, height, pitch);
             const auto tGl1 = std::chrono::steady_clock::now();
@@ -1495,7 +1674,10 @@ void retro_run(void) {
     g_state.frameTick++;
     if (g_state.run) {
         g_perf.glTickAccumUs = 0;
+        g_perf.firstCbUs = -1;
         const auto tRun0 = std::chrono::steady_clock::now();
+        g_perf.runStartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(tRun0.time_since_epoch()).count();
+        const int64_t tCpu0 = thread_cpu_now_ns();
         try {
             g_state.run();
         } catch (const std::exception& e) {
@@ -1511,9 +1693,11 @@ void retro_run(void) {
             if (g_state.hostEnv) g_state.hostEnv(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
             return;
         }
+        const int64_t tCpu1 = thread_cpu_now_ns();
         const auto tRun1 = std::chrono::steady_clock::now();
         const int64_t totalRunUs = std::chrono::duration_cast<std::chrono::microseconds>(tRun1 - tRun0).count();
-        perf_record_run_sample(totalRunUs, g_perf.glTickAccumUs);
+        const int64_t cpuRunUs = (tCpu1 > tCpu0) ? ((tCpu1 - tCpu0) / 1000LL) : 0;
+        perf_record_run_sample(totalRunUs, g_perf.glTickAccumUs, cpuRunUs, g_perf.firstCbUs);
 
         if (g_audioRing.hookActive.load(std::memory_order_acquire) && g_state.pendingAudioBatch) {
             size_t toDrain = 0;

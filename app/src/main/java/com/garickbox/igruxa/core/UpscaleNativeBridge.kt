@@ -14,7 +14,10 @@ object UpscaleNativeBridge {
         val audioDrops: Long,
         val audioRingActive: Boolean,
         val gameConfigBound: Boolean,
-        val hwGlesActive: Boolean
+        val hwGlesActive: Boolean,
+        val threadCpuAvgMs: Float = 0f,
+        val prePresentAvgMs: Float = 0f,
+        val runHz: Float = 0f
     )
 
     @Volatile
@@ -59,13 +62,21 @@ object UpscaleNativeBridge {
             audioDrops = arr[5].coerceAtLeast(0L),
             audioRingActive = (flags and 1) != 0,
             gameConfigBound = (flags and 2) != 0,
-            hwGlesActive = (flags and 4) != 0
+            hwGlesActive = (flags and 4) != 0,
+            threadCpuAvgMs = if (arr.size > 7) arr[7].coerceAtLeast(0L) / 1000f else 0f,
+            prePresentAvgMs = if (arr.size > 8) arr[8].coerceAtLeast(0L) / 1000f else 0f,
+            runHz = if (arr.size > 9) arr[9].coerceAtLeast(0L) / 10f else 0f
         )
     }
 
     fun getRendererName(): String {
         if (!loaded) return ""
         return runCatching { nativeGetRendererName() }.getOrDefault("").trim()
+    }
+
+    fun getDebugSnapshot(): String {
+        if (!loaded) return ""
+        return runCatching { nativeGetDebugSnapshot() }.getOrDefault("").trim()
     }
 
     fun getFormattedLastError(): String {
@@ -99,4 +110,7 @@ object UpscaleNativeBridge {
 
     @JvmStatic
     private external fun nativeGetLastError(): String
+
+    @JvmStatic
+    private external fun nativeGetDebugSnapshot(): String
 }

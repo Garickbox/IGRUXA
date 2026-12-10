@@ -1,6 +1,9 @@
 package com.garickbox.igruxa.ui
 
 import android.app.Presentation
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -8,9 +11,12 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
@@ -115,6 +121,11 @@ class EmulationActivity : AppCompatActivity() {
     private var ps2Bilinear = false
     private var ps2Widescreen = false
     private var showPerfHud = false
+    private var perfLogActive = false
+    private var perfLogTicksLeft = 0
+    private var perfLogStartMs = 0L
+    private val perfLogLines = ArrayList<String>(40)
+    private var lastSavedPerfLog = ""
     private var sramSavedThisPause = false
     private var prevPs1TouchMask = 0
 
@@ -1028,8 +1039,8 @@ class EmulationActivity : AppCompatActivity() {
             setOnClickListener {
                 showPerfHud = !showPerfHud
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_SHOW_PERF_HUD, showPerfHud).apply()
-                perfHudBadge.visibility = if (showPerfHud) View.VISIBLE else View.GONE
-                if (showPerfHud) schedulePerfHudTick() else perfHudHandler.removeCallbacks(perfHudTickRunnable)
+                perfHudBadge.visibility = if (showPerfHud || perfLogActive) View.VISIBLE else View.GONE
+                if (showPerfHud || perfLogActive) schedulePerfHudTick() else perfHudHandler.removeCallbacks(perfHudTickRunnable)
                 rebuildPauseButtons(activeRom, focusTag = "perf_hud")
             }
         }
@@ -1083,6 +1094,44 @@ class EmulationActivity : AppCompatActivity() {
             ps2Row.addView(bilBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply { marginStart = gap })
             ps2Row.addView(wsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginStart = gap })
             pauseButtonsContainer.addView(ps2Row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
+
+            val ps2DiagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val logBtn = UiKit.makeHardwareButton(
+                this,
+                if (perfLogActive) "Стоп лог (${(perfLogTicksLeft + 1) / 2}с)" else "Лог 15с (отладка)",
+                fillHex = if (perfLogActive) "#3A171C" else "#162033",
+                strokeHex = if (perfLogActive) "#F87171" else UiKit.PS2_CYAN,
+                textHex = if (perfLogActive) "#FECACA" else "#E0F2FE"
+            ).apply {
+                tag = "ps2_log"
+                setOnClickListener {
+                    if (perfLogActive) {
+                        finishPerfLogCapture(stoppedEarly = true)
+                        rebuildPauseButtons(activeRom, focusTag = "ps2_log")
+                    } else {
+                        startPerfLogCapture(activeRom)
+                        hidePauseMenu()
+                    }
+                }
+            }
+            ps2DiagRow.addView(logBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
+            if (lastSavedPerfLog.isNotBlank() && !perfLogActive) {
+                val copyLogBtn = UiKit.makeHardwareButton(
+                    this,
+                    "Скопировать лог",
+                    fillHex = "#132924", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0"
+                ).apply {
+                    tag = "ps2_copy_log"
+                    setOnClickListener {
+                        copyTextToClipboard("igruxa_ps2_perf", lastSavedPerfLog)
+                        Toast.makeText(this@EmulationActivity, "Лог скопирован в буфер", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                ps2DiagRow.addView(copyLogBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = gap })
+            }
+            pauseButtonsContainer.addView(ps2DiagRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = gap })
         }
@@ -1152,9 +1201,80 @@ class EmulationActivity : AppCompatActivity() {
         finish()
     }
 
+    private fun copyTextToClipboard(label: String, text: String) {
+        runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        }
+    }
+
+    private fun savePerfLogToDownloads(text: String) {
+        val fileName = "igruxa_ps2_perf.txt"
+        runCatching { java.io.File(filesDir, fileName).writeText(text) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val resolver = contentResolver
+                val where = "${MediaStore.Downloads.DISPLAY_NAME}=?"
+                resolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, where, arrayOf(fileName))
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    }
+                }
+            }
+        } else {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                java.io.File(dir, fileName).writeText(text)
+            }
+        }
+    }
+
+    private fun startPerfLogCapture(activeRom: RomEntry) {
+        perfLogLines.clear()
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val gpu = UpscaleNativeBridge.getRendererName().ifBlank { "?" }
+        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "?"
+        perfLogLines.add("# IGRUXA PS2 PERF ($stamp) | ${Build.MANUFACTURER} ${Build.MODEL} | SDK ${Build.VERSION.SDK_INT} $abi")
+        perfLogLines.add("# Game: ${activeRom.title} | res=$ps2ResScale | bil=$ps2Bilinear | 16:9=$ps2Widescreen | GPU=$gpu")
+        perfLogLines.add("# Columns: T+s | live perf & /proc thread-CPU snapshot")
+        perfLogActive = true
+        perfLogTicksLeft = 30
+        perfLogStartMs = System.currentTimeMillis()
+        perfHudBadge.visibility = View.VISIBLE
+        schedulePerfHudTick()
+        Toast.makeText(this, "Запись лога 15с: играйте в тяжёлой 3D-сцене", Toast.LENGTH_LONG).show()
+    }
+
+    private fun finishPerfLogCapture(stoppedEarly: Boolean) {
+        if (!perfLogActive) return
+        perfLogActive = false
+        perfLogTicksLeft = 0
+        perfHudBadge.visibility = if (showPerfHud) View.VISIBLE else View.GONE
+        val footer = if (stoppedEarly) "# Stopped early" else "# Finished 15s capture"
+        perfLogLines.add(footer)
+        val fullText = perfLogLines.joinToString("\n")
+        lastSavedPerfLog = fullText
+        copyTextToClipboard("igruxa_ps2_perf", fullText)
+        savePerfLogToDownloads(fullText)
+        Toast.makeText(
+            this,
+            "Лог готов (${perfLogLines.size} стр): скопирован в буфер и Downloads/igruxa_ps2_perf.txt",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
     private val perfHudTickRunnable = object : Runnable {
         override fun run() {
-            if (isFinishing || isDestroyed || !showPerfHud) return
+            if (isFinishing || isDestroyed || (!showPerfHud && !perfLogActive)) return
             val stats = UpscaleNativeBridge.getPerfStats()
             val sys = rom?.system ?: ConsoleSystem.NES
             if (stats != null) {
@@ -1168,38 +1288,73 @@ class EmulationActivity : AppCompatActivity() {
                     stats.glAvgMs >= 10f -> "Упор: GPU/GLES"
                     else -> "Упор: 3D/VRAM"
                 }
-                val sb = StringBuilder()
-                sb.append(String.format(java.util.Locale.US, "%s %.1f FPS · EE/GS %.1fмс (пик %.1f)", sys.badge, stats.fps, stats.emuAvgMs, stats.emuMaxMs))
-                if (stats.hwGlesActive || stats.glAvgMs >= 0.4f) {
-                    sb.append(String.format(java.util.Locale.US, " · GPU %.1fмс", stats.glAvgMs))
+                if (perfLogActive) {
+                    val elapsedSec = ((System.currentTimeMillis() - perfLogStartMs) / 100L) / 10f
+                    val snap = UpscaleNativeBridge.getDebugSnapshot()
+                    val line = if (snap.isNotBlank()) {
+                        String.format(java.util.Locale.US, "T+%.1fs | %s", elapsedSec, snap)
+                    } else {
+                        String.format(
+                            java.util.Locale.US,
+                            "T+%.1fs | fps=%.1f hz=%.1f wall=%.1f cpu=%.1f pre=%.1f gpu=%.1f aud=%d/%d",
+                            elapsedSec, stats.fps, stats.runHz, stats.emuAvgMs, stats.threadCpuAvgMs,
+                            stats.prePresentAvgMs, stats.glAvgMs, stats.audioQueuedMs, stats.audioDrops
+                        )
+                    }
+                    perfLogLines.add(line)
+                    perfLogTicksLeft -= 1
+                    if (perfLogTicksLeft <= 0) {
+                        finishPerfLogCapture(stoppedEarly = false)
+                    }
                 }
-                if (sys == ConsoleSystem.PS2) {
-                    sb.append(" · Звук ").append(stats.audioQueuedMs).append("мс")
-                    if (stats.audioDrops > 0) sb.append(" (-").append(stats.audioDrops).append(")")
-                    if (stats.gameConfigBound) sb.append(" · GC✓")
+                if (showPerfHud || perfLogActive) {
+                    val sb = StringBuilder()
+                    if (perfLogActive) {
+                        sb.append("● LOG ").append((perfLogTicksLeft + 1) / 2).append("с · ")
+                    }
+                    sb.append(
+                        String.format(
+                            java.util.Locale.US,
+                            "%s %.1f FPS · EE/GS %.1f (CPU %.1f) · пик %.1f",
+                            sys.badge, stats.fps, stats.emuAvgMs, stats.threadCpuAvgMs, stats.emuMaxMs
+                        )
+                    )
+                    if (stats.hwGlesActive || stats.glAvgMs >= 0.4f) {
+                        sb.append(String.format(java.util.Locale.US, " · GPU %.1fмс", stats.glAvgMs))
+                    }
+                    if (sys == ConsoleSystem.PS2) {
+                        sb.append(" · Звук ").append(stats.audioQueuedMs).append("мс")
+                        if (stats.audioDrops > 0) sb.append(" (-").append(stats.audioDrops).append(")")
+                        if (stats.gameConfigBound) sb.append(" · GC✓")
+                    }
+                    if (gpu.isNotBlank()) sb.append("\n").append(gpu) else sb.append("\n")
+                    sb.append(if (gpu.isNotBlank()) " · " else "").append(bottleneck)
+                    perfHudBadge.text = sb.toString()
                 }
-                if (gpu.isNotBlank()) sb.append("\n").append(gpu) else sb.append("\n")
-                sb.append(if (gpu.isNotBlank()) " · " else "").append(bottleneck)
-                perfHudBadge.text = sb.toString()
             }
-            perfHudHandler.postDelayed(this, 500L)
+            if (showPerfHud || perfLogActive) {
+                perfHudHandler.postDelayed(this, 500L)
+            }
         }
     }
 
     private fun schedulePerfHudTick() {
         perfHudHandler.removeCallbacks(perfHudTickRunnable)
-        if (showPerfHud) perfHudHandler.post(perfHudTickRunnable)
+        if (showPerfHud || perfLogActive) perfHudHandler.post(perfHudTickRunnable)
     }
 
     override fun onResume() {
         super.onResume()
         sramSavedThisPause = false
         RetroHostHelper.enableImmersiveFullscreen(this)
-        if (showPerfHud) schedulePerfHudTick()
+        if (showPerfHud || perfLogActive) schedulePerfHudTick()
     }
 
     override fun onPause() {
         perfHudHandler.removeCallbacks(perfHudTickRunnable)
+        if (perfLogActive && perfLogLines.size >= 4) {
+            finishPerfLogCapture(stoppedEarly = true)
+        }
         resetAllTouchInputState()
         if (!sramSavedThisPause) {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
