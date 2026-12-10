@@ -261,6 +261,8 @@ object RetroHostHelper {
                 // which it then passes to Play!'s Framework::CJavaVM::SetJavaVM(vm) and binds AAssetManager.
                 UpscaleNativeBridge.initAssets(context)
                 UpscaleNativeBridge.resetPerfStats(context)
+                val perfMode = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE).getInt("ps2_perf_mode_v1", 1)
+                UpscaleNativeBridge.setPs2PerfMode(context, perfMode)
                 val loaded = runCatching { System.loadLibrary("play"); true }
                     .getOrElse { runCatching { System.load(realCorePath); true }.getOrDefault(false) }
                 if (!loaded) {
@@ -380,9 +382,10 @@ object RetroHostHelper {
         val widescreen = prefs.getBoolean("ps2_widescreen_v1", false)
         val configXml = buildString {
             appendLine("<Config>")
-            appendLine("    <Preference Name=\"audio.spublockcount\" Type=\"integer\" Value=\"12\" />")
+            appendLine("    <Preference Name=\"audio.spublockcount\" Type=\"integer\" Value=\"16\" />")
             appendLine("    <Preference Name=\"renderer.opengl.resfactor\" Type=\"integer\" Value=\"$resFactor\" />")
             appendLine("    <Preference Name=\"renderer.opengl.forcebilineartextures\" Type=\"boolean\" Value=\"$bilinear\" />")
+            appendLine("    <Preference Name=\"renderer.ramreads.enabled\" Type=\"boolean\" Value=\"false\" />")
             appendLine("    <Preference Name=\"renderer.widescreen\" Type=\"boolean\" Value=\"$widescreen\" />")
             appendLine("    <Preference Name=\"renderer.presentationmode\" Type=\"integer\" Value=\"1\" />")
             appendLine("</Config>")

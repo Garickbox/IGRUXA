@@ -17,7 +17,10 @@ object UpscaleNativeBridge {
         val hwGlesActive: Boolean,
         val threadCpuAvgMs: Float = 0f,
         val prePresentAvgMs: Float = 0f,
-        val runHz: Float = 0f
+        val runHz: Float = 0f,
+        val eePct: Int = 100,
+        val gsDrawPct: Int = 100,
+        val ps2PerfMode: Int = 1
     )
 
     @Volatile
@@ -48,6 +51,11 @@ object UpscaleNativeBridge {
         runCatching { nativeResetPerfStats() }
     }
 
+    fun setPs2PerfMode(context: Context, mode: Int) {
+        if (!ensureLoaded(context)) return
+        runCatching { nativeSetPs2PerfMode(mode.coerceIn(0, 2)) }
+    }
+
     fun getPerfStats(): PerfStats? {
         if (!loaded) return null
         val arr = runCatching { nativeGetPerfStats() }.getOrNull() ?: return null
@@ -65,7 +73,10 @@ object UpscaleNativeBridge {
             hwGlesActive = (flags and 4) != 0,
             threadCpuAvgMs = if (arr.size > 7) arr[7].coerceAtLeast(0L) / 1000f else 0f,
             prePresentAvgMs = if (arr.size > 8) arr[8].coerceAtLeast(0L) / 1000f else 0f,
-            runHz = if (arr.size > 9) arr[9].coerceAtLeast(0L) / 10f else 0f
+            runHz = if (arr.size > 9) arr[9].coerceAtLeast(0L) / 10f else 0f,
+            eePct = if (arr.size > 10) arr[10].toInt().coerceIn(25, 100) else 100,
+            gsDrawPct = if (arr.size > 11) arr[11].toInt().coerceIn(25, 100) else 100,
+            ps2PerfMode = if (arr.size > 12) arr[12].toInt().coerceIn(0, 2) else 1
         )
     }
 
@@ -101,6 +112,9 @@ object UpscaleNativeBridge {
 
     @JvmStatic
     private external fun nativeResetPerfStats()
+
+    @JvmStatic
+    private external fun nativeSetPs2PerfMode(mode: Int)
 
     @JvmStatic
     private external fun nativeGetPerfStats(): LongArray

@@ -70,6 +70,7 @@ class EmulationActivity : AppCompatActivity() {
         private const val KEY_PS2_BILINEAR = "ps2_bilinear_v1"
         private const val KEY_PS2_WIDESCREEN = "ps2_widescreen_v1"
         private const val KEY_SHOW_PERF_HUD = "show_perf_hud_v1"
+        private const val KEY_PS2_PERF_MODE = "ps2_perf_mode_v1"
     }
 
     private lateinit var repo: RomRepository
@@ -120,6 +121,7 @@ class EmulationActivity : AppCompatActivity() {
     private var ps2ResScale = "1x"
     private var ps2Bilinear = false
     private var ps2Widescreen = false
+    private var ps2PerfMode = 1
     private var showPerfHud = false
     private var perfLogActive = false
     private var perfLogTicksLeft = 0
@@ -180,6 +182,7 @@ class EmulationActivity : AppCompatActivity() {
         ps2ResScale = prefs.getString(KEY_PS2_RES_SCALE, "1x") ?: "1x"
         ps2Bilinear = prefs.getBoolean(KEY_PS2_BILINEAR, false)
         ps2Widescreen = prefs.getBoolean(KEY_PS2_WIDESCREEN, false)
+        ps2PerfMode = prefs.getInt(KEY_PS2_PERF_MODE, 1).coerceIn(0, 2)
         showPerfHud = if (prefs.contains(KEY_SHOW_PERF_HUD)) {
             prefs.getBoolean(KEY_SHOW_PERF_HUD, activeRom.system == ConsoleSystem.PS2)
         } else {
@@ -1098,9 +1101,45 @@ class EmulationActivity : AppCompatActivity() {
             ).apply { bottomMargin = gap })
 
             val ps2DiagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val perfLabel = when (ps2PerfMode) {
+                2 -> "Ускор: Турбо"
+                0 -> "Ускор: 100%"
+                else -> "Ускор: Авто"
+            }
+            val perfModeBtn = UiKit.makeHardwareButton(
+                this,
+                perfLabel,
+                fillHex = when (ps2PerfMode) {
+                    2 -> "#2A1F0D"
+                    0 -> UiKit.SURFACE_KEY_ALT
+                    else -> "#0F2922"
+                },
+                strokeHex = when (ps2PerfMode) {
+                    2 -> UiKit.AMBER
+                    0 -> UiKit.BORDER_SUBTLE
+                    else -> UiKit.EMERALD
+                },
+                textHex = when (ps2PerfMode) {
+                    2 -> "#FDE68A"
+                    0 -> UiKit.TEXT_MUTED
+                    else -> "#A7F3D0"
+                }
+            ).apply {
+                tag = "ps2_perf_mode"
+                setOnClickListener {
+                    ps2PerfMode = when (ps2PerfMode) {
+                        1 -> 2
+                        2 -> 0
+                        else -> 1
+                    }
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(KEY_PS2_PERF_MODE, ps2PerfMode).apply()
+                    UpscaleNativeBridge.setPs2PerfMode(this@EmulationActivity, ps2PerfMode)
+                    rebuildPauseButtons(activeRom, focusTag = "ps2_perf_mode")
+                }
+            }
             val logBtn = UiKit.makeHardwareButton(
                 this,
-                if (perfLogActive) "Стоп лог (${(perfLogTicksLeft + 1) / 2}с)" else "Лог 15с (отладка)",
+                if (perfLogActive) "Стоп (${(perfLogTicksLeft + 1) / 2}с)" else "Лог 15с",
                 fillHex = if (perfLogActive) "#3A171C" else "#162033",
                 strokeHex = if (perfLogActive) "#F87171" else UiKit.PS2_CYAN,
                 textHex = if (perfLogActive) "#FECACA" else "#E0F2FE"
@@ -1116,11 +1155,12 @@ class EmulationActivity : AppCompatActivity() {
                     }
                 }
             }
-            ps2DiagRow.addView(logBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
+            ps2DiagRow.addView(perfModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
+            ps2DiagRow.addView(logBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = gap })
             if (lastSavedPerfLog.isNotBlank() && !perfLogActive) {
                 val copyLogBtn = UiKit.makeHardwareButton(
                     this,
-                    "Скопировать лог",
+                    "Копир.",
                     fillHex = "#132924", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0"
                 ).apply {
                     tag = "ps2_copy_log"
@@ -1129,7 +1169,7 @@ class EmulationActivity : AppCompatActivity() {
                         Toast.makeText(this@EmulationActivity, "Лог скопирован в буфер", Toast.LENGTH_SHORT).show()
                     }
                 }
-                ps2DiagRow.addView(copyLogBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = gap })
+                ps2DiagRow.addView(copyLogBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f).apply { marginStart = gap })
             }
             pauseButtonsContainer.addView(ps2DiagRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1244,7 +1284,7 @@ class EmulationActivity : AppCompatActivity() {
         val gpu = UpscaleNativeBridge.getRendererName().ifBlank { "?" }
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "?"
         perfLogLines.add("# IGRUXA PS2 PERF ($stamp) | ${Build.MANUFACTURER} ${Build.MODEL} | SDK ${Build.VERSION.SDK_INT} $abi")
-        perfLogLines.add("# Game: ${activeRom.title} | res=$ps2ResScale | bil=$ps2Bilinear | 16:9=$ps2Widescreen | GPU=$gpu")
+        perfLogLines.add("# Game: ${activeRom.title} | res=$ps2ResScale | bil=$ps2Bilinear | 16:9=$ps2Widescreen | perf=$ps2PerfMode | GPU=$gpu")
         perfLogLines.add("# Columns: T+s | live perf & /proc thread-CPU snapshot")
         perfLogActive = true
         perfLogTicksLeft = 30
@@ -1296,9 +1336,10 @@ class EmulationActivity : AppCompatActivity() {
                     } else {
                         String.format(
                             java.util.Locale.US,
-                            "T+%.1fs | fps=%.1f hz=%.1f wall=%.1f cpu=%.1f pre=%.1f gpu=%.1f aud=%d/%d",
+                            "T+%.1fs | fps=%.1f hz=%.1f wall=%.1f cpu=%.1f pre=%.1f gpu=%.1f ee=%d%% gs=%d%% aud=%d/%d",
                             elapsedSec, stats.fps, stats.runHz, stats.emuAvgMs, stats.threadCpuAvgMs,
-                            stats.prePresentAvgMs, stats.glAvgMs, stats.audioQueuedMs, stats.audioDrops
+                            stats.prePresentAvgMs, stats.glAvgMs, stats.eePct, stats.gsDrawPct,
+                            stats.audioQueuedMs, stats.audioDrops
                         )
                     }
                     perfLogLines.add(line)
@@ -1323,6 +1364,8 @@ class EmulationActivity : AppCompatActivity() {
                         sb.append(String.format(java.util.Locale.US, " · GPU %.1fмс", stats.glAvgMs))
                     }
                     if (sys == ConsoleSystem.PS2) {
+                        sb.append(" · EE ").append(stats.eePct).append("%")
+                        if (stats.gsDrawPct < 100) sb.append(" · GS ").append(stats.gsDrawPct).append("%")
                         sb.append(" · Звук ").append(stats.audioQueuedMs).append("мс")
                         if (stats.audioDrops > 0) sb.append(" (-").append(stats.audioDrops).append(")")
                         if (stats.gameConfigBound) sb.append(" · GC✓")

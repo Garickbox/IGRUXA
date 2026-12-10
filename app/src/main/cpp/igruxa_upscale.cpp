@@ -91,8 +91,42 @@ struct PerfMonitor {
     int64_t prevProcSampleNs = 0;
 };
 
+struct Ps2PerfTuner {
+    using SetEeScaleFn = void (*)(void*, uint32_t, uint32_t);
+    using GetGsHandlerFn = void* (*)(void*);
+    using SetDrawEnabledFn = void (*)(void*, bool);
+    using VmVoidFn = void (*)(void*);
+
+    std::mutex vmMutex;
+    void* vm = nullptr;
+    SetEeScaleFn setEeScale = nullptr;
+    GetGsHandlerFn getGsHandler = nullptr;
+    SetDrawEnabledFn setDrawEnabled = nullptr;
+
+    void** slotCreate = nullptr; void* origCreate = nullptr;
+    void** slotResume = nullptr; void* origResume = nullptr;
+    void** slotD2 = nullptr;     void* origD2 = nullptr;
+    void** slotD0 = nullptr;     void* origD0 = nullptr;
+    std::atomic<bool> hooksActive{false};
+
+    std::atomic<int> mode{1};         // 0=OFF(100%), 1=AUTO, 2=TURBO
+    std::atomic<int> eePct{100};
+    std::atomic<int> gsDrawPct{100};  // 100=all, 67=2/3, 50=1/2
+
+    int eeLevel = 0;                  // 0:1/1, 1:3/4, 2:2/3, 3:3/5, 4:1/2
+    int gsSkipMode = 0;               // 0:none, 1:skip 1-in-3, 2:skip 1-in-2
+    int warmupWindows = 0;
+    int lowFpsStreak = 0;
+    int highFpsStreak = 0;
+    int gsSlowStreak = 0;
+    int gsFastStreak = 0;
+    uint64_t drawSeq = 0;
+    int lastDrawSent = -1;
+};
+
 AudioRingState g_audioRing;
 PerfMonitor g_perf;
+Ps2PerfTuner g_ps2Tune;
 
 void set_last_error(const char* msg) {
     if (!msg || !*msg) return;
@@ -227,6 +261,238 @@ void install_audio_ring_hook(void* coreHandle) {
     LOGI("Installed zero-drop CSH_LibreAudio ring hook");
 }
 
+void ps2_tuner_apply_ee_level_locked(int level) {
+    static constexpr uint32_t kNum[5] = {1u, 3u, 2u, 3u, 1u};
+    static constexpr uint32_t kDen[5] = {1u, 4u, 3u, 5u, 2u};
+    static constexpr int kPct[5]      = {100, 75, 66, 60, 50};
+    if (level < 0) level = 0;
+    if (level > 4) level = 4;
+    g_ps2Tune.eeLevel = level;
+    g_ps2Tune.eePct.store(kPct[level], std::memory_order_relaxed);
+    if (g_ps2Tune.vm && g_ps2Tune.setEeScale) {
+        g_ps2Tune.setEeScale(g_ps2Tune.vm, kNum[level], kDen[level]);
+    }
+}
+
+void ps2_tuner_reset_dynamic_state() {
+    std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+    g_ps2Tune.eeLevel = 0;
+    g_ps2Tune.gsSkipMode = 0;
+    g_ps2Tune.warmupWindows = 0;
+    g_ps2Tune.lowFpsStreak = 0;
+    g_ps2Tune.highFpsStreak = 0;
+    g_ps2Tune.gsSlowStreak = 0;
+    g_ps2Tune.gsFastStreak = 0;
+    g_ps2Tune.drawSeq = 0;
+    g_ps2Tune.lastDrawSent = -1;
+    g_ps2Tune.eePct.store(100, std::memory_order_relaxed);
+    g_ps2Tune.gsDrawPct.store(100, std::memory_order_relaxed);
+}
+
+void hooked_cps2vm_create_vm(void* self) {
+    Ps2PerfTuner::VmVoidFn orig = reinterpret_cast<Ps2PerfTuner::VmVoidFn>(g_ps2Tune.origCreate);
+    if (orig) orig(self);
+    std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+    g_ps2Tune.vm = self;
+    g_ps2Tune.lastDrawSent = -1;
+}
+
+void hooked_cps2vm_resume(void* self) {
+    {
+        std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+        g_ps2Tune.vm = self;
+    }
+    Ps2PerfTuner::VmVoidFn orig = reinterpret_cast<Ps2PerfTuner::VmVoidFn>(g_ps2Tune.origResume);
+    if (orig) orig(self);
+}
+
+void hooked_cps2vm_d2(void* self) {
+    {
+        std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+        if (g_ps2Tune.vm == self) g_ps2Tune.vm = nullptr;
+    }
+    Ps2PerfTuner::VmVoidFn orig = reinterpret_cast<Ps2PerfTuner::VmVoidFn>(g_ps2Tune.origD2);
+    if (orig) orig(self);
+}
+
+void hooked_cps2vm_d0(void* self) {
+    {
+        std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+        if (g_ps2Tune.vm == self) g_ps2Tune.vm = nullptr;
+    }
+    Ps2PerfTuner::VmVoidFn orig = reinterpret_cast<Ps2PerfTuner::VmVoidFn>(g_ps2Tune.origD0);
+    if (orig) orig(self);
+}
+
+void install_ps2_perf_hooks(void* coreHandle) {
+    if (!coreHandle || g_ps2Tune.hooksActive.load(std::memory_order_acquire)) return;
+    g_ps2Tune.setEeScale = reinterpret_cast<Ps2PerfTuner::SetEeScaleFn>(
+        dlsym(coreHandle, "_ZN6CPS2VM19SetEeFrequencyScaleEjj")
+    );
+    g_ps2Tune.getGsHandler = reinterpret_cast<Ps2PerfTuner::GetGsHandlerFn>(
+        dlsym(coreHandle, "_ZN6CPS2VM12GetGSHandlerEv")
+    );
+    g_ps2Tune.setDrawEnabled = reinterpret_cast<Ps2PerfTuner::SetDrawEnabledFn>(
+        dlsym(coreHandle, "_ZN10CGSHandler14SetDrawEnabledEb")
+    );
+    void** vtable = reinterpret_cast<void**>(dlsym(coreHandle, "_ZTV6CPS2VM"));
+    void* symCreate = dlsym(coreHandle, "_ZN6CPS2VM8CreateVMEv");
+    void* symResume = dlsym(coreHandle, "_ZN6CPS2VM6ResumeEv");
+    void* symD2 = dlsym(coreHandle, "_ZN6CPS2VMD2Ev");
+    void* symD0 = dlsym(coreHandle, "_ZN6CPS2VMD0Ev");
+    if (!vtable || !symResume) return;
+
+    for (int i = 2; i < 16; ++i) {
+        if (symCreate && vtable[i] == symCreate) g_ps2Tune.slotCreate = &vtable[i];
+        if (vtable[i] == symResume) g_ps2Tune.slotResume = &vtable[i];
+        if (symD2 && vtable[i] == symD2) g_ps2Tune.slotD2 = &vtable[i];
+        if (symD0 && vtable[i] == symD0) g_ps2Tune.slotD0 = &vtable[i];
+    }
+    if (!g_ps2Tune.slotResume) return;
+    if (!set_page_writable(g_ps2Tune.slotResume, true)) return;
+    if (g_ps2Tune.slotCreate) {
+        set_page_writable(g_ps2Tune.slotCreate, true);
+        g_ps2Tune.origCreate = *g_ps2Tune.slotCreate;
+        *g_ps2Tune.slotCreate = reinterpret_cast<void*>(&hooked_cps2vm_create_vm);
+    }
+    g_ps2Tune.origResume = *g_ps2Tune.slotResume;
+    *g_ps2Tune.slotResume = reinterpret_cast<void*>(&hooked_cps2vm_resume);
+    if (g_ps2Tune.slotD2) {
+        set_page_writable(g_ps2Tune.slotD2, true);
+        g_ps2Tune.origD2 = *g_ps2Tune.slotD2;
+        *g_ps2Tune.slotD2 = reinterpret_cast<void*>(&hooked_cps2vm_d2);
+    }
+    if (g_ps2Tune.slotD0) {
+        set_page_writable(g_ps2Tune.slotD0, true);
+        g_ps2Tune.origD0 = *g_ps2Tune.slotD0;
+        *g_ps2Tune.slotD0 = reinterpret_cast<void*>(&hooked_cps2vm_d0);
+    }
+    set_page_writable(g_ps2Tune.slotResume, false);
+    ps2_tuner_reset_dynamic_state();
+    g_ps2Tune.hooksActive.store(true, std::memory_order_release);
+    LOGI("Installed adaptive PS2 EE/GS optimizer hooks (eeScale=%p, drawEn=%p)",
+         reinterpret_cast<void*>(g_ps2Tune.setEeScale),
+         reinterpret_cast<void*>(g_ps2Tune.setDrawEnabled));
+}
+
+void uninstall_ps2_perf_hooks() {
+    {
+        std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+        g_ps2Tune.vm = nullptr;
+    }
+    if (!g_ps2Tune.hooksActive.exchange(false, std::memory_order_acq_rel)) return;
+    auto restoreSlot = [](void** slot, void* orig) {
+        if (slot && orig && set_page_writable(slot, true)) {
+            *slot = orig;
+            set_page_writable(slot, false);
+        }
+    };
+    restoreSlot(g_ps2Tune.slotCreate, g_ps2Tune.origCreate);
+    restoreSlot(g_ps2Tune.slotResume, g_ps2Tune.origResume);
+    restoreSlot(g_ps2Tune.slotD2, g_ps2Tune.origD2);
+    restoreSlot(g_ps2Tune.slotD0, g_ps2Tune.origD0);
+    g_ps2Tune.slotCreate = nullptr; g_ps2Tune.origCreate = nullptr;
+    g_ps2Tune.slotResume = nullptr; g_ps2Tune.origResume = nullptr;
+    g_ps2Tune.slotD2 = nullptr;     g_ps2Tune.origD2 = nullptr;
+    g_ps2Tune.slotD0 = nullptr;     g_ps2Tune.origD0 = nullptr;
+    ps2_tuner_reset_dynamic_state();
+}
+
+void ps2_tuner_before_retro_run() {
+    if (!g_ps2Tune.hooksActive.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+    if (!g_ps2Tune.vm || !g_ps2Tune.getGsHandler || !g_ps2Tune.setDrawEnabled) return;
+    void* gs = g_ps2Tune.getGsHandler(g_ps2Tune.vm);
+    if (!gs) return;
+    const int mode = g_ps2Tune.mode.load(std::memory_order_relaxed);
+    const int skipMode = (mode == 0) ? 0 : g_ps2Tune.gsSkipMode;
+    bool drawThis = true;
+    if (skipMode == 1) {
+        drawThis = (g_ps2Tune.drawSeq % 3u) != 2u;
+    } else if (skipMode >= 2) {
+        drawThis = (g_ps2Tune.drawSeq % 2u) == 0u;
+    }
+    g_ps2Tune.drawSeq++;
+    const int want = drawThis ? 1 : 0;
+    if (want != g_ps2Tune.lastDrawSent) {
+        g_ps2Tune.setDrawEnabled(gs, drawThis);
+        g_ps2Tune.lastDrawSent = want;
+    }
+}
+
+void ps2_tuner_on_window(int64_t fps10, int64_t wallAvgUs, int64_t cpuAvgUs) {
+    if (!g_ps2Tune.hooksActive.load(std::memory_order_relaxed)) return;
+    std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+    if (!g_ps2Tune.vm || !g_ps2Tune.setEeScale) return;
+
+    const int mode = g_ps2Tune.mode.load(std::memory_order_relaxed);
+    if (mode == 0) {
+        if (g_ps2Tune.eeLevel != 0) ps2_tuner_apply_ee_level_locked(0);
+        if (g_ps2Tune.gsSkipMode != 0) {
+            g_ps2Tune.gsSkipMode = 0;
+            g_ps2Tune.gsDrawPct.store(100, std::memory_order_relaxed);
+        }
+        return;
+    }
+    if (g_ps2Tune.warmupWindows < 4) {
+        g_ps2Tune.warmupWindows++;
+        return;
+    }
+
+    const int maxEeLevel = (mode == 2) ? 4 : 3;
+    const int downFpsThresh = (mode == 2) ? 530 : 480;
+    if (fps10 < downFpsThresh && wallAvgUs > 20500) {
+        g_ps2Tune.highFpsStreak = 0;
+        g_ps2Tune.lowFpsStreak++;
+        const int needStreak = (mode == 2) ? 2 : 3;
+        if (g_ps2Tune.lowFpsStreak >= needStreak && g_ps2Tune.eeLevel < maxEeLevel) {
+            const int step = (mode == 2 && g_ps2Tune.eeLevel == 0) ? 2 : (g_ps2Tune.eeLevel + 1);
+            ps2_tuner_apply_ee_level_locked(std::min(step, maxEeLevel));
+            g_ps2Tune.lowFpsStreak = 0;
+        }
+    } else if (fps10 >= 575 && cpuAvgUs < 15500) {
+        g_ps2Tune.lowFpsStreak = 0;
+        g_ps2Tune.highFpsStreak++;
+        if (g_ps2Tune.highFpsStreak >= 6 && g_ps2Tune.eeLevel > 0) {
+            ps2_tuner_apply_ee_level_locked(g_ps2Tune.eeLevel - 1);
+            g_ps2Tune.highFpsStreak = 0;
+        }
+    } else {
+        g_ps2Tune.lowFpsStreak = 0;
+        g_ps2Tune.highFpsStreak = 0;
+    }
+
+    const int maxSkipMode = (mode == 2) ? 2 : 1;
+    const int64_t waitAvgUs = (wallAvgUs > cpuAvgUs) ? (wallAvgUs - cpuAvgUs) : 0;
+    const int skipFpsThresh = (mode == 2) ? 480 : 380;
+    if (g_ps2Tune.eeLevel >= 2 && fps10 < skipFpsThresh && (cpuAvgUs >= 20000 || waitAvgUs >= 8000)) {
+        g_ps2Tune.gsFastStreak = 0;
+        g_ps2Tune.gsSlowStreak++;
+        if (g_ps2Tune.gsSlowStreak >= 3) {
+            int targetSkip = g_ps2Tune.gsSkipMode;
+            if (g_ps2Tune.gsSkipMode == 0) targetSkip = 1;
+            else if (mode == 2 && fps10 < 360) targetSkip = 2;
+            targetSkip = std::min(targetSkip, maxSkipMode);
+            if (targetSkip != g_ps2Tune.gsSkipMode) {
+                g_ps2Tune.gsSkipMode = targetSkip;
+                g_ps2Tune.gsDrawPct.store(targetSkip == 2 ? 50 : (targetSkip == 1 ? 67 : 100), std::memory_order_relaxed);
+            }
+            g_ps2Tune.gsSlowStreak = 0;
+        }
+    } else if (fps10 >= 520) {
+        g_ps2Tune.gsSlowStreak = 0;
+        g_ps2Tune.gsFastStreak++;
+        if (g_ps2Tune.gsFastStreak >= 4 && g_ps2Tune.gsSkipMode > 0) {
+            g_ps2Tune.gsSkipMode--;
+            g_ps2Tune.gsDrawPct.store(g_ps2Tune.gsSkipMode == 1 ? 67 : 100, std::memory_order_relaxed);
+            g_ps2Tune.gsFastStreak = 0;
+        }
+    } else {
+        g_ps2Tune.gsSlowStreak = 0;
+        g_ps2Tune.gsFastStreak = 0;
+    }
+}
+
 void uninstall_audio_ring_hook() {
     if (!g_audioRing.hookActive.exchange(false, std::memory_order_acq_rel)) return;
     if (g_audioRing.writeSlot && g_audioRing.origWrite) {
@@ -328,6 +594,9 @@ void perf_record_run_sample(int64_t totalRunUs, int64_t glUs, int64_t cpuRunUs, 
             g_perf.cpuAvgUs.store(g_perf.cpuSumUs / n, std::memory_order_relaxed);
             g_perf.preCbAvgUs.store(g_perf.preCbSumUs / n, std::memory_order_relaxed);
             g_perf.emuMaxUs.store(g_perf.emuMaxWindowUs, std::memory_order_relaxed);
+            ps2_tuner_on_window(fps10, g_perf.emuSumUs / n, g_perf.cpuSumUs / n);
+        } else {
+            ps2_tuner_on_window(fps10, 0, 0);
         }
         g_perf.windowFrames = 0;
         g_perf.emuSumUs = 0;
@@ -476,11 +745,35 @@ Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeResetPerfStats(
     g_audioRing.drops.store(0, std::memory_order_relaxed);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeSetPs2PerfMode(
+    JNIEnv* /*env*/, jclass /*clazz*/, jint mode
+) {
+    const int clamped = (mode < 0) ? 0 : ((mode > 2) ? 2 : static_cast<int>(mode));
+    g_ps2Tune.mode.store(clamped, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+    g_ps2Tune.lowFpsStreak = 0;
+    g_ps2Tune.highFpsStreak = 0;
+    g_ps2Tune.gsSlowStreak = 0;
+    g_ps2Tune.gsFastStreak = 0;
+    if (clamped == 0) {
+        if (g_ps2Tune.eeLevel != 0) ps2_tuner_apply_ee_level_locked(0);
+        g_ps2Tune.gsSkipMode = 0;
+        g_ps2Tune.gsDrawPct.store(100, std::memory_order_relaxed);
+        if (g_ps2Tune.vm && g_ps2Tune.getGsHandler && g_ps2Tune.setDrawEnabled) {
+            if (void* gs = g_ps2Tune.getGsHandler(g_ps2Tune.vm)) {
+                g_ps2Tune.setDrawEnabled(gs, true);
+                g_ps2Tune.lastDrawSent = 1;
+            }
+        }
+    }
+}
+
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetPerfStats(
     JNIEnv* env, jclass /*clazz*/
 ) {
-    jlong values[10];
+    jlong values[13];
     values[0] = static_cast<jlong>(g_perf.fpsX10.load(std::memory_order_relaxed));
     values[1] = static_cast<jlong>(g_perf.emuAvgUs.load(std::memory_order_relaxed));
     values[2] = static_cast<jlong>(g_perf.emuMaxUs.load(std::memory_order_relaxed));
@@ -496,8 +789,11 @@ Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetPerfStats(
     values[7] = static_cast<jlong>(g_perf.cpuAvgUs.load(std::memory_order_relaxed));
     values[8] = static_cast<jlong>(g_perf.preCbAvgUs.load(std::memory_order_relaxed));
     values[9] = static_cast<jlong>(g_perf.runHzX10.load(std::memory_order_relaxed));
-    jlongArray out = env->NewLongArray(10);
-    if (out) env->SetLongArrayRegion(out, 0, 10, values);
+    values[10] = static_cast<jlong>(g_ps2Tune.eePct.load(std::memory_order_relaxed));
+    values[11] = static_cast<jlong>(g_ps2Tune.gsDrawPct.load(std::memory_order_relaxed));
+    values[12] = static_cast<jlong>(g_ps2Tune.mode.load(std::memory_order_relaxed));
+    jlongArray out = env->NewLongArray(13);
+    if (out) env->SetLongArrayRegion(out, 0, 13, values);
     return out;
 }
 
@@ -515,12 +811,15 @@ Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetDebugSnapshot(
     const double waitMs = (wallMs > cpuMs) ? (wallMs - cpuMs) : 0.0;
     const uint64_t audMs = (static_cast<uint64_t>(g_audioRing.queuedFrames.load(std::memory_order_relaxed)) * 1000ULL) / 44100ULL;
     const unsigned long long drops = static_cast<unsigned long long>(g_audioRing.drops.load(std::memory_order_relaxed));
+    const int eePct = g_ps2Tune.eePct.load(std::memory_order_relaxed);
+    const int gsPct = g_ps2Tune.gsDrawPct.load(std::memory_order_relaxed);
     const std::string th = sample_threads_and_clocks();
     char line[768];
     std::snprintf(
         line, sizeof(line),
-        "fps=%.1f run=%.1f wall=%.1f(max=%.1f) cpu=%.1f wait=%.1f pre=%.1f gl=%.1f aud=%llums drops=%llu gc=%d%s%s",
+        "fps=%.1f run=%.1f wall=%.1f(max=%.1f) cpu=%.1f wait=%.1f pre=%.1f gl=%.1f ee=%d%% gs=%d%% aud=%llums drops=%llu gc=%d%s%s",
         fps, runHz, wallMs, maxMs, cpuMs, waitMs, preMs, glMs,
+        eePct, gsPct,
         static_cast<unsigned long long>(audMs), drops,
         g_perf.gameConfigBound.load(std::memory_order_relaxed) ? 1 : 0,
         th.empty() ? "" : " | ", th.c_str()
@@ -1592,6 +1891,7 @@ void retro_init(void) {
         if (g_state.passthrough && g_state.handle) {
             bind_play_asset_manager(g_state.handle);
             install_audio_ring_hook(g_state.handle);
+            install_ps2_perf_hooks(g_state.handle);
         }
     } catch (const std::exception& e) {
         LOGE("Uncaught exception in retro_init: %s", e.what());
@@ -1605,6 +1905,7 @@ void retro_init(void) {
 }
 
 void retro_deinit(void) {
+    uninstall_ps2_perf_hooks();
     uninstall_audio_ring_hook();
     if (g_state.deinit) {
         try { g_state.deinit(); } catch (...) {}
@@ -1678,6 +1979,7 @@ void retro_run(void) {
         const auto tRun0 = std::chrono::steady_clock::now();
         g_perf.runStartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(tRun0.time_since_epoch()).count();
         const int64_t tCpu0 = thread_cpu_now_ns();
+        ps2_tuner_before_retro_run();
         try {
             g_state.run();
         } catch (const std::exception& e) {
