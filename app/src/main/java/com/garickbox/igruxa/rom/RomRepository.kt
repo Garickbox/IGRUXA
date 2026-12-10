@@ -83,6 +83,7 @@ class RomRepository(private val context: Context) {
         ZIP,
         CHD,
         CSO,
+        ZSO,
         ISZ,
         ELF,
         MDS,
@@ -106,6 +107,9 @@ class RomRepository(private val context: Context) {
             if (head[0] == 'C'.code.toByte() && head[1] == 'I'.code.toByte() &&
                 head[2] == 'S'.code.toByte() && head[3] == 'O'.code.toByte()
             ) return HeaderKind.CSO
+            if (head[0] == 'Z'.code.toByte() && head[1] == 'I'.code.toByte() &&
+                head[2] == 'S'.code.toByte() && head[3] == 'O'.code.toByte()
+            ) return HeaderKind.ZSO
             if (head[0] == 'I'.code.toByte() && head[1] == 's'.code.toByte() &&
                 head[2] == 'Z'.code.toByte() && head[3] == '!'.code.toByte()
             ) return HeaderKind.ISZ
@@ -187,6 +191,7 @@ class RomRepository(private val context: Context) {
         val detectedExt = when (kind) {
             HeaderKind.CHD -> "chd"
             HeaderKind.CSO -> "cso"
+            HeaderKind.ZSO -> "zso"
             HeaderKind.ISZ -> "isz"
             HeaderKind.ELF -> "elf"
             HeaderKind.MDS -> "mds"
@@ -194,7 +199,7 @@ class RomRepository(private val context: Context) {
             HeaderKind.ISO9660_DISC, HeaderKind.UDF_DISC -> "iso"
             else -> null
         } ?: return safe
-        val supportedDisc = ext in setOf("iso", "chd", "cso", "isz", "elf", "zip", "cue", "bin", "img", "pbp", "ccd", "m3u", "mds", "mdf")
+        val supportedDisc = ext in setOf("iso", "chd", "cso", "zso", "isz", "elf", "zip", "cue", "bin", "img", "pbp", "ccd", "m3u", "mds", "mdf")
         if (supportedDisc && !(ext == "bin" && detectedExt == "iso") && !(ext == "bin" && detectedExt == "chd")) {
             return safe
         }
@@ -237,7 +242,7 @@ class RomRepository(private val context: Context) {
                 val sz = obj.optLong("sizeBytes", fileObj.length())
                 val ext = fileObj.extension.lowercase()
                 if (sys == ConsoleSystem.PS1) {
-                    val shouldBePs2 = ext in setOf("cso", "isz", "elf", "mds", "mdf") ||
+                    val shouldBePs2 = ext in setOf("cso", "zso", "isz", "elf", "mds", "mdf") ||
                         ((ext == "iso" || ext == "chd") && (sz > 760L * 1024L * 1024L || fileObj.length() > 760L * 1024L * 1024L)) ||
                         (ext == "iso" && probeIsoForBoot2(fileObj) == true)
                     if (shouldBePs2) {
@@ -302,7 +307,7 @@ class RomRepository(private val context: Context) {
 
     sealed class ViewImportOutcome {
         data class Games(val entries: List<RomEntry>) : ViewImportOutcome()
-        data class BiosInstalled(val message: String) : ViewImportOutcome()
+        data class BiosInstalled(val message: String, val system: ConsoleSystem = ConsoleSystem.PS1) : ViewImportOutcome()
     }
 
     fun importFromUri(uri: Uri): Result<RomEntry> = runCatching {
@@ -459,7 +464,7 @@ class RomRepository(private val context: Context) {
 
             val isDiscHeader = kind in setOf(
                 HeaderKind.ISO9660_DISC, HeaderKind.UDF_DISC, HeaderKind.CHD,
-                HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF
+                HeaderKind.CSO, HeaderKind.ZSO, HeaderKind.ISZ, HeaderKind.ELF
             )
             val isDiscLike = isDiscHeader ||
                 hintSystem == ConsoleSystem.PS1 ||
@@ -470,8 +475,8 @@ class RomRepository(private val context: Context) {
 
             if (isDiscLike) {
                 val ps2Likely = hintSystem == ConsoleSystem.PS2 ||
-                    kind in setOf(HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF, HeaderKind.UDF_DISC) ||
-                    ext in setOf("cso", "isz", "elf", "mds", "mdf") ||
+                    kind in setOf(HeaderKind.CSO, HeaderKind.ZSO, HeaderKind.ISZ, HeaderKind.ELF, HeaderKind.UDF_DISC) ||
+                    ext in setOf("cso", "zso", "isz", "elf", "mds", "mdf") ||
                     declaredSize > 760L * 1024L * 1024L
                 val idPrefix = if (ps2Likely) "ps2_" else "ps1_"
                 val id = idPrefix + UUID.randomUUID().toString().take(8)
@@ -531,11 +536,17 @@ class RomRepository(private val context: Context) {
             }
 
             val bytes = baos.toByteArray()
-            if ((ext == "bin" || ext == "rom") && (bytes.size == 524288 || bytes.size == 4194304)) {
+            if ((ext == "bin" || ext == "rom") && bytes.size in (524288)..(8 * 1024 * 1024)) {
+                if (BiosManager.inspectPs2BiosBytes(bytes, effectiveName) != null) {
+                    val installed = BiosManager.installPs2BiosBytes(context, bytes, effectiveName).getOrThrow()
+                    val msg = "Установлен PS2 BIOS: ${installed.canonicalName} (${installed.regionLabel})"
+                    if (allowBiosInstall) return ViewImportOutcome.BiosInstalled(msg, ConsoleSystem.PS2)
+                    error(msg)
+                }
                 if (BiosManager.inspectBiosBytes(bytes, effectiveName) != null) {
                     val installed = BiosManager.installBiosBytes(context, bytes, effectiveName).getOrThrow()
-                    val msg = "Установлен BIOS: ${installed.canonicalName} (${installed.regionLabel})"
-                    if (allowBiosInstall) return ViewImportOutcome.BiosInstalled(msg)
+                    val msg = "Установлен PS1 BIOS: ${installed.canonicalName} (${installed.regionLabel})"
+                    if (allowBiosInstall) return ViewImportOutcome.BiosInstalled(msg, ConsoleSystem.PS1)
                     error(msg)
                 }
             }
@@ -815,7 +826,7 @@ class RomRepository(private val context: Context) {
 
         val isDiscHeader = kind in setOf(
             HeaderKind.ISO9660_DISC, HeaderKind.UDF_DISC, HeaderKind.CHD,
-            HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF
+            HeaderKind.CSO, HeaderKind.ZSO, HeaderKind.ISZ, HeaderKind.ELF
         )
         if (isDiscHeader ||
             hintSystem == ConsoleSystem.PS1 ||
@@ -825,8 +836,8 @@ class RomRepository(private val context: Context) {
             (ext == "bin" && file.length() > 8L * 1024L * 1024L)
         ) {
             val ps2Likely = hintSystem == ConsoleSystem.PS2 ||
-                kind in setOf(HeaderKind.CSO, HeaderKind.ISZ, HeaderKind.ELF, HeaderKind.UDF_DISC) ||
-                ext in setOf("cso", "isz", "elf", "mds", "mdf") ||
+                kind in setOf(HeaderKind.CSO, HeaderKind.ZSO, HeaderKind.ISZ, HeaderKind.ELF, HeaderKind.UDF_DISC) ||
+                ext in setOf("cso", "zso", "isz", "elf", "mds", "mdf") ||
                 file.length() > 760L * 1024L * 1024L
             val idPrefix = if (ps2Likely) "ps2_" else "ps1_"
             val id = idPrefix + UUID.randomUUID().toString().take(8)
@@ -906,12 +917,17 @@ class RomRepository(private val context: Context) {
                 }
                 val lower = outFile.name.lowercase()
                 if ((lower.endsWith(".bin") || lower.endsWith(".rom")) &&
-                    (outFile.length() == 524288L || outFile.length() == 4194304L)
+                    outFile.length() in 524288L..(8L * 1024L * 1024L)
                 ) {
                     val bytes = runCatching { outFile.readBytes() }.getOrNull()
-                    if (bytes != null && BiosManager.inspectBiosBytes(bytes, outFile.name) != null) {
-                        BiosManager.installBiosBytes(context, bytes, outFile.name)
-                        outFile.delete()
+                    if (bytes != null) {
+                        if (BiosManager.inspectPs2BiosBytes(bytes, outFile.name) != null) {
+                            BiosManager.installPs2BiosBytes(context, bytes, outFile.name)
+                            outFile.delete()
+                        } else if (BiosManager.inspectBiosBytes(bytes, outFile.name) != null) {
+                            BiosManager.installBiosBytes(context, bytes, outFile.name)
+                            outFile.delete()
+                        }
                     }
                 }
                 stream.closeEntry()
@@ -1022,7 +1038,7 @@ class RomRepository(private val context: Context) {
     private fun detectDiscSystem(files: List<File>, hintSystem: ConsoleSystem?): ConsoleSystem {
         if (hintSystem == ConsoleSystem.PS2) return ConsoleSystem.PS2
         if (hintSystem == ConsoleSystem.PS1) return ConsoleSystem.PS1
-        if (files.any { it.extension.lowercase() in setOf("cso", "isz", "elf", "mds", "mdf") }) {
+        if (files.any { it.extension.lowercase() in setOf("cso", "zso", "isz", "elf", "mds", "mdf") }) {
             return ConsoleSystem.PS2
         }
         val chdFiles = files.filter { it.extension.equals("chd", ignoreCase = true) }
@@ -1101,7 +1117,7 @@ class RomRepository(private val context: Context) {
         val hasIso9660 = detectSectorLayout(file) != null
         if (!hasIso9660) {
             if (kind == HeaderKind.UDF_DISC) {
-                return "Этот .iso записан только в UDF без ISO9660 (CD001) — ядро PS2 (Play!) требует стандартный ISO9660 / UDF-Bridge образ."
+                return "Этот .iso записан только в UDF без ISO9660 (CD001) — ядро PS2 (PCSX2) требует стандартный ISO9660 / UDF-Bridge образ."
             }
             return "Файл .iso не содержит файловую систему диска PS2 (ISO9660 CD001) — возможно, образ повреждён или недокачан."
         }
@@ -1127,8 +1143,14 @@ class RomRepository(private val context: Context) {
         if (ext == "cso" && kind != HeaderKind.CSO) {
             error("Файл .cso повреждён (отсутствует заголовок CISO)")
         }
-        if (ext == "isz" && kind != HeaderKind.ISZ) {
-            error("Файл .isz повреждён (отсутствует заголовок IsZ!)")
+        if (ext == "zso" && kind != HeaderKind.ZSO) {
+            error("Файл .zso повреждён (отсутствует заголовок ZISO)")
+        }
+        if (ext == "isz" || kind == HeaderKind.ISZ) {
+            error("Формат .isz не поддерживается движком PCSX2 — переконвертируй его в .iso, .chd или .zso")
+        }
+        if ((ext == "mds" || ext == "mdf" || kind == HeaderKind.MDS) && system == ConsoleSystem.PS2) {
+            error("Формат .mds/.mdf не поддерживается движком PCSX2 — используй .iso, .chd, .cso или .zso")
         }
         if (ext == "elf" && kind != HeaderKind.ELF) {
             error("Файл .elf повреждён (неверный заголовок ELF)")
@@ -1151,11 +1173,17 @@ class RomRepository(private val context: Context) {
 
         if (files.size == 1) {
             val f = files.first()
-            if (f.length() == 524288L || f.length() == 4194304L) {
+            if (f.length() in 524288L..(8L * 1024L * 1024L)) {
                 val bytes = runCatching { f.readBytes() }.getOrNull()
-                if (bytes != null && BiosManager.inspectBiosBytes(bytes, f.name) != null) {
-                    BiosManager.installBiosBytes(context, bytes, f.name)
-                    error("Это файл PS1 BIOS — установлен в System/BIOS!")
+                if (bytes != null) {
+                    if (BiosManager.inspectPs2BiosBytes(bytes, f.name) != null) {
+                        BiosManager.installPs2BiosBytes(context, bytes, f.name)
+                        error("Это файл PS2 BIOS — установлен в system/pcsx2/bios!")
+                    }
+                    if (BiosManager.inspectBiosBytes(bytes, f.name) != null) {
+                        BiosManager.installBiosBytes(context, bytes, f.name)
+                        error("Это файл PS1 BIOS — установлен в System/BIOS!")
+                    }
                 }
             }
         }
@@ -1206,7 +1234,7 @@ class RomRepository(private val context: Context) {
         val mdsFiles = updatedFiles.filter { it.extension.equals("mds", ignoreCase = true) }.sortedBy { it.name }
         val allCues = updatedFiles.filter { it.extension.equals("cue", ignoreCase = true) }.sortedBy { it.name }
         val ccdFiles = updatedFiles.filter { it.extension.equals("ccd", ignoreCase = true) }.sortedBy { it.name }
-        val csoFiles = updatedFiles.filter { it.extension.lowercase() in setOf("cso", "isz") }.sortedBy { it.name }
+        val csoFiles = updatedFiles.filter { it.extension.lowercase() in setOf("cso", "zso", "isz") }.sortedBy { it.name }
         val isoFiles = updatedFiles.filter { it.extension.equals("iso", ignoreCase = true) }.sortedBy { it.name }
         val elfFiles = updatedFiles.filter { it.extension.equals("elf", ignoreCase = true) }.sortedBy { it.name }
         val exeFiles = updatedFiles.filter { it.extension.equals("exe", ignoreCase = true) }.sortedBy { it.name }
@@ -1225,15 +1253,15 @@ class RomRepository(private val context: Context) {
             }
         }
         if (discCandidates.isEmpty() && m3uExisting == null && exeFiles.isEmpty()) {
-            error("Не найдены поддерживаемые файлы образа (.chd, .iso, .cso, .mds, .cue, .bin, папка с SYSTEM.CNF)")
+            error("Не найдены поддерживаемые файлы образа (.iso, .chd, .cso, .zso, .cue, .bin, папка с SYSTEM.CNF)")
         }
 
         val bootFile: File
         val discCount: Int
-        if (m3uExisting != null && resolvedSystem != ConsoleSystem.PS2) {
+        if (m3uExisting != null) {
             bootFile = m3uExisting
             discCount = m3uExisting.readLines().count { it.trim().isNotEmpty() && !it.trim().startsWith("#") }.coerceAtLeast(1)
-        } else if (discCandidates.size > 1 && resolvedSystem != ConsoleSystem.PS2) {
+        } else if (discCandidates.size > 1) {
             val autoM3u = File(gameDir, "playlist.m3u")
             autoM3u.writeText(discCandidates.joinToString("\n") { it.name } + "\n")
             bootFile = autoM3u

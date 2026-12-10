@@ -134,11 +134,19 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            val isPs2 = selectedConsole == ConsoleSystem.PS2
             lifecycleScope.launch {
-                val res = withContext(Dispatchers.IO) { BiosManager.importFromUri(this@MainActivity, uri) }
+                val res = withContext(Dispatchers.IO) {
+                    if (isPs2) {
+                        BiosManager.importPs2FromUri(this@MainActivity, uri)
+                    } else {
+                        BiosManager.importFromUri(this@MainActivity, uri)
+                    }
+                }
                 res.onSuccess { msg ->
                     Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                     updateShellHeaderAndControllers()
+                    updateConsolePickerCounts()
                 }.onFailure { err ->
                     Toast.makeText(this@MainActivity, "Ошибка BIOS: ${err.message}", Toast.LENGTH_LONG).show()
                 }
@@ -189,6 +197,7 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             BiosManager.ensureBiosReady(this@MainActivity)
+            BiosManager.ensurePs2BiosReady(this@MainActivity)
             withContext(Dispatchers.Main) {
                 updateConsolePickerCounts()
                 updateShellHeaderAndControllers()
@@ -223,10 +232,10 @@ class MainActivity : AppCompatActivity() {
                             startActivity(
                                 Intent(this@MainActivity, TvServerActivity::class.java)
                                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                                    .putExtra(TvServerActivity.EXTRA_OPEN_SYSTEM_ID, ConsoleSystem.PS1.id)
+                                    .putExtra(TvServerActivity.EXTRA_OPEN_SYSTEM_ID, outcome.system.id)
                             )
                         } else {
-                            enterConsoleShell(ConsoleSystem.PS1)
+                            enterConsoleShell(outcome.system)
                             updateConsolePickerCounts()
                         }
                     }
@@ -556,8 +565,8 @@ class MainActivity : AppCompatActivity() {
             system = ConsoleSystem.PS2,
             accentHex = UiKit.PS2_CYAN,
             badgeText = "PS2",
-            title = "PS2 (Play!)",
-            subtitle = "GLES3 · HLE · .iso / .chd"
+            title = "PS2 (PCSX2)",
+            subtitle = "Vulkan / OpenGL · .iso / .chd / .zso"
         ) { enterConsoleShell(ConsoleSystem.PS2) }
         ps2CardMeta = ps2Meta
 
@@ -716,7 +725,13 @@ class MainActivity : AppCompatActivity() {
             fillHex = "#1E1B4B", strokeHex = UiKit.PS_INDIGO, textHex = "#C7D2FE",
             textSizeSp = 11f, padH = 10, padV = 7
         ).apply {
-            setOnClickListener { showPs1BiosDialog() }
+            setOnClickListener {
+                if (selectedConsole == ConsoleSystem.PS2) {
+                    showPs2BiosDialog()
+                } else {
+                    showPs1BiosDialog()
+                }
+            }
         }
 
         val addFileBtn = UiKit.makeHardwareButton(
@@ -1000,10 +1015,10 @@ class MainActivity : AppCompatActivity() {
             ConsoleSystem.NES -> "Поиск Dendy: Contra, Battle City, Mario, Chip 'n Dale..."
             ConsoleSystem.SEGA_MD -> "Поиск Sega: Mortal Kombat, Sonic, Hollow Knight, Streets of Rage..."
             ConsoleSystem.PS1 -> "Поиск PS1: Tekken 3, Resident Evil, Silent Hill, Diablo..."
-            ConsoleSystem.PS2 -> "Поиск PS2: .iso / .cso / .isz / .elf..."
+            ConsoleSystem.PS2 -> "Поиск PS2: .iso / .chd / .zso / .cso..."
         }
         emptyStateDesc.text = when (system) {
-            ConsoleSystem.PS2 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS2, либо открой свой образ (.iso, .chd, .cso, .isz, .zip) из проводника — игра добавится в список."
+            ConsoleSystem.PS2 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS2, либо открой свой образ (.iso, .chd, .zso, .cso, .bin, .zip) из проводника — игра добавится в список."
             ConsoleSystem.PS1 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS1 в один клик, либо открой файл (.chd, .pbp, .cue, .bin, .iso, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.SEGA_MD -> "Открой «КАТАЛОГ ИГР» и скачай игру Sega в один клик, либо открой файл (.md, .gen, .smd, .bin, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.NES -> "Открой «КАТАЛОГ ИГР» и скачай игру Dendy в один клик, либо открой файл (.nes, .fds, .zip) из проводника — он сразу добавится в список."
@@ -1040,7 +1055,13 @@ class MainActivity : AppCompatActivity() {
         ps1CardMeta.text = "Моих: $ps1Local · Каталог: ${if (ps1Cat > 0) ps1Cat else 73}\n${bios.shortLabel()}"
         if (::ps2CardMeta.isInitialized) {
             val effPs2Cat = if (ps2Cat > 0) ps2Cat else 37
-            ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat\nHLE BIOS ✓"
+            val ps2Bios = BiosManager.getPs2Status(this)
+            val rend = RetroHostHelper.shortPs2RendererLabel(
+                getSharedPreferences(PREFS, MODE_PRIVATE).getString(RetroHostHelper.KEY_PS2_RENDERER, "Vulkan")
+                    ?: "Vulkan"
+            )
+            val biosTag = if (ps2Bios.hasBios) "BIOS ✓" else "нужен BIOS"
+            ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat\n$rend · $biosTag"
         }
         pickerGamepadStatus.text = padSummary
     }
@@ -1051,9 +1072,23 @@ class MainActivity : AppCompatActivity() {
         shellConsoleBadge.background = makeSystemTagBg(this, sys)
         shellConsoleTitle.text = sys.displayName
 
-        if (sys == ConsoleSystem.PS1) {
+        if (sys == ConsoleSystem.PS1 || sys == ConsoleSystem.PS2) {
             shellBiosBtn.visibility = View.VISIBLE
-            shellBiosBtn.text = BiosManager.getStatus(this).shortLabel()
+            if (sys == ConsoleSystem.PS2) {
+                val st = BiosManager.getPs2Status(this)
+                shellBiosBtn.text = st.shortLabel()
+                UiKit.styleHardwareButton(
+                    shellBiosBtn, st.hasBios,
+                    accentFill = "#0E2235", accentStroke = UiKit.PS2_CYAN, accentText = "#BAE6FD",
+                    idleFill = "#2E1518", idleStroke = UiKit.AMBER, idleText = "#FDE68A"
+                )
+            } else {
+                shellBiosBtn.text = BiosManager.getStatus(this).shortLabel()
+                UiKit.styleHardwareButton(
+                    shellBiosBtn, true,
+                    accentFill = "#1E1B4B", accentStroke = UiKit.PS_INDIGO, accentText = "#C7D2FE"
+                )
+            }
             dualShockBtn.visibility = View.VISIBLE
             val ds = HardwareControllerConfig.isPs1DualShockEnabled(this)
             dualShockBtn.text = if (ds) "DualShock ✓" else "Digital Pad"
@@ -1266,6 +1301,81 @@ class MainActivity : AppCompatActivity() {
             .let { urlDlg -> if (!isFinishing && !isDestroyed) runCatching { urlDlg.show() } }
     }
 
+    private fun showPs2BiosDialog() {
+        val status = BiosManager.getPs2Status(this)
+        val info = buildString {
+            appendLine("Папка BIOS: files/system/pcsx2/bios/")
+            appendLine("Состояние: ${if (status.hasBios) status.files.joinToString(", ") else "PS2 BIOS не установлен (обязателен для PCSX2)"}")
+            if (!status.lastAutoMessage.isNullOrBlank()) {
+                appendLine("Последнее действие: ${status.lastAutoMessage}")
+            }
+            append("\nПодходит любой оригинальный PS2 BIOS (.bin / .rom 4–8 МБ, например scph39001.bin или scph70012.bin, или .zip-архив).")
+        }
+
+        val actions = arrayOf(
+            "Автопоиск BIOS в Download / PCSX2 / AetherSX2",
+            "Выбрать .bin / .rom / .zip PS2 BIOS на телефоне",
+            "Скачать PS2 BIOS по прямой ссылке (URL)",
+            "Очистить PS2 BIOS"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("PS2 (PCSX2) BIOS Менеджер")
+            .setMessage(info)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val st = BiosManager.ensurePs2BiosReady(this@MainActivity)
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(this@MainActivity, st.lastAutoMessage ?: st.shortLabel(), Toast.LENGTH_LONG).show()
+                                updateShellHeaderAndControllers()
+                                updateConsolePickerCounts()
+                            }
+                        }
+                    }
+                    1 -> pickBiosLauncher.launch(arrayOf("*/*"))
+                    2 -> promptPs2BiosUrlDialog()
+                    3 -> {
+                        BiosManager.clearPs2Bios(this)
+                        updateShellHeaderAndControllers()
+                        updateConsolePickerCounts()
+                    }
+                }
+            }
+            .setNegativeButton("Закрыть", null)
+            .let { dlg -> if (!isFinishing && !isDestroyed) runCatching { dlg.show() } }
+    }
+
+    private fun promptPs2BiosUrlDialog() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            setText(BiosManager.getPs2CustomBiosUrl(this@MainActivity))
+            hint = "https://.../scph39001.bin или ps2_bios.zip"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Скачать PS2 BIOS по URL")
+            .setView(input)
+            .setPositiveButton("Скачать") { _, _ ->
+                val url = input.text.toString().trim()
+                if (url.isBlank()) return@setPositiveButton
+                Toast.makeText(this, "Загружаем PS2 BIOS...", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val res = BiosManager.downloadPs2BiosFromUrl(this@MainActivity, url)
+                    withContext(Dispatchers.Main) {
+                        res.onSuccess { msg ->
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                            updateShellHeaderAndControllers()
+                            updateConsolePickerCounts()
+                        }.onFailure { err ->
+                            Toast.makeText(this@MainActivity, "Ошибка PS2 BIOS: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .let { urlDlg -> if (!isFinishing && !isDestroyed) runCatching { urlDlg.show() } }
+    }
+
     private fun renderActiveList() {
         val sys = selectedConsole ?: return
         if (currentTab == MainTab.MY_GAMES) {
@@ -1361,7 +1471,11 @@ class MainActivity : AppCompatActivity() {
                 if (game.category == "bios") {
                     val biosRes = withContext(Dispatchers.IO) {
                         try {
-                            BiosManager.installFromFile(this@MainActivity, downloadedFile)
+                            if (game.system == ConsoleSystem.PS2) {
+                                BiosManager.installPs2FromFile(this@MainActivity, downloadedFile)
+                            } else {
+                                BiosManager.installFromFile(this@MainActivity, downloadedFile)
+                            }
                         } finally {
                             downloadedFile.delete()
                         }
@@ -1419,6 +1533,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchPhone(rom: RomEntry) {
+        if (rom.system == ConsoleSystem.PS2) {
+            lifecycleScope.launch {
+                val st = withContext(Dispatchers.IO) { BiosManager.ensurePs2BiosReady(this@MainActivity) }
+                if (!st.hasBios) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Для PS2 (PCSX2) нужен файл BIOS (.bin / .rom 4 МБ)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    showPs2BiosDialog()
+                    return@launch
+                }
+                startActivity(
+                    Intent(this@MainActivity, EmulationActivity::class.java)
+                        .putExtra(EmulationActivity.EXTRA_ROM_ID, rom.id)
+                )
+            }
+            return
+        }
         startActivity(
             Intent(this, EmulationActivity::class.java)
                 .putExtra(EmulationActivity.EXTRA_ROM_ID, rom.id)

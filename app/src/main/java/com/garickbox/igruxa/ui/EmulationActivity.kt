@@ -66,11 +66,7 @@ class EmulationActivity : AppCompatActivity() {
         private const val KEY_USE_EXTERNAL_PAD = "use_external_pad_v1"
         private const val KEY_USE_EXTERNAL_PAD_TV = "tv_use_external_pad_v2"
         private const val KEY_HIDE_TOUCH_WITH_PAD = "hide_touch_with_pad_v1"
-        private const val KEY_PS2_RES_SCALE = "ps2_res_scale_v1"
-        private const val KEY_PS2_BILINEAR = "ps2_bilinear_v1"
-        private const val KEY_PS2_WIDESCREEN = "ps2_widescreen_v1"
         private const val KEY_SHOW_PERF_HUD = "show_perf_hud_v1"
-        private const val KEY_PS2_PERF_MODE = "ps2_perf_mode_v1"
     }
 
     private lateinit var repo: RomRepository
@@ -118,10 +114,11 @@ class EmulationActivity : AppCompatActivity() {
     private var hideTouchWithPad = false
     private var fastForward = false
     private var menuVisible = false
-    private var ps2ResScale = "1x"
-    private var ps2Bilinear = false
+    private var ps2Renderer = "Vulkan"
+    private var ps2ResScale = "1x (Native)"
+    private var ps2SpeedMode = "fast"
+    private var ps2Filter = "Bilinear (PS2)"
     private var ps2Widescreen = false
-    private var ps2PerfMode = 1
     private var showPerfHud = false
     private var perfLogActive = false
     private var perfLogTicksLeft = 0
@@ -179,10 +176,11 @@ class EmulationActivity : AppCompatActivity() {
             prefs.getBoolean(KEY_USE_EXTERNAL_PAD, true)
         }
         hideTouchWithPad = prefs.getBoolean(KEY_HIDE_TOUCH_WITH_PAD, false)
-        ps2ResScale = prefs.getString(KEY_PS2_RES_SCALE, "1x") ?: "1x"
-        ps2Bilinear = prefs.getBoolean(KEY_PS2_BILINEAR, false)
-        ps2Widescreen = prefs.getBoolean(KEY_PS2_WIDESCREEN, false)
-        ps2PerfMode = prefs.getInt(KEY_PS2_PERF_MODE, 1).coerceIn(0, 2)
+        ps2Renderer = RetroHostHelper.normalizePs2Renderer(prefs.getString(RetroHostHelper.KEY_PS2_RENDERER, "Vulkan"))
+        ps2ResScale = RetroHostHelper.normalizePs2ResScale(prefs.getString(RetroHostHelper.KEY_PS2_RES_SCALE, "1x (Native)"))
+        ps2SpeedMode = RetroHostHelper.normalizePs2SpeedMode(prefs.getString(RetroHostHelper.KEY_PS2_SPEED_MODE, "fast"))
+        ps2Filter = RetroHostHelper.normalizePs2Filter(prefs.getString(RetroHostHelper.KEY_PS2_FILTER, "Bilinear (PS2)"))
+        ps2Widescreen = prefs.getBoolean(RetroHostHelper.KEY_PS2_WIDESCREEN, false)
         showPerfHud = if (prefs.contains(KEY_SHOW_PERF_HUD)) {
             prefs.getBoolean(KEY_SHOW_PERF_HUD, activeRom.system == ConsoleSystem.PS2)
         } else {
@@ -782,7 +780,7 @@ class EmulationActivity : AppCompatActivity() {
         menuVisible = true
         daisyMenu.hide()
         resetAllTouchInputState()
-        if (!sramSavedThisPause) {
+        if (!sramSavedThisPause && activeRom.system != ConsoleSystem.PS2) {
             RetroHostHelper.persistSramSafe(retroView, repo, activeRom.id)
             sramSavedThisPause = true
         }
@@ -804,7 +802,7 @@ class EmulationActivity : AppCompatActivity() {
         menuVisible = false
         pauseOverlay.visibility = View.GONE
         daisyMenu.hide()
-        if (!sramSavedThisPause) {
+        if (!sramSavedThisPause && rom?.system != ConsoleSystem.PS2) {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
             sramSavedThisPause = true
         }
@@ -1019,7 +1017,7 @@ class EmulationActivity : AppCompatActivity() {
                 }
                 miscRow.addView(segaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f).apply { marginStart = gap })
             }
-            ConsoleSystem.PS1 -> {
+            ConsoleSystem.PS1, ConsoleSystem.PS2 -> {
                 val dsBtn = UiKit.makeHardwareButton(this, if (dualShockMode) "DualShock" else "Digital").apply {
                     tag = "ps1_ds"
                     setOnClickListener {
@@ -1029,7 +1027,7 @@ class EmulationActivity : AppCompatActivity() {
                 }
                 miscRow.addView(dsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = gap })
             }
-            ConsoleSystem.PS2, ConsoleSystem.NES -> Unit
+            ConsoleSystem.NES -> Unit
         }
         val hudBtn = UiKit.makeHardwareButton(
             this,
@@ -1053,31 +1051,94 @@ class EmulationActivity : AppCompatActivity() {
         ).apply { bottomMargin = gap })
 
         if (activeRom.system == ConsoleSystem.PS2) {
-            val ps2Row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val ps2Row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val rendererBtn = UiKit.makeHardwareButton(
+                this,
+                "Рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer)}",
+                fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD"
+            ).apply {
+                tag = "ps2_renderer"
+                setOnClickListener {
+                    ps2Renderer = RetroHostHelper.nextPs2Renderer(ps2Renderer)
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(RetroHostHelper.KEY_PS2_RENDERER, ps2Renderer)
+                        .commit()
+                    Toast.makeText(
+                        this@EmulationActivity,
+                        "PS2 рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer)} — перезапуск ядра...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    recreate()
+                }
+            }
             val resBtn = UiKit.makeHardwareButton(
                 this,
-                if (ps2ResScale == "2x") "PS2: 2x HD" else "PS2: 1x (Быстр)",
+                "Разреш.: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale)}",
                 fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD"
             ).apply {
                 tag = "ps2_res"
                 setOnClickListener {
-                    ps2ResScale = if (ps2ResScale == "2x") "1x" else "2x"
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_PS2_RES_SCALE, ps2ResScale).apply()
-                    RetroHostHelper.applyPs2EngineOptions(retroView, ps2ResScale, ps2Bilinear)
-                    rebuildPauseButtons(activeRom, focusTag = "ps2_res")
+                    ps2ResScale = RetroHostHelper.nextPs2ResScale(ps2ResScale)
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(RetroHostHelper.KEY_PS2_RES_SCALE, ps2ResScale)
+                        .commit()
+                    Toast.makeText(
+                        this@EmulationActivity,
+                        "PS2: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale)} — перезапуск ядра...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    recreate()
                 }
             }
-            val bilBtn = UiKit.makeHardwareButton(
+            ps2Row1.addView(rendererBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
+            ps2Row1.addView(resBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply { marginStart = gap })
+            pauseButtonsContainer.addView(ps2Row1, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
+
+            val ps2Row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val speedModeBtn = UiKit.makeHardwareButton(
                 this,
-                if (ps2Bilinear) "Текстуры: Билин." else "Текстуры: Резко",
+                "Режим: ${RetroHostHelper.shortPs2SpeedLabel(ps2SpeedMode)}",
+                fillHex = when (ps2SpeedMode) {
+                    "fast" -> "#2A1F0D"
+                    "accurate" -> UiKit.SURFACE_KEY_ALT
+                    else -> "#0F2922"
+                },
+                strokeHex = when (ps2SpeedMode) {
+                    "fast" -> UiKit.AMBER
+                    "accurate" -> UiKit.BORDER_SUBTLE
+                    else -> UiKit.EMERALD
+                },
+                textHex = when (ps2SpeedMode) {
+                    "fast" -> "#FDE68A"
+                    "accurate" -> UiKit.TEXT_MUTED
+                    else -> "#A7F3D0"
+                }
+            ).apply {
+                tag = "ps2_speed_mode"
+                setOnClickListener {
+                    ps2SpeedMode = RetroHostHelper.nextPs2SpeedMode(ps2SpeedMode)
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(RetroHostHelper.KEY_PS2_SPEED_MODE, ps2SpeedMode)
+                        .apply()
+                    RetroHostHelper.applyPs2RuntimeOptions(retroView, ps2SpeedMode, ps2Filter, ps2ResScale)
+                    rebuildPauseButtons(activeRom, focusTag = "ps2_speed_mode")
+                }
+            }
+            val filterBtn = UiKit.makeHardwareButton(
+                this,
+                "Текстуры: ${RetroHostHelper.shortPs2FilterLabel(ps2Filter)}",
                 fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN
             ).apply {
-                tag = "ps2_bil"
+                tag = "ps2_filter"
                 setOnClickListener {
-                    ps2Bilinear = !ps2Bilinear
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_PS2_BILINEAR, ps2Bilinear).apply()
-                    RetroHostHelper.applyPs2EngineOptions(retroView, ps2ResScale, ps2Bilinear)
-                    rebuildPauseButtons(activeRom, focusTag = "ps2_bil")
+                    ps2Filter = RetroHostHelper.nextPs2Filter(ps2Filter)
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(RetroHostHelper.KEY_PS2_FILTER, ps2Filter)
+                        .apply()
+                    RetroHostHelper.applyPs2RuntimeOptions(retroView, ps2SpeedMode, ps2Filter, ps2ResScale)
+                    rebuildPauseButtons(activeRom, focusTag = "ps2_filter")
                 }
             }
             val wsBtn = UiKit.makeHardwareButton(
@@ -1088,53 +1149,11 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "ps2_ws"
                 setOnClickListener {
                     ps2Widescreen = !ps2Widescreen
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_PS2_WIDESCREEN, ps2Widescreen).apply()
-                    Toast.makeText(this@EmulationActivity, "PS2 16:9 применится при перезапуске игры", Toast.LENGTH_SHORT).show()
-                    rebuildPauseButtons(activeRom, focusTag = "ps2_ws")
-                }
-            }
-            ps2Row.addView(resBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
-            ps2Row.addView(bilBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply { marginStart = gap })
-            ps2Row.addView(wsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginStart = gap })
-            pauseButtonsContainer.addView(ps2Row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = gap })
-
-            val ps2DiagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val perfLabel = when (ps2PerfMode) {
-                2 -> "Ускор: Турбо"
-                0 -> "Ускор: 100%"
-                else -> "Ускор: Авто"
-            }
-            val perfModeBtn = UiKit.makeHardwareButton(
-                this,
-                perfLabel,
-                fillHex = when (ps2PerfMode) {
-                    2 -> "#2A1F0D"
-                    0 -> UiKit.SURFACE_KEY_ALT
-                    else -> "#0F2922"
-                },
-                strokeHex = when (ps2PerfMode) {
-                    2 -> UiKit.AMBER
-                    0 -> UiKit.BORDER_SUBTLE
-                    else -> UiKit.EMERALD
-                },
-                textHex = when (ps2PerfMode) {
-                    2 -> "#FDE68A"
-                    0 -> UiKit.TEXT_MUTED
-                    else -> "#A7F3D0"
-                }
-            ).apply {
-                tag = "ps2_perf_mode"
-                setOnClickListener {
-                    ps2PerfMode = when (ps2PerfMode) {
-                        1 -> 2
-                        2 -> 0
-                        else -> 1
-                    }
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(KEY_PS2_PERF_MODE, ps2PerfMode).apply()
-                    UpscaleNativeBridge.setPs2PerfMode(this@EmulationActivity, ps2PerfMode)
-                    rebuildPauseButtons(activeRom, focusTag = "ps2_perf_mode")
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(RetroHostHelper.KEY_PS2_WIDESCREEN, ps2Widescreen)
+                        .commit()
+                    Toast.makeText(this@EmulationActivity, "PS2 16:9: перезапуск ядра...", Toast.LENGTH_SHORT).show()
+                    recreate()
                 }
             }
             val logBtn = UiKit.makeHardwareButton(
@@ -1155,8 +1174,15 @@ class EmulationActivity : AppCompatActivity() {
                     }
                 }
             }
-            ps2DiagRow.addView(perfModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
-            ps2DiagRow.addView(logBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply { marginStart = gap })
+            ps2Row2.addView(speedModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f))
+            ps2Row2.addView(filterBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply { marginStart = gap })
+            ps2Row2.addView(wsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.78f).apply { marginStart = gap })
+            pauseButtonsContainer.addView(ps2Row2, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
+
+            val ps2DiagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            ps2DiagRow.addView(logBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (lastSavedPerfLog.isNotBlank() && !perfLogActive) {
                 val copyLogBtn = UiKit.makeHardwareButton(
                     this,
@@ -1234,7 +1260,7 @@ class EmulationActivity : AppCompatActivity() {
     private fun exitGameSafely() {
         menuVisible = false
         pauseOverlay.visibility = View.GONE
-        if (!sramSavedThisPause) {
+        if (!sramSavedThisPause && rom?.system != ConsoleSystem.PS2) {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
             sramSavedThisPause = true
         }
@@ -1283,8 +1309,8 @@ class EmulationActivity : AppCompatActivity() {
         val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         val gpu = UpscaleNativeBridge.getRendererName().ifBlank { "?" }
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "?"
-        perfLogLines.add("# IGRUXA PS2 PERF ($stamp) | ${Build.MANUFACTURER} ${Build.MODEL} | SDK ${Build.VERSION.SDK_INT} $abi")
-        perfLogLines.add("# Game: ${activeRom.title} | res=$ps2ResScale | bil=$ps2Bilinear | 16:9=$ps2Widescreen | perf=$ps2PerfMode | GPU=$gpu")
+        perfLogLines.add("# IGRUXA PCSX2 PERF ($stamp) | ${Build.MANUFACTURER} ${Build.MODEL} | SDK ${Build.VERSION.SDK_INT} $abi")
+        perfLogLines.add("# Game: ${activeRom.title} | rend=$ps2Renderer | res=$ps2ResScale | speed=$ps2SpeedMode | filt=$ps2Filter | 16:9=$ps2Widescreen | GPU=$gpu")
         perfLogLines.add("# Columns: T+s | live perf & /proc thread-CPU snapshot")
         perfLogActive = true
         perfLogTicksLeft = 30
@@ -1336,10 +1362,11 @@ class EmulationActivity : AppCompatActivity() {
                     } else {
                         String.format(
                             java.util.Locale.US,
-                            "T+%.1fs | fps=%.1f hz=%.1f wall=%.1f cpu=%.1f pre=%.1f gpu=%.1f ee=%d%% gs=%d%% aud=%d/%d",
+                            "T+%.1fs | fps=%.1f hz=%.1f wall=%.1f cpu=%.1f pre=%.1f gpu=%.1f vk=%d ahb=%d",
                             elapsedSec, stats.fps, stats.runHz, stats.emuAvgMs, stats.threadCpuAvgMs,
-                            stats.prePresentAvgMs, stats.glAvgMs, stats.eePct, stats.gsDrawPct,
-                            stats.audioQueuedMs, stats.audioDrops
+                            stats.prePresentAvgMs, stats.glAvgMs,
+                            if (stats.vulkanActive) 1 else 0,
+                            if (stats.ahbZeroCopy) 1 else 0
                         )
                     }
                     perfLogLines.add(line)
@@ -1349,6 +1376,13 @@ class EmulationActivity : AppCompatActivity() {
                     }
                 }
                 if (showPerfHud || perfLogActive) {
+                    val backendTag = when {
+                        sys != ConsoleSystem.PS2 -> ""
+                        stats.vulkanActive && stats.ahbZeroCopy -> " · VK-AHB"
+                        stats.vulkanActive -> " · VK-RB"
+                        stats.hwActive -> " · GL3"
+                        else -> " · SW"
+                    }
                     val sb = StringBuilder()
                     if (perfLogActive) {
                         sb.append("● LOG ").append((perfLogTicksLeft + 1) / 2).append("с · ")
@@ -1356,19 +1390,15 @@ class EmulationActivity : AppCompatActivity() {
                     sb.append(
                         String.format(
                             java.util.Locale.US,
-                            "%s %.1f FPS · EE/GS %.1f (CPU %.1f) · пик %.1f",
-                            sys.badge, stats.fps, stats.emuAvgMs, stats.threadCpuAvgMs, stats.emuMaxMs
+                            "%s%s %.1f FPS · Emu %.1f (CPU %.1f) · пик %.1f",
+                            sys.badge, backendTag, stats.fps, stats.emuAvgMs, stats.threadCpuAvgMs, stats.emuMaxMs
                         )
                     )
-                    if (stats.hwGlesActive || stats.glAvgMs >= 0.4f) {
+                    if (stats.hwActive || stats.glAvgMs >= 0.4f) {
                         sb.append(String.format(java.util.Locale.US, " · GPU %.1fмс", stats.glAvgMs))
                     }
-                    if (sys == ConsoleSystem.PS2) {
-                        sb.append(" · EE ").append(stats.eePct).append("%")
-                        if (stats.gsDrawPct < 100) sb.append(" · GS ").append(stats.gsDrawPct).append("%")
-                        sb.append(" · Звук ").append(stats.audioQueuedMs).append("мс")
-                        if (stats.audioDrops > 0) sb.append(" (-").append(stats.audioDrops).append(")")
-                        if (stats.gameConfigBound) sb.append(" · GC✓")
+                    if (stats.cpuPinned) {
+                        sb.append(" · PIN✓")
                     }
                     if (gpu.isNotBlank()) sb.append("\n").append(gpu) else sb.append("\n")
                     sb.append(if (gpu.isNotBlank()) " · " else "").append(bottleneck)
@@ -1399,7 +1429,7 @@ class EmulationActivity : AppCompatActivity() {
             finishPerfLogCapture(stoppedEarly = true)
         }
         resetAllTouchInputState()
-        if (!sramSavedThisPause) {
+        if (!sramSavedThisPause && rom?.system != ConsoleSystem.PS2) {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
             sramSavedThisPause = true
         }
@@ -1525,7 +1555,9 @@ class EmulationActivity : AppCompatActivity() {
         runCatching {
             val bytes = rv.serializeState()
             repo.getStateFile(activeRom.id, slot).writeBytes(bytes)
-            RetroHostHelper.persistSramSafe(rv, repo, activeRom.id)
+            if (activeRom.system != ConsoleSystem.PS2) {
+                RetroHostHelper.persistSramSafe(rv, repo, activeRom.id)
+            }
             Toast.makeText(this, "Сохранено в слот $slot", Toast.LENGTH_SHORT).show()
         }.onFailure {
             Toast.makeText(this, "Ошибка сохранения: ${it.message}", Toast.LENGTH_SHORT).show()
@@ -1572,8 +1604,16 @@ class EmulationActivity : AppCompatActivity() {
         dualShockMode = !dualShockMode
         HardwareControllerConfig.setPs1DualShockEnabled(this, dualShockMode)
         ps1Gamepad?.analogVisible = dualShockMode
-        RetroHostHelper.applyControllerMode(retroView, ConsoleSystem.PS1, sixButtonSega, dualShockMode)
-        Toast.makeText(this, if (dualShockMode) "DualShock Analog ✓" else "PS1 Digital ✓", Toast.LENGTH_SHORT).show()
+        val sys = rom?.system ?: ConsoleSystem.PS1
+        val targetSys = if (sys == ConsoleSystem.PS2) ConsoleSystem.PS2 else ConsoleSystem.PS1
+        RetroHostHelper.applyControllerMode(retroView, targetSys, sixButtonSega, dualShockMode)
+        val label = when {
+            targetSys == ConsoleSystem.PS2 && dualShockMode -> "DualShock 2 Analog ✓"
+            targetSys == ConsoleSystem.PS2 -> "PS2 Digital ✓"
+            dualShockMode -> "DualShock Analog ✓"
+            else -> "PS1 Digital ✓"
+        }
+        Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
     }
 
     private fun cycleHaptics() {

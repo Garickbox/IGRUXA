@@ -1429,8 +1429,9 @@ class ConsoleMirrorHostService : Service() {
                 LibretroDroid.setControllerType(1, t)
             }
             ConsoleSystem.PS2 -> {
-                LibretroDroid.setControllerType(0, 1)
-                LibretroDroid.setControllerType(1, 1)
+                val t = if (dualShockMode) 5 else 1
+                LibretroDroid.setControllerType(0, t)
+                LibretroDroid.setControllerType(1, t)
             }
             ConsoleSystem.NES -> Unit
         }
@@ -1502,7 +1503,7 @@ class ConsoleMirrorHostService : Service() {
     private fun saveSramBlockingOnGlThread() {
         val r = repo ?: return
         val rom = currentRom ?: return
-        if (!gameLoaded) return
+        if (!gameLoaded || rom.system == ConsoleSystem.PS2) return
         runCatching {
             val bytes = LibretroDroid.serializeSRAM()
             if (bytes.isNotEmpty()) {
@@ -1620,12 +1621,26 @@ class ConsoleMirrorHostService : Service() {
     fun toggleDualShockMode(): Boolean {
         dualShockMode = !dualShockMode
         HardwareControllerConfig.setPs1DualShockEnabled(this, dualShockMode)
-        if (gameLoaded) {
-            controlQueue.offer(Runnable { applyControllerTypeOnGlThread(ConsoleSystem.PS1) })
+        val sys = currentRom?.system
+        if (gameLoaded && (sys == ConsoleSystem.PS1 || sys == ConsoleSystem.PS2)) {
+            controlQueue.offer(Runnable { applyControllerTypeOnGlThread(sys) })
         }
         _status.value = _status.value.copy(dualShockMode = dualShockMode)
         sendStateInfoToTv()
         return dualShockMode
+    }
+
+    fun applyPs2RuntimeOptions(speedMode: String, filter: String, resScale: String) {
+        if (!gameLoaded || currentRom?.system != ConsoleSystem.PS2) return
+        controlQueue.offer(Runnable {
+            RetroHostHelper.applyPs2RuntimeOptions(callbackView, speedMode, filter, resScale)
+        })
+    }
+
+    fun reloadCurrentGame() {
+        val rom = currentRom ?: return
+        if (!streaming.get()) return
+        loadGame(rom)
     }
 
     fun toggleSegaButtons(): Boolean {

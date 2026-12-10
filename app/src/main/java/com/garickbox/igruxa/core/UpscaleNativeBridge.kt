@@ -10,17 +10,14 @@ object UpscaleNativeBridge {
         val emuAvgMs: Float,
         val emuMaxMs: Float,
         val glAvgMs: Float,
-        val audioQueuedMs: Int,
-        val audioDrops: Long,
-        val audioRingActive: Boolean,
-        val gameConfigBound: Boolean,
-        val hwGlesActive: Boolean,
         val threadCpuAvgMs: Float = 0f,
         val prePresentAvgMs: Float = 0f,
         val runHz: Float = 0f,
-        val eePct: Int = 100,
-        val gsDrawPct: Int = 100,
-        val ps2PerfMode: Int = 1
+        val hwActive: Boolean = false,
+        val vulkanActive: Boolean = false,
+        val ahbZeroCopy: Boolean = false,
+        val glesSharedGuard: Boolean = false,
+        val cpuPinned: Boolean = false
     )
 
     @Volatile
@@ -51,32 +48,24 @@ object UpscaleNativeBridge {
         runCatching { nativeResetPerfStats() }
     }
 
-    fun setPs2PerfMode(context: Context, mode: Int) {
-        if (!ensureLoaded(context)) return
-        runCatching { nativeSetPs2PerfMode(mode.coerceIn(0, 2)) }
-    }
-
     fun getPerfStats(): PerfStats? {
         if (!loaded) return null
         val arr = runCatching { nativeGetPerfStats() }.getOrNull() ?: return null
-        if (arr.size < 7) return null
-        val flags = arr[6].toInt()
+        if (arr.size < 8) return null
+        val flags = arr[7].toInt()
         return PerfStats(
             fps = arr[0].coerceAtLeast(0L) / 10f,
             emuAvgMs = arr[1].coerceAtLeast(0L) / 1000f,
             emuMaxMs = arr[2].coerceAtLeast(0L) / 1000f,
             glAvgMs = arr[3].coerceAtLeast(0L) / 1000f,
-            audioQueuedMs = arr[4].coerceAtLeast(0L).toInt(),
-            audioDrops = arr[5].coerceAtLeast(0L),
-            audioRingActive = (flags and 1) != 0,
-            gameConfigBound = (flags and 2) != 0,
-            hwGlesActive = (flags and 4) != 0,
-            threadCpuAvgMs = if (arr.size > 7) arr[7].coerceAtLeast(0L) / 1000f else 0f,
-            prePresentAvgMs = if (arr.size > 8) arr[8].coerceAtLeast(0L) / 1000f else 0f,
-            runHz = if (arr.size > 9) arr[9].coerceAtLeast(0L) / 10f else 0f,
-            eePct = if (arr.size > 10) arr[10].toInt().coerceIn(25, 100) else 100,
-            gsDrawPct = if (arr.size > 11) arr[11].toInt().coerceIn(25, 100) else 100,
-            ps2PerfMode = if (arr.size > 12) arr[12].toInt().coerceIn(0, 2) else 1
+            threadCpuAvgMs = arr[4].coerceAtLeast(0L) / 1000f,
+            prePresentAvgMs = arr[5].coerceAtLeast(0L) / 1000f,
+            runHz = arr[6].coerceAtLeast(0L) / 10f,
+            hwActive = (flags and 1) != 0,
+            vulkanActive = (flags and 2) != 0,
+            ahbZeroCopy = (flags and 4) != 0,
+            glesSharedGuard = (flags and 8) != 0,
+            cpuPinned = arr.size > 8 && arr[8] != 0L
         )
     }
 
@@ -96,13 +85,18 @@ object UpscaleNativeBridge {
         if (raw.isBlank()) return ""
         val lower = raw.lowercase()
         return when {
-            "system.cnf" in lower -> "В образе не найден файл SYSTEM.CNF (не PS2-диск или повреждена структура ISO9660)."
-            "boot2" in lower -> "В SYSTEM.CNF нет параметра BOOT2= (вероятно, это диск PS1 или неполная сборка)."
-            "couldn't open executable" in lower || "reading elf" in lower ->
-                "Не найден запускаемый файл игры, указанный в SYSTEM.CNF ($raw)."
-            "not an executable elf" in lower || "elf" in lower ->
-                "Загрузочный файл внутри образа не является PS2 ELF-исполняемым ($raw)."
-            "failed to open chd" in lower -> "Не удалось открыть сжатый .chd образ ($raw)."
+            "valid ps2 bios" in lower || "bios" in lower ->
+                "PCSX2 не нашёл подходящий BIOS PlayStation 2 в system/pcsx2/bios/ ($raw)."
+            "system.cnf" in lower ->
+                "В образе не найден файл SYSTEM.CNF (не PS2-диск или повреждена структура ISO9660)."
+            "boot2" in lower ->
+                "В SYSTEM.CNF нет параметра BOOT2= (вероятно, это диск PS1 или неполная сборка)."
+            "failed to open chd" in lower || "chd" in lower && "fail" in lower ->
+                "Не удалось открыть сжатый .chd образ ($raw)."
+            "vulkan" in lower ->
+                "Ошибка инициализации Vulkan: попробуйте переключить рендер на OpenGL ($raw)."
+            "opengl" in lower || "3.1" in lower ->
+                "Ошибка инициализации OpenGL ES 3.1: попробуйте переключить рендер на Vulkan или Software ($raw)."
             else -> raw
         }
     }
@@ -112,9 +106,6 @@ object UpscaleNativeBridge {
 
     @JvmStatic
     private external fun nativeResetPerfStats()
-
-    @JvmStatic
-    private external fun nativeSetPs2PerfMode(mode: Int)
 
     @JvmStatic
     private external fun nativeGetPerfStats(): LongArray

@@ -99,6 +99,9 @@
                 <data android:pathPattern=".*\\.cso" />
                 <data android:pathPattern=".*\\.CSO" />
                 <data android:pathPattern=".*\\..*\\.cso" />
+                <data android:pathPattern=".*\\.zso" />
+                <data android:pathPattern=".*\\.ZSO" />
+                <data android:pathPattern=".*\\..*\\.zso" />
                 <data android:pathPattern=".*\\.isz" />
                 <data android:pathPattern=".*\\.ISZ" />
                 <data android:pathPattern=".*\\..*\\.isz" />

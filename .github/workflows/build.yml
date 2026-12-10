@@ -40,9 +40,12 @@ jobs:
             curl -fSL --retry 3 "https://buildbot.libretro.com/nightly/android/latest/${ABI}/pcsx_rearmed_libretro_android.so.zip" -o "${TMPDIR}/pcsx.zip"
             unzip -o "${TMPDIR}/pcsx.zip" -d "${TMPDIR}/pcsx" >/dev/null
             mv "${TMPDIR}/pcsx/pcsx_rearmed_libretro_android.so" "app/src/main/jniLibs/${ABI}/libpcsx_rearmed.so"
-            curl -fSL --retry 3 "https://buildbot.libretro.com/nightly/android/latest/${ABI}/play_libretro_android.so.zip" -o "${TMPDIR}/play.zip"
-            unzip -o "${TMPDIR}/play.zip" -d "${TMPDIR}/play" >/dev/null
-            mv "${TMPDIR}/play/play_libretro_android.so" "app/src/main/jniLibs/${ABI}/libplay.so"
+
+            if [ "${ABI}" = "arm64-v8a" ]; then
+              curl -fSL --retry 3 "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/pcsx2_libretro_android.so.zip" -o "${TMPDIR}/pcsx2.zip"
+              unzip -o "${TMPDIR}/pcsx2.zip" -d "${TMPDIR}/pcsx2" >/dev/null
+              mv "${TMPDIR}/pcsx2/pcsx2_libretro_android.so" "app/src/main/jniLibs/${ABI}/libpcsx2.so"
+            fi
 
             rm -rf "${TMPDIR}"
           done
@@ -127,6 +130,6 @@ jobs:
           body: |
             Единая сборка IGRUXA 2.1 (Dendy/NES + Sega MD + PlayStation 1 + PlayStation 2).
             - Мгновенный 60 FPS ТВ-стрим: патч SPS VUI (max_num_reorder_frames=0), 0 B-кадров, FIFO 75 КБ и адаптация под 60 FPS
-            - Стабильная эмуляция PS2 (Play! libplay.so): largeHeap=true, корректный Play Data Files env и безопасный GL-шейдер
+            - Движок PS2 PCSX2 (libpcsx2.so, arm64-v8a): Vulkan и OpenGL на выбор, MTVU, 1x-4x и менеджер PS2 BIOS
             - Железный D-Pad фокус в меню: подсветка карточек, блокировка фона под оверлеями и стабильные ID списков
             - Проверенный каталог на 284 уникальные игры (69 Dendy + 105 Sega + 73 PS1 RUS + 37 PS2 RUS)

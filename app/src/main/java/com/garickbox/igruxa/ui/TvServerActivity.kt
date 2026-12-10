@@ -286,14 +286,21 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            val targetSys = if (selectedConsole == ConsoleSystem.PS2) ConsoleSystem.PS2 else ConsoleSystem.PS1
             lifecycleScope.launch {
-                val res = withContext(Dispatchers.IO) { BiosManager.importFromUri(this@TvServerActivity, uri) }
+                val res = withContext(Dispatchers.IO) {
+                    if (targetSys == ConsoleSystem.PS2) {
+                        BiosManager.importPs2FromUri(this@TvServerActivity, uri)
+                    } else {
+                        BiosManager.importFromUri(this@TvServerActivity, uri)
+                    }
+                }
                 res.onSuccess { msg ->
                     Toast.makeText(this@TvServerActivity, msg, Toast.LENGTH_LONG).show()
                     updateShellHeaderAndControllers()
                     updateConsolePickerCounts()
                     if (modalBackdrop.visibility == View.VISIBLE) {
-                        showInTreeBiosModal()
+                        showInTreeBiosModal(targetSys)
                     }
                 }.onFailure { err ->
                     Toast.makeText(this@TvServerActivity, "Ошибка BIOS: ${err.message}", Toast.LENGTH_LONG).show()
@@ -323,6 +330,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
 
         lifecycleScope.launch(Dispatchers.IO) {
             BiosManager.ensureBiosReady(this@TvServerActivity)
+            BiosManager.ensurePs2BiosReady(this@TvServerActivity)
             withContext(Dispatchers.Main) {
                 updateConsolePickerCounts()
                 updateShellHeaderAndControllers()
@@ -608,7 +616,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
 
         val (ps2Card, ps2Meta) = buildConsoleCard(
             ConsoleSystem.PS2, UiKit.PS2_CYAN, "PS2",
-            "PLAYSTATION 2", "Play! GLES3 · HLE BIOS · .iso / .chd"
+            "PLAYSTATION 2", "PCSX2 Vulkan / OpenGL · .iso / .chd / .zso"
         ) { enterConsoleShell(ConsoleSystem.PS2) }
         ps2CardMeta = ps2Meta
 
@@ -1164,42 +1172,87 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             ).apply { bottomMargin = gap })
             if (sys == ConsoleSystem.PS2) {
                 val p = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
-                val resScale = p.getString("ps2_res_scale_v1", "1x") ?: "1x"
-                val bil = p.getBoolean("ps2_bilinear_v1", false)
-                val ws = p.getBoolean("ps2_widescreen_v1", false)
-                val ps2CfgRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                ps2CfgRow.addView(UiKit.makeHardwareButton(
+                val renderer = RetroHostHelper.normalizePs2Renderer(p.getString(RetroHostHelper.KEY_PS2_RENDERER, "Vulkan"))
+                val resScale = RetroHostHelper.normalizePs2ResScale(p.getString(RetroHostHelper.KEY_PS2_RES_SCALE, "1x (Native)"))
+                val speedMode = RetroHostHelper.normalizePs2SpeedMode(p.getString(RetroHostHelper.KEY_PS2_SPEED_MODE, "fast"))
+                val filter = RetroHostHelper.normalizePs2Filter(p.getString(RetroHostHelper.KEY_PS2_FILTER, "Bilinear (PS2)"))
+                val ws = p.getBoolean(RetroHostHelper.KEY_PS2_WIDESCREEN, false)
+
+                val ps2RendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                ps2RendRow.addView(UiKit.makeHardwareButton(
                     this,
-                    if (resScale == "2x") "PS2: 2x HD" else "PS2: 1x (Быстр)",
+                    "Рендер: ${RetroHostHelper.shortPs2RendererLabel(renderer)}",
                     fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD", textSizeSp = 10f, padV = 8
                 ).apply {
                     setOnClickListener {
-                        val next = if (resScale == "2x") "1x" else "2x"
-                        p.edit().putString("ps2_res_scale_v1", next).apply()
-                        Toast.makeText(this@TvServerActivity, "PS2 $next (при перезапуске игры на ТВ)", Toast.LENGTH_SHORT).show()
-                        rebuildPauseButtons()
+                        val next = RetroHostHelper.nextPs2Renderer(renderer)
+                        p.edit().putString(RetroHostHelper.KEY_PS2_RENDERER, next).commit()
+                        Toast.makeText(
+                            this@TvServerActivity,
+                            "PS2 рендер: ${RetroHostHelper.shortPs2RendererLabel(next)} (перезапуск на ТВ)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        host?.reloadCurrentGame()
+                        closePauseMenuAndResumeGame()
                     }
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
+                ps2RendRow.addView(UiKit.makeHardwareButton(
+                    this,
+                    "Разреш.: ${RetroHostHelper.shortPs2ResLabel(resScale)}",
+                    fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD", textSizeSp = 10f, padV = 8
+                ).apply {
+                    setOnClickListener {
+                        val next = RetroHostHelper.nextPs2ResScale(resScale)
+                        p.edit().putString(RetroHostHelper.KEY_PS2_RES_SCALE, next).commit()
+                        Toast.makeText(
+                            this@TvServerActivity,
+                            "PS2: ${RetroHostHelper.shortPs2ResLabel(next)} (перезапуск на ТВ)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        host?.reloadCurrentGame()
+                        closePauseMenuAndResumeGame()
+                    }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply { marginStart = gap })
+                pauseButtonsContainer.addView(ps2RendRow, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = gap })
+
+                val ps2CfgRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 ps2CfgRow.addView(UiKit.makeHardwareButton(
                     this,
-                    if (bil) "Текстуры: Билин." else "Текстуры: Резко",
+                    "Режим: ${RetroHostHelper.shortPs2SpeedLabel(speedMode)}",
+                    fillHex = "#0F2922", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0", textSizeSp = 10f, padV = 8
+                ).apply {
+                    setOnClickListener {
+                        val next = RetroHostHelper.nextPs2SpeedMode(speedMode)
+                        p.edit().putString(RetroHostHelper.KEY_PS2_SPEED_MODE, next).apply()
+                        host?.applyPs2RuntimeOptions(next, filter, resScale)
+                        rebuildPauseButtons()
+                    }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f))
+                ps2CfgRow.addView(UiKit.makeHardwareButton(
+                    this,
+                    "Текстуры: ${RetroHostHelper.shortPs2FilterLabel(filter)}",
                     textSizeSp = 10f, padV = 8
                 ).apply {
                     setOnClickListener {
-                        p.edit().putBoolean("ps2_bilinear_v1", !bil).apply()
+                        val next = RetroHostHelper.nextPs2Filter(filter)
+                        p.edit().putString(RetroHostHelper.KEY_PS2_FILTER, next).apply()
+                        host?.applyPs2RuntimeOptions(speedMode, next, resScale)
                         rebuildPauseButtons()
                     }
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f).apply { marginStart = gap })
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply { marginStart = gap })
                 ps2CfgRow.addView(UiKit.makeHardwareButton(
                     this,
                     if (ws) "16:9: Вкл" else "16:9: Выкл",
                     textSizeSp = 10f, padV = 8
                 ).apply {
                     setOnClickListener {
-                        p.edit().putBoolean("ps2_widescreen_v1", !ws).apply()
-                        rebuildPauseButtons()
+                        p.edit().putBoolean(RetroHostHelper.KEY_PS2_WIDESCREEN, !ws).commit()
+                        host?.reloadCurrentGame()
+                        closePauseMenuAndResumeGame()
                     }
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply { marginStart = gap })
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.78f).apply { marginStart = gap })
                 pauseButtonsContainer.addView(ps2CfgRow, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = gap })
@@ -1478,9 +1531,49 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         }
     }
 
-    private fun showInTreeBiosModal() {
-        val status = BiosManager.getStatus(this)
+    private fun showInTreeBiosModal(targetSys: ConsoleSystem = selectedConsole ?: ConsoleSystem.PS1) {
         val gap = UiKit.dp(this, 6)
+        if (targetSys == ConsoleSystem.PS2) {
+            val status = BiosManager.getPs2Status(this)
+            val info = "Папка: pcsx2/bios · ${if (status.hasBios) status.files.joinToString(", ") else "PS2 BIOS не установлен (.bin / .rom 4–8 МБ)"}"
+            openInTreeModal(
+                title = "PS2 (PCSX2) BIOS Менеджер",
+                subtitle = info,
+                accentHex = UiKit.PS2_CYAN
+            ) { col ->
+                val b0 = UiKit.makeHardwareButton(this, "Автопоиск PS2 BIOS в Download / PCSX2", textSizeSp = 12f, padV = 8).apply {
+                    setOnClickListener {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val st = BiosManager.ensurePs2BiosReady(this@TvServerActivity)
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(this@TvServerActivity, st.lastAutoMessage ?: st.shortLabel(), Toast.LENGTH_LONG).show()
+                                updateShellHeaderAndControllers()
+                                updateConsolePickerCounts()
+                                showInTreeBiosModal(ConsoleSystem.PS2)
+                            }
+                        }
+                    }
+                }
+                col.addView(b0, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap })
+                col.addView(UiKit.makeHardwareButton(this, "Выбрать .bin / .rom / .zip PS2 BIOS на телефоне", textSizeSp = 12f, padV = 8).apply {
+                    setOnClickListener { pickBiosLauncher.launch(arrayOf("*/*")) }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap })
+                col.addView(UiKit.makeHardwareButton(
+                    this, "Очистить PS2 BIOS",
+                    fillHex = "#2E1518", strokeHex = UiKit.NES_RED, textHex = "#FECACA", textSizeSp = 12f, padV = 8
+                ).apply {
+                    setOnClickListener {
+                        BiosManager.clearPs2Bios(this@TvServerActivity)
+                        updateShellHeaderAndControllers()
+                        updateConsolePickerCounts()
+                        showInTreeBiosModal(ConsoleSystem.PS2)
+                    }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                b0.post { b0.requestFocus() }
+            }
+            return
+        }
+        val status = BiosManager.getStatus(this)
         val info = "Состояние: ${if (status.hasRealBios) status.files.joinToString(", ") else "внешний BIOS не установлен"} · " +
             "Режим: ${if (status.preferHle || !status.hasRealBios) "Встроенный HLE" else "Sony BIOS ✓"}"
         openInTreeModal(
@@ -1496,7 +1589,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                             Toast.makeText(this@TvServerActivity, st.lastAutoMessage ?: st.shortLabel(), Toast.LENGTH_LONG).show()
                             updateShellHeaderAndControllers()
                             updateConsolePickerCounts()
-                            showInTreeBiosModal()
+                            showInTreeBiosModal(ConsoleSystem.PS1)
                         }
                     }
                 }
@@ -1513,7 +1606,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                 setOnClickListener {
                     BiosManager.setPreferHle(this@TvServerActivity, !status.preferHle)
                     updateShellHeaderAndControllers()
-                    showInTreeBiosModal()
+                    showInTreeBiosModal(ConsoleSystem.PS1)
                 }
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap })
             col.addView(UiKit.makeHardwareButton(
@@ -1524,7 +1617,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                     BiosManager.clearCustomBios(this@TvServerActivity)
                     updateShellHeaderAndControllers()
                     updateConsolePickerCounts()
-                    showInTreeBiosModal()
+                    showInTreeBiosModal(ConsoleSystem.PS1)
                 }
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             b0.post { b0.requestFocus() }
@@ -2332,6 +2425,27 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             scanForTvs()
             return
         }
+        if (rom.system == ConsoleSystem.PS2) {
+            lifecycleScope.launch {
+                val st = withContext(Dispatchers.IO) { BiosManager.ensurePs2BiosReady(this@TvServerActivity) }
+                if (!st.hasBios) {
+                    Toast.makeText(
+                        this@TvServerActivity,
+                        "Для PS2 (PCSX2) нужен файл BIOS (.bin / .rom 4 МБ)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    showInTreeBiosModal(ConsoleSystem.PS2)
+                    return@launch
+                }
+                repo.markPlayed(rom.id)
+                pauseOverlay.visibility = View.GONE
+                modalBackdrop.visibility = View.GONE
+                mountGamepadForSystem(rom.system)
+                host.loadGame(rom)
+                switchToGameplayController(rom.system)
+            }
+            return
+        }
         repo.markPlayed(rom.id)
         pauseOverlay.visibility = View.GONE
         modalBackdrop.visibility = View.GONE
@@ -2386,7 +2500,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             dlRes.onSuccess { downloadedFile ->
                 if (game.category == "bios") {
                     val biosRes = withContext(Dispatchers.IO) {
-                        try { BiosManager.installFromFile(this@TvServerActivity, downloadedFile) } finally { downloadedFile.delete() }
+                        try {
+                            if (game.system == ConsoleSystem.PS2) {
+                                BiosManager.installPs2FromFile(this@TvServerActivity, downloadedFile)
+                            } else {
+                                BiosManager.installFromFile(this@TvServerActivity, downloadedFile)
+                            }
+                        } finally { downloadedFile.delete() }
                     }
                     val finishedId = downloadingId
                     downloadingId = null
@@ -2472,7 +2592,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         ps1CardMeta.text = "Моих: $ps1Local · Каталог: $effPs1Cat · ${bios.shortLabel()}"
         if (::ps2CardMeta.isInitialized) {
             val effPs2Cat = if (ps2Cat > 0) ps2Cat else 37
-            ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat · HLE BIOS"
+            val ps2Bios = BiosManager.getPs2Status(this)
+            val rend = RetroHostHelper.shortPs2RendererLabel(
+                getSharedPreferences("igruxa_prefs", MODE_PRIVATE).getString(RetroHostHelper.KEY_PS2_RENDERER, "Vulkan")
+                    ?: "Vulkan"
+            )
+            val biosTag = if (ps2Bios.hasBios) "BIOS ✓" else "нужен BIOS"
+            ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat · $rend · $biosTag"
         }
 
         val pads = HardwareControllerConfig.getConnectedControllers()
@@ -2490,9 +2616,20 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         shellConsoleBadge.background = makeSystemTagBg(this, sys)
         shellConsoleTitle.text = sys.displayName
 
-        if (sys == ConsoleSystem.PS1) {
+        if (sys == ConsoleSystem.PS1 || sys == ConsoleSystem.PS2) {
             shellBiosBtn.visibility = View.VISIBLE
-            shellBiosBtn.text = BiosManager.getStatus(this).shortLabel()
+            if (sys == ConsoleSystem.PS2) {
+                val st = BiosManager.getPs2Status(this)
+                shellBiosBtn.text = st.shortLabel()
+                UiKit.styleHardwareButton(
+                    shellBiosBtn, st.hasBios,
+                    accentFill = "#0E2235", accentStroke = UiKit.PS2_CYAN, accentText = "#BAE6FD",
+                    idleFill = "#2E1518", idleStroke = UiKit.AMBER, idleText = "#FDE68A"
+                )
+            } else {
+                shellBiosBtn.text = BiosManager.getStatus(this).shortLabel()
+                UiKit.styleHardwareButton(shellBiosBtn, true, "#1E1B4B", UiKit.PS_INDIGO, "#C7D2FE")
+            }
             dualShockBtn.visibility = View.VISIBLE
             val ds = HardwareControllerConfig.isPs1DualShockEnabled(this)
             dualShockBtn.text = if (ds) "DualShock ✓" else "Digital"

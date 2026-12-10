@@ -10,7 +10,6 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.system.Os
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -244,10 +243,10 @@ object RetroHostHelper {
             }
             ConsoleSystem.PS2 -> {
                 if (Build.SUPPORTED_64_BIT_ABIS.isEmpty()) {
-                    error("Эмуляция PS2 (Play!) работает только на 64-битных устройствах (arm64-v8a)")
+                    error("Эмуляция PS2 (PCSX2) работает только на 64-битных устройствах (arm64-v8a)")
                 }
                 if (getGlesVersion(context) < 3) {
-                    error("PS2 (Play!) требует OpenGL ES 3.0+, на устройстве только GLES 2.0")
+                    error("PS2 (PCSX2) требует OpenGL ES 3.0+, на устройстве только GLES 2.0")
                 }
                 if (!rom.fileExists()) {
                     error("Файл образа PS2 не найден")
@@ -257,28 +256,22 @@ object RetroHostHelper {
                         error(errMsg)
                     }
                 }
-                // Load libigruxa_upscale via System.loadLibrary first so its JNI_OnLoad captures JavaVM*,
-                // which it then passes to Play!'s Framework::CJavaVM::SetJavaVM(vm) and binds AAssetManager.
+                val biosStatus = BiosManager.ensurePs2BiosReady(context)
+                if (!biosStatus.hasBios) {
+                    error(
+                        "Не найден BIOS PlayStation 2!\n" +
+                            "Нажми кнопку «BIOS» на экране PS2 и выбери файл scph39001.bin / scph70012.bin (4 МБ) или .zip, либо положи его в папку Download."
+                    )
+                }
                 UpscaleNativeBridge.initAssets(context)
                 UpscaleNativeBridge.resetPerfStats(context)
-                val perfMode = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE).getInt("ps2_perf_mode_v1", 1)
-                UpscaleNativeBridge.setPs2PerfMode(context, perfMode)
-                val loaded = runCatching { System.loadLibrary("play"); true }
+                val loaded = runCatching { System.loadLibrary("pcsx2"); true }
                     .getOrElse { runCatching { System.load(realCorePath); true }.getOrDefault(false) }
                 if (!loaded) {
-                    error("Не удалось загрузить ядро PS2 (libplay.so)")
+                    error("Не удалось загрузить ядро PS2 (libpcsx2.so)")
                 }
-                preparePlayDataEnv(context, repo)
-                val prefs = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
-                val resScale = prefs.getString("ps2_res_scale_v1", "1x") ?: "1x"
-                val bilinear = prefs.getBoolean("ps2_bilinear_v1", false)
-                arrayOf(
-                    Variable("igruxa_real_core", realCorePath),
-                    Variable("igruxa_upscale", "passthrough"),
-                    Variable("play_res_multi", if (resScale == "2x") "2x" else "1x"),
-                    Variable("play_presentation_mode", "Fit Screen"),
-                    Variable("play_bilinear_filtering", if (bilinear) "true" else "false")
-                )
+                preparePcsx2Dirs(repo)
+                buildPcsx2Variables(context, realCorePath, rumbleEnabled)
             }
         }
         val resolvedCorePath = when (rom.system) {
@@ -299,16 +292,14 @@ object RetroHostHelper {
             saveRAMState = if (rom.system == ConsoleSystem.PS2) null else savedSram
             shader = safeShader
             this.variables = variables
-            // PS2 (Play!) writes SPU audio in background bursts (~12-22 ms); disabling
-            // preferLowLatencyAudio gives LibretroDroid's Oboe FIFO 133 ms of headroom instead of 66 ms.
-            preferLowLatencyAudio = (rom.system != ConsoleSystem.PS2)
-            rumbleEventsEnabled = rumbleEnabled && rom.system == ConsoleSystem.PS1
+            preferLowLatencyAudio = true
+            rumbleEventsEnabled = rumbleEnabled && (rom.system == ConsoleSystem.PS1 || rom.system == ConsoleSystem.PS2)
         }
     }
 
     fun formatRetroErrorCode(errorCode: Int, system: ConsoleSystem): String = when (errorCode) {
         LibretroDroid.ERROR_LOAD_LIBRARY -> "Не удалось загрузить ядро ${system.badge}"
-        LibretroDroid.ERROR_LOAD_GAME -> "Не удалось открыть образ игры ${system.badge} (проверь формат .iso / .chd)"
+        LibretroDroid.ERROR_LOAD_GAME -> "Не удалось открыть образ игры ${system.badge} (проверь формат .iso / .chd / .zso)"
         LibretroDroid.ERROR_GL_NOT_COMPATIBLE -> "${system.badge}: несовместимый OpenGL ES на устройстве"
         else -> "Сбой запуска игры ${system.badge} (код $errorCode)"
     }
@@ -350,7 +341,7 @@ object RetroHostHelper {
             }
         }
 
-        if (rom.system == ConsoleSystem.PS1) {
+        if (rom.system == ConsoleSystem.PS1 || rom.system == ConsoleSystem.PS2) {
             @Suppress("DEPRECATION")
             val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             var lastRumbleAt = 0L
@@ -371,41 +362,171 @@ object RetroHostHelper {
         return retroView
     }
 
-    private fun preparePlayDataEnv(context: Context, repo: RomRepository) {
-        val playRoot = File(context.filesDir, "play_env").apply { mkdirs() }
-        val playDataDir = File(playRoot, "Play Data Files").apply { mkdirs() }
-        File(repo.getSystemDirectory(), "Play Data Files").mkdirs()
-        File(repo.getSavesDirectory(), "Play!").mkdirs()
-        val prefs = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
-        val resFactor = if (prefs.getString("ps2_res_scale_v1", "1x") == "2x") 2 else 1
-        val bilinear = prefs.getBoolean("ps2_bilinear_v1", false)
-        val widescreen = prefs.getBoolean("ps2_widescreen_v1", false)
-        val configXml = buildString {
-            appendLine("<Config>")
-            appendLine("    <Preference Name=\"audio.spublockcount\" Type=\"integer\" Value=\"16\" />")
-            appendLine("    <Preference Name=\"renderer.opengl.resfactor\" Type=\"integer\" Value=\"$resFactor\" />")
-            appendLine("    <Preference Name=\"renderer.opengl.forcebilineartextures\" Type=\"boolean\" Value=\"$bilinear\" />")
-            appendLine("    <Preference Name=\"renderer.ramreads.enabled\" Type=\"boolean\" Value=\"false\" />")
-            appendLine("    <Preference Name=\"renderer.widescreen\" Type=\"boolean\" Value=\"$widescreen\" />")
-            appendLine("    <Preference Name=\"renderer.presentationmode\" Type=\"integer\" Value=\"1\" />")
-            appendLine("</Config>")
-        }
-        runCatching { File(playDataDir, "config.xml").writeText(configXml) }
-        runCatching { Os.setenv("EXTERNAL_STORAGE", playRoot.absolutePath, true) }
+    const val KEY_PS2_RENDERER = "ps2_renderer_v2"
+    const val KEY_PS2_RES_SCALE = "ps2_res_scale_v2"
+    const val KEY_PS2_SPEED_MODE = "ps2_speed_mode_v2"
+    const val KEY_PS2_FILTER = "ps2_filter_v2"
+    const val KEY_PS2_WIDESCREEN = "ps2_widescreen_v2"
+
+    fun normalizePs2Renderer(raw: String?): String = when (raw) {
+        "OpenGL", "Vulkan", "paraLLEl-GS", "Software (HW)", "Software (SW)" -> raw
+        else -> "Vulkan"
     }
 
-    fun applyPs2EngineOptions(
+    fun normalizePs2ResScale(raw: String?): String = when (raw) {
+        "2x", "4x", "1x (Native)" -> raw
+        "2x HD" -> "2x"
+        else -> "1x (Native)"
+    }
+
+    fun normalizePs2SpeedMode(raw: String?): String = when (raw) {
+        "fast", "balanced", "accurate" -> raw
+        else -> "fast"
+    }
+
+    fun normalizePs2Filter(raw: String?): String = when (raw) {
+        "Nearest", "Bilinear (PS2)", "Bilinear (Forced)" -> raw
+        else -> "Bilinear (PS2)"
+    }
+
+    fun nextPs2Renderer(current: String): String = when (normalizePs2Renderer(current)) {
+        "Vulkan" -> "OpenGL"
+        "OpenGL" -> "paraLLEl-GS"
+        "paraLLEl-GS" -> "Software (HW)"
+        else -> "Vulkan"
+    }
+
+    fun shortPs2RendererLabel(renderer: String): String = when (normalizePs2Renderer(renderer)) {
+        "Vulkan" -> "Vulkan"
+        "OpenGL" -> "OpenGL"
+        "paraLLEl-GS" -> "paraLLEl-GS"
+        "Software (HW)", "Software (SW)" -> "Software"
+        else -> "Vulkan"
+    }
+
+    fun nextPs2ResScale(current: String): String = when (normalizePs2ResScale(current)) {
+        "1x (Native)" -> "2x"
+        "2x" -> "4x"
+        else -> "1x (Native)"
+    }
+
+    fun shortPs2ResLabel(resScale: String): String = when (normalizePs2ResScale(resScale)) {
+        "2x" -> "2× (720p)"
+        "4x" -> "4× (1440p)"
+        else -> "1× (Native)"
+    }
+
+    fun nextPs2SpeedMode(current: String): String = when (normalizePs2SpeedMode(current)) {
+        "fast" -> "balanced"
+        "balanced" -> "accurate"
+        else -> "fast"
+    }
+
+    fun shortPs2SpeedLabel(mode: String): String = when (normalizePs2SpeedMode(mode)) {
+        "balanced" -> "Баланс"
+        "accurate" -> "Точный"
+        else -> "Быстрый"
+    }
+
+    fun nextPs2Filter(current: String): String = when (normalizePs2Filter(current)) {
+        "Bilinear (PS2)" -> "Nearest"
+        "Nearest" -> "Bilinear (Forced)"
+        else -> "Bilinear (PS2)"
+    }
+
+    fun shortPs2FilterLabel(filter: String): String = when (normalizePs2Filter(filter)) {
+        "Nearest" -> "Чётко"
+        "Bilinear (Forced)" -> "Билин."
+        else -> "PS2"
+    }
+
+    private fun preparePcsx2Dirs(repo: RomRepository) {
+        val pcsx2Sys = File(repo.getSystemDirectory(), "pcsx2").apply { mkdirs() }
+        File(pcsx2Sys, "bios").mkdirs()
+        File(pcsx2Sys, "cheats").mkdirs()
+        File(pcsx2Sys, "cheats_ws").mkdirs()
+        val pcsx2Saves = File(repo.getSavesDirectory(), "pcsx2").apply { mkdirs() }
+        File(pcsx2Saves, "memcards").mkdirs()
+    }
+
+    private fun speedVarsFor(speedMode: String, resScale: String): Array<Variable> {
+        val normSpeed = normalizePs2SpeedMode(speedMode)
+        val normRes = normalizePs2ResScale(resScale)
+        val aniso = if (normRes == "1x (Native)") "disabled" else "4x"
+        val hwDownload = when (normSpeed) {
+            "fast" -> "Disable Readbacks"
+            "balanced" -> "Unsynchronized"
+            else -> "Accurate"
+        }
+        val eeRate = when (normSpeed) {
+            "fast" -> "75% (Underclock)"
+            else -> "100% (Normal Speed)"
+        }
+        val eeSkip = when (normSpeed) {
+            "fast" -> "Mild Underclock"
+            else -> "disabled"
+        }
+        val blend = when (normSpeed) {
+            "fast" -> "Minimum"
+            else -> "Basic"
+        }
+        return arrayOf(
+            Variable("pcsx2_hw_download_mode", hwDownload),
+            Variable("pcsx2_ee_cycle_rate", eeRate),
+            Variable("pcsx2_ee_cycle_skip", eeSkip),
+            Variable("pcsx2_blending_accuracy", blend),
+            Variable("pcsx2_anisotropic_filtering", aniso)
+        )
+    }
+
+    private fun buildPcsx2Variables(
+        context: Context,
+        realCorePath: String,
+        rumbleEnabled: Boolean
+    ): Array<Variable> {
+        val prefs = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+        val renderer = normalizePs2Renderer(prefs.getString(KEY_PS2_RENDERER, "Vulkan"))
+        val resScale = normalizePs2ResScale(prefs.getString(KEY_PS2_RES_SCALE, "1x (Native)"))
+        val speedMode = normalizePs2SpeedMode(prefs.getString(KEY_PS2_SPEED_MODE, "fast"))
+        val filter = normalizePs2Filter(prefs.getString(KEY_PS2_FILTER, "Bilinear (PS2)"))
+        val widescreen = prefs.getBoolean(KEY_PS2_WIDESCREEN, false)
+        val mtvu = if (speedMode == "accurate") "disabled" else "enabled"
+        val dsMode = HardwareControllerConfig.isPs1DualShockEnabled(context)
+
+        val list = mutableListOf(
+            Variable("igruxa_real_core", realCorePath),
+            Variable("igruxa_upscale", "passthrough"),
+            Variable("pcsx2_renderer", renderer),
+            Variable("pcsx2_upscale_multiplier", resScale),
+            Variable("pcsx2_widescreen_hint", if (widescreen) "enabled (16:9)" else "disabled"),
+            Variable("pcsx2_texture_filtering", filter),
+            Variable("pcsx2_mtvu", mtvu),
+            Variable("pcsx2_instant_vu1", "enabled"),
+            Variable("pcsx2_fastboot", "enabled"),
+            Variable("pcsx2_fastcdvd", "enabled"),
+            Variable("pcsx2_deinterlace_mode", "Automatic"),
+            Variable("pcsx2_analog_mode1", if (dsMode) "enabled" else "disabled"),
+            Variable("pcsx2_analog_mode2", "enabled"),
+            Variable("pcsx2_analog_combo1", "L3 + R3"),
+            Variable("pcsx2_enable_rumble1", if (rumbleEnabled) "100%" else "0%"),
+            Variable("pcsx2_enable_rumble2", if (rumbleEnabled) "100%" else "0%")
+        )
+        list.addAll(speedVarsFor(speedMode, resScale))
+        return list.toTypedArray()
+    }
+
+    fun applyPs2RuntimeOptions(
         retroView: GLRetroView?,
-        resScale: String,
-        bilinear: Boolean
+        speedMode: String,
+        filter: String,
+        resScale: String
     ) {
         val rv = retroView ?: return
-        runCatching {
-            rv.updateVariables(
-                Variable("play_res_multi", if (resScale == "2x") "2x" else "1x"),
-                Variable("play_bilinear_filtering", if (bilinear) "true" else "false")
-            )
-        }
+        val vars = mutableListOf(
+            Variable("pcsx2_texture_filtering", normalizePs2Filter(filter))
+        )
+        vars.addAll(speedVarsFor(speedMode, resScale))
+        runCatching { rv.updateVariables(*vars.toTypedArray()) }
     }
 
     fun applyControllerMode(
@@ -428,8 +549,9 @@ object RetroHostHelper {
                     rv.setControllerType(1, t)
                 }
                 ConsoleSystem.PS2 -> {
-                    rv.setControllerType(0, 1)
-                    rv.setControllerType(1, 1)
+                    val t = if (dualShockMode) 5 else 1
+                    rv.setControllerType(0, t)
+                    rv.setControllerType(1, t)
                 }
                 ConsoleSystem.NES -> {
                     rv.setControllerType(0, 1)
