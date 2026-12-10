@@ -126,6 +126,7 @@ class EmulationActivity : AppCompatActivity() {
     private val perfLogLines = ArrayList<String>(40)
     private var lastSavedPerfLog = ""
     private var sramSavedThisPause = false
+    private var ps2BootConfirmed = false
     private var prevPs1TouchMask = 0
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -176,11 +177,11 @@ class EmulationActivity : AppCompatActivity() {
             prefs.getBoolean(KEY_USE_EXTERNAL_PAD, true)
         }
         hideTouchWithPad = prefs.getBoolean(KEY_HIDE_TOUCH_WITH_PAD, false)
-        ps2Renderer = RetroHostHelper.normalizePs2Renderer(prefs.getString(RetroHostHelper.KEY_PS2_RENDERER, "Vulkan"))
-        ps2ResScale = RetroHostHelper.normalizePs2ResScale(prefs.getString(RetroHostHelper.KEY_PS2_RES_SCALE, "1x (Native)"))
-        ps2SpeedMode = RetroHostHelper.normalizePs2SpeedMode(prefs.getString(RetroHostHelper.KEY_PS2_SPEED_MODE, "fast"))
-        ps2Filter = RetroHostHelper.normalizePs2Filter(prefs.getString(RetroHostHelper.KEY_PS2_FILTER, "Bilinear (PS2)"))
-        ps2Widescreen = prefs.getBoolean(RetroHostHelper.KEY_PS2_WIDESCREEN, false)
+        ps2Renderer = RetroHostHelper.getPs2Renderer(this)
+        ps2ResScale = RetroHostHelper.getPs2ResScale(this)
+        ps2SpeedMode = RetroHostHelper.getPs2SpeedMode(this)
+        ps2Filter = RetroHostHelper.getPs2Filter(this)
+        ps2Widescreen = RetroHostHelper.isPs2Widescreen(this)
         showPerfHud = if (prefs.contains(KEY_SHOW_PERF_HUD)) {
             prefs.getBoolean(KEY_SHOW_PERF_HUD, activeRom.system == ConsoleSystem.PS2)
         } else {
@@ -1060,9 +1061,7 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "ps2_renderer"
                 setOnClickListener {
                     ps2Renderer = RetroHostHelper.nextPs2Renderer(ps2Renderer)
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putString(RetroHostHelper.KEY_PS2_RENDERER, ps2Renderer)
-                        .commit()
+                    RetroHostHelper.setPs2Renderer(this@EmulationActivity, ps2Renderer)
                     Toast.makeText(
                         this@EmulationActivity,
                         "PS2 рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer)} — перезапуск ядра...",
@@ -1079,9 +1078,7 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "ps2_res"
                 setOnClickListener {
                     ps2ResScale = RetroHostHelper.nextPs2ResScale(ps2ResScale)
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putString(RetroHostHelper.KEY_PS2_RES_SCALE, ps2ResScale)
-                        .commit()
+                    RetroHostHelper.setPs2ResScale(this@EmulationActivity, ps2ResScale)
                     Toast.makeText(
                         this@EmulationActivity,
                         "PS2: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale)} — перезапуск ядра...",
@@ -1119,9 +1116,7 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "ps2_speed_mode"
                 setOnClickListener {
                     ps2SpeedMode = RetroHostHelper.nextPs2SpeedMode(ps2SpeedMode)
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putString(RetroHostHelper.KEY_PS2_SPEED_MODE, ps2SpeedMode)
-                        .apply()
+                    RetroHostHelper.setPs2SpeedMode(this@EmulationActivity, ps2SpeedMode)
                     RetroHostHelper.applyPs2RuntimeOptions(retroView, ps2SpeedMode, ps2Filter, ps2ResScale)
                     rebuildPauseButtons(activeRom, focusTag = "ps2_speed_mode")
                 }
@@ -1134,9 +1129,7 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "ps2_filter"
                 setOnClickListener {
                     ps2Filter = RetroHostHelper.nextPs2Filter(ps2Filter)
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putString(RetroHostHelper.KEY_PS2_FILTER, ps2Filter)
-                        .apply()
+                    RetroHostHelper.setPs2Filter(this@EmulationActivity, ps2Filter)
                     RetroHostHelper.applyPs2RuntimeOptions(retroView, ps2SpeedMode, ps2Filter, ps2ResScale)
                     rebuildPauseButtons(activeRom, focusTag = "ps2_filter")
                 }
@@ -1149,9 +1142,7 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "ps2_ws"
                 setOnClickListener {
                     ps2Widescreen = !ps2Widescreen
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putBoolean(RetroHostHelper.KEY_PS2_WIDESCREEN, ps2Widescreen)
-                        .commit()
+                    RetroHostHelper.setPs2Widescreen(this@EmulationActivity, ps2Widescreen)
                     Toast.makeText(this@EmulationActivity, "PS2 16:9: перезапуск ядра...", Toast.LENGTH_SHORT).show()
                     recreate()
                 }
@@ -1411,6 +1402,19 @@ class EmulationActivity : AppCompatActivity() {
         }
     }
 
+    private val ps2WatchdogRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed || ps2BootConfirmed || rom?.system != ConsoleSystem.PS2) return
+            val stats = UpscaleNativeBridge.getPerfStats()
+            if (stats != null && (stats.fps > 0.5f || stats.runHz > 0.5f)) {
+                ps2BootConfirmed = true
+                RetroHostHelper.markPs2BootSucceeded(this@EmulationActivity)
+                return
+            }
+            perfHudHandler.postDelayed(this, 400L)
+        }
+    }
+
     private fun schedulePerfHudTick() {
         perfHudHandler.removeCallbacks(perfHudTickRunnable)
         if (showPerfHud || perfLogActive) perfHudHandler.post(perfHudTickRunnable)
@@ -1421,10 +1425,15 @@ class EmulationActivity : AppCompatActivity() {
         sramSavedThisPause = false
         RetroHostHelper.enableImmersiveFullscreen(this)
         if (showPerfHud || perfLogActive) schedulePerfHudTick()
+        if (rom?.system == ConsoleSystem.PS2 && !ps2BootConfirmed) {
+            perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
+            perfHudHandler.postDelayed(ps2WatchdogRunnable, 400L)
+        }
     }
 
     override fun onPause() {
         perfHudHandler.removeCallbacks(perfHudTickRunnable)
+        perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
         if (perfLogActive && perfLogLines.size >= 4) {
             finishPerfLogCapture(stoppedEarly = true)
         }
@@ -1437,6 +1446,7 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
         displayManager?.unregisterDisplayListener(displayListener)
         detachPresentation()
         val terminateGameProcess = isFinishing && !isChangingConfigurations

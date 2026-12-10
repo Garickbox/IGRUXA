@@ -70,6 +70,8 @@
                 <data android:pathPattern=".*\\.sg" />
                 <data android:pathPattern=".*\\.bin" />
                 <data android:pathPattern=".*\\.BIN" />
+                <data android:pathPattern=".*\\.rom" />
+                <data android:pathPattern=".*\\.ROM" />
                 <data android:pathPattern=".*\\.chd" />
                 <data android:pathPattern=".*\\.CHD" />
                 <data android:pathPattern=".*\\..*\\.chd" />

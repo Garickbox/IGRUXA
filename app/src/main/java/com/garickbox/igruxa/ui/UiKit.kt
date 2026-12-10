@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.widget.TextView
 import java.util.WeakHashMap
@@ -131,6 +132,7 @@ object UiKit {
             if (bold) setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             isClickable = true
             isFocusable = true
             background = makeKeyDrawable(ctx, fillHex, strokeHex, radiusDp)

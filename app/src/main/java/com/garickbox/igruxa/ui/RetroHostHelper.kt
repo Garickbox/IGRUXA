@@ -271,7 +271,9 @@ object RetroHostHelper {
                     error("Не удалось загрузить ядро PS2 (libpcsx2.so)")
                 }
                 preparePcsx2Dirs(repo)
-                buildPcsx2Variables(context, realCorePath, rumbleEnabled)
+                val vars = buildPcsx2Variables(context, realCorePath, rumbleEnabled)
+                markPs2BootStarting(context, getPs2Renderer(context))
+                vars
             }
         }
         val resolvedCorePath = when (rom.system) {
@@ -368,8 +370,152 @@ object RetroHostHelper {
     const val KEY_PS2_FILTER = "ps2_filter_v2"
     const val KEY_PS2_WIDESCREEN = "ps2_widescreen_v2"
 
+    private const val PS2_CONFIG_FILE = "ps2_config.properties"
+    private const val PS2_BOOT_GUARD_FILE = "ps2_boot_guard.txt"
+    private val ps2GuardLock = Any()
+
+    private fun readPs2Props(context: Context): java.util.Properties {
+        val props = java.util.Properties()
+        val f = File(context.filesDir, PS2_CONFIG_FILE)
+        if (f.exists()) {
+            runCatching { f.inputStream().use { props.load(it) } }
+        }
+        return props
+    }
+
+    private fun writePs2Prop(context: Context, key: String, value: String) {
+        synchronized(ps2GuardLock) {
+            val props = readPs2Props(context)
+            props.setProperty(key, value)
+            val f = File(context.filesDir, PS2_CONFIG_FILE)
+            runCatching { f.outputStream().use { props.store(it, "IGRUXA PS2 Settings") } }
+            context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+                .edit().putString(key, value).commit()
+        }
+    }
+
+    private fun writePs2BoolProp(context: Context, key: String, value: Boolean) {
+        synchronized(ps2GuardLock) {
+            val props = readPs2Props(context)
+            props.setProperty(key, value.toString())
+            val f = File(context.filesDir, PS2_CONFIG_FILE)
+            runCatching { f.outputStream().use { props.store(it, "IGRUXA PS2 Settings") } }
+            context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+                .edit().putBoolean(key, value).commit()
+        }
+    }
+
+    fun getPs2Renderer(context: Context): String {
+        val fromFile = synchronized(ps2GuardLock) { readPs2Props(context).getProperty(KEY_PS2_RENDERER) }
+        val raw = fromFile ?: context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+            .getString(KEY_PS2_RENDERER, "Vulkan")
+        val norm = normalizePs2Renderer(raw)
+        if (raw == "paraLLEl-GS") {
+            setPs2Renderer(context, norm)
+        }
+        return norm
+    }
+
+    fun setPs2Renderer(context: Context, renderer: String) {
+        writePs2Prop(context, KEY_PS2_RENDERER, normalizePs2Renderer(renderer))
+    }
+
+    fun getPs2ResScale(context: Context): String {
+        val fromFile = synchronized(ps2GuardLock) { readPs2Props(context).getProperty(KEY_PS2_RES_SCALE) }
+        val raw = fromFile ?: context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+            .getString(KEY_PS2_RES_SCALE, "1x (Native)")
+        return normalizePs2ResScale(raw)
+    }
+
+    fun setPs2ResScale(context: Context, resScale: String) {
+        writePs2Prop(context, KEY_PS2_RES_SCALE, normalizePs2ResScale(resScale))
+    }
+
+    fun getPs2SpeedMode(context: Context): String {
+        val fromFile = synchronized(ps2GuardLock) { readPs2Props(context).getProperty(KEY_PS2_SPEED_MODE) }
+        val raw = fromFile ?: context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+            .getString(KEY_PS2_SPEED_MODE, "fast")
+        return normalizePs2SpeedMode(raw)
+    }
+
+    fun setPs2SpeedMode(context: Context, speedMode: String) {
+        writePs2Prop(context, KEY_PS2_SPEED_MODE, normalizePs2SpeedMode(speedMode))
+    }
+
+    fun getPs2Filter(context: Context): String {
+        val fromFile = synchronized(ps2GuardLock) { readPs2Props(context).getProperty(KEY_PS2_FILTER) }
+        val raw = fromFile ?: context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+            .getString(KEY_PS2_FILTER, "Bilinear (PS2)")
+        return normalizePs2Filter(raw)
+    }
+
+    fun setPs2Filter(context: Context, filter: String) {
+        writePs2Prop(context, KEY_PS2_FILTER, normalizePs2Filter(filter))
+    }
+
+    fun isPs2Widescreen(context: Context): Boolean {
+        val fromFile = synchronized(ps2GuardLock) { readPs2Props(context).getProperty(KEY_PS2_WIDESCREEN) }
+        return fromFile?.toBooleanStrictOrNull()
+            ?: context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+                .getBoolean(KEY_PS2_WIDESCREEN, false)
+    }
+
+    fun setPs2Widescreen(context: Context, enabled: Boolean) {
+        writePs2BoolProp(context, KEY_PS2_WIDESCREEN, enabled)
+    }
+
+    fun markPs2BootStarting(context: Context, renderer: String) {
+        synchronized(ps2GuardLock) {
+            runCatching {
+                File(context.filesDir, PS2_BOOT_GUARD_FILE).writeText(
+                    "${normalizePs2Renderer(renderer)}|${System.currentTimeMillis()}"
+                )
+            }
+        }
+    }
+
+    fun markPs2BootSucceeded(context: Context) {
+        clearPs2BootGuard(context)
+    }
+
+    fun clearPs2BootGuard(context: Context) {
+        synchronized(ps2GuardLock) {
+            runCatching {
+                val f = File(context.filesDir, PS2_BOOT_GUARD_FILE)
+                if (f.exists()) f.delete()
+            }
+        }
+    }
+
+    fun consumePendingPs2CrashFallback(context: Context): String? {
+        synchronized(ps2GuardLock) {
+            val f = File(context.filesDir, PS2_BOOT_GUARD_FILE)
+            if (!f.exists()) return null
+            val rawText = runCatching { f.readText().trim() }.getOrDefault("")
+            runCatching { f.delete() }
+            if (rawText.isBlank()) return null
+            val failedRaw = rawText.substringBefore('|')
+            val current = getPs2Renderer(context)
+            // Switch to a safer renderer if the crashed launch used the currently configured backend
+            val fallback = when (failedRaw) {
+                "paraLLEl-GS" -> "OpenGL"
+                "Vulkan" -> "OpenGL"
+                "OpenGL" -> "Software (SW)"
+                else -> "OpenGL"
+            }
+            if (current == failedRaw || failedRaw == "paraLLEl-GS") {
+                setPs2Renderer(context, fallback)
+                val failedName = if (failedRaw == "paraLLEl-GS") "paraLLEl-GS" else shortPs2RendererLabel(failedRaw)
+                return "Сбой запуска PS2 на $failedName — движок переключён на ${shortPs2RendererLabel(fallback)}"
+            }
+            return null
+        }
+    }
+
     fun normalizePs2Renderer(raw: String?): String = when (raw) {
-        "OpenGL", "Vulkan", "paraLLEl-GS", "Software (HW)", "Software (SW)" -> raw
+        "OpenGL", "Vulkan", "Software (SW)", "Software (HW)" -> raw
+        "Software" -> "Software (SW)"
+        "paraLLEl-GS" -> "OpenGL"
         else -> "Vulkan"
     }
 
@@ -391,15 +537,13 @@ object RetroHostHelper {
 
     fun nextPs2Renderer(current: String): String = when (normalizePs2Renderer(current)) {
         "Vulkan" -> "OpenGL"
-        "OpenGL" -> "paraLLEl-GS"
-        "paraLLEl-GS" -> "Software (HW)"
+        "OpenGL" -> "Software (SW)"
         else -> "Vulkan"
     }
 
     fun shortPs2RendererLabel(renderer: String): String = when (normalizePs2Renderer(renderer)) {
         "Vulkan" -> "Vulkan"
         "OpenGL" -> "OpenGL"
-        "paraLLEl-GS" -> "paraLLEl-GS"
         "Software (HW)", "Software (SW)" -> "Software"
         else -> "Vulkan"
     }
@@ -484,12 +628,11 @@ object RetroHostHelper {
         realCorePath: String,
         rumbleEnabled: Boolean
     ): Array<Variable> {
-        val prefs = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
-        val renderer = normalizePs2Renderer(prefs.getString(KEY_PS2_RENDERER, "Vulkan"))
-        val resScale = normalizePs2ResScale(prefs.getString(KEY_PS2_RES_SCALE, "1x (Native)"))
-        val speedMode = normalizePs2SpeedMode(prefs.getString(KEY_PS2_SPEED_MODE, "fast"))
-        val filter = normalizePs2Filter(prefs.getString(KEY_PS2_FILTER, "Bilinear (PS2)"))
-        val widescreen = prefs.getBoolean(KEY_PS2_WIDESCREEN, false)
+        val renderer = getPs2Renderer(context)
+        val resScale = getPs2ResScale(context)
+        val speedMode = getPs2SpeedMode(context)
+        val filter = getPs2Filter(context)
+        val widescreen = isPs2Widescreen(context)
         val mtvu = if (speedMode == "accurate") "disabled" else "enabled"
         val dsMode = HardwareControllerConfig.isPs1DualShockEnabled(context)
 

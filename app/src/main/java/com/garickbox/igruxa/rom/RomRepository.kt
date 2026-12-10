@@ -241,6 +241,17 @@ class RomRepository(private val context: Context) {
                 var sys = ConsoleSystem.fromId(obj.optString("system"))
                 val sz = obj.optLong("sizeBytes", fileObj.length())
                 val ext = fileObj.extension.lowercase()
+                if (sys == ConsoleSystem.SEGA_MD &&
+                    (ext == "bin" || ext == "rom" || ext.isEmpty()) &&
+                    fileObj.length() in 524288L..(8L * 1024L * 1024L)
+                ) {
+                    val bytes = runCatching { fileObj.readBytes() }.getOrNull()
+                    if (bytes != null && BiosManager.tryInstallAnyBiosBytes(context, bytes, fileObj.name) != null) {
+                        runCatching { fileObj.delete() }
+                        migrated = true
+                        continue
+                    }
+                }
                 if (sys == ConsoleSystem.PS1) {
                     val shouldBePs2 = ext in setOf("cso", "zso", "isz", "elf", "mds", "mdf") ||
                         ((ext == "iso" || ext == "chd") && (sz > 760L * 1024L * 1024L || fileObj.length() > 760L * 1024L * 1024L)) ||
@@ -309,6 +320,12 @@ class RomRepository(private val context: Context) {
         data class Games(val entries: List<RomEntry>) : ViewImportOutcome()
         data class BiosInstalled(val message: String, val system: ConsoleSystem = ConsoleSystem.PS1) : ViewImportOutcome()
     }
+
+    data class BatchImportResult(
+        val entries: List<RomEntry>,
+        val biosMessages: List<String>,
+        val biosSystem: ConsoleSystem?
+    )
 
     fun importFromUri(uri: Uri): Result<RomEntry> = runCatching {
         importMultipleOrPs1(listOf(uri)).firstOrNull()
@@ -419,7 +436,7 @@ class RomRepository(private val context: Context) {
                     val tmpZip = File(context.cacheDir, "imp_${System.currentTimeMillis()}.zip")
                     try {
                         tmpZip.writeBytes(exactBytes)
-                        return ViewImportOutcome.Games(importFromFile(effectiveName, tmpZip, hintSystem = hintSystem).getOrThrow())
+                        return importFileWithOutcome(effectiveName, tmpZip, hintSystem = hintSystem, allowBiosInstall = allowBiosInstall)
                     } finally {
                         tmpZip.delete()
                     }
@@ -456,7 +473,7 @@ class RomRepository(private val context: Context) {
                         out.write(extraByte)
                         inp.copyTo(out, 131072)
                     }
-                    return ViewImportOutcome.Games(importFromFile(effectiveName, tmpZip, hintSystem = hintSystem).getOrThrow())
+                    return importFileWithOutcome(effectiveName, tmpZip, hintSystem = hintSystem, allowBiosInstall = allowBiosInstall)
                 } finally {
                     tmpZip.delete()
                 }
@@ -536,18 +553,10 @@ class RomRepository(private val context: Context) {
             }
 
             val bytes = baos.toByteArray()
-            if ((ext == "bin" || ext == "rom") && bytes.size in (524288)..(8 * 1024 * 1024)) {
-                if (BiosManager.inspectPs2BiosBytes(bytes, effectiveName) != null) {
-                    val installed = BiosManager.installPs2BiosBytes(context, bytes, effectiveName).getOrThrow()
-                    val msg = "Установлен PS2 BIOS: ${installed.canonicalName} (${installed.regionLabel})"
-                    if (allowBiosInstall) return ViewImportOutcome.BiosInstalled(msg, ConsoleSystem.PS2)
-                    error(msg)
-                }
-                if (BiosManager.inspectBiosBytes(bytes, effectiveName) != null) {
-                    val installed = BiosManager.installBiosBytes(context, bytes, effectiveName).getOrThrow()
-                    val msg = "Установлен PS1 BIOS: ${installed.canonicalName} (${installed.regionLabel})"
-                    if (allowBiosInstall) return ViewImportOutcome.BiosInstalled(msg, ConsoleSystem.PS1)
-                    error(msg)
+            if ((ext == "bin" || ext == "rom" || ext.isEmpty()) && bytes.size in 524288..(8 * 1024 * 1024)) {
+                BiosManager.tryInstallAnyBiosBytes(context, bytes, effectiveName)?.let { biosRes ->
+                    if (allowBiosInstall) return ViewImportOutcome.BiosInstalled(biosRes.message, biosRes.system)
+                    error(biosRes.message)
                 }
             }
 
@@ -686,16 +695,19 @@ class RomRepository(private val context: Context) {
         }
     }
 
-    fun importMultipleDiscOrRomUris(
+    fun importMultipleWithOutcome(
         uris: List<Uri>,
         hintSystem: ConsoleSystem? = null,
         onProgress: ((String) -> Unit)? = null
-    ): List<RomEntry> {
-        if (uris.isEmpty()) return emptyList()
+    ): BatchImportResult {
+        if (uris.isEmpty()) return BatchImportResult(emptyList(), emptyList(), null)
         if (uris.size == 1) {
             val u = uris.first()
             onProgress?.invoke("Импорт: ${resolveDisplayName(u) ?: "файл"}")
-            return importSingleUri(u, hintSystem)
+            return when (val out = importUriWithOutcome(u, hintSystem, allowBiosInstall = true)) {
+                is ViewImportOutcome.Games -> BatchImportResult(out.entries, emptyList(), null)
+                is ViewImportOutcome.BiosInstalled -> BatchImportResult(emptyList(), listOf(out.message), out.system)
+            }
         }
         val rawNames = uris.map { resolveDisplayName(it) ?: "file" }
         val names = rawNames.map { it.lowercase() }
@@ -726,19 +738,37 @@ class RomRepository(private val context: Context) {
                     val low = it.lowercase()
                     low.endsWith(".cue") || low.endsWith(".mds")
                 } ?: rawNames.first()
-                listOf(finalizePs1Directory(id, gameDir, cleanTitle(mainName), mainName, hintSystem))
+                BatchImportResult(
+                    entries = listOf(finalizePs1Directory(id, gameDir, cleanTitle(mainName), mainName, hintSystem)),
+                    biosMessages = emptyList(),
+                    biosSystem = null
+                )
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
                 throw t
             }
         }
         val imported = mutableListOf<RomEntry>()
+        val biosMsgs = mutableListOf<String>()
+        var lastBiosSys: ConsoleSystem? = null
         for (u in uris) {
             onProgress?.invoke("Импорт: ${resolveDisplayName(u) ?: "файл"}")
-            imported += importSingleUri(u, hintSystem)
+            when (val out = importUriWithOutcome(u, hintSystem, allowBiosInstall = true)) {
+                is ViewImportOutcome.Games -> imported += out.entries
+                is ViewImportOutcome.BiosInstalled -> {
+                    biosMsgs += out.message
+                    lastBiosSys = out.system
+                }
+            }
         }
-        return imported
+        return BatchImportResult(imported, biosMsgs, lastBiosSys)
     }
+
+    fun importMultipleDiscOrRomUris(
+        uris: List<Uri>,
+        hintSystem: ConsoleSystem? = null,
+        onProgress: ((String) -> Unit)? = null
+    ): List<RomEntry> = importMultipleWithOutcome(uris, hintSystem, onProgress).entries
 
     fun importFolderTree(
         treeUri: Uri,
@@ -798,6 +828,19 @@ class RomRepository(private val context: Context) {
         preferredTitle: String? = null,
         hintSystem: ConsoleSystem? = null
     ): Result<List<RomEntry>> = runCatching {
+        when (val out = importFileWithOutcome(fileName, file, preferredTitle, hintSystem, allowBiosInstall = false)) {
+            is ViewImportOutcome.Games -> out.entries
+            is ViewImportOutcome.BiosInstalled -> error(out.message)
+        }
+    }
+
+    private fun importFileWithOutcome(
+        fileName: String,
+        file: File,
+        preferredTitle: String? = null,
+        hintSystem: ConsoleSystem? = null,
+        allowBiosInstall: Boolean = true
+    ): ViewImportOutcome {
         if (!file.exists() || file.length() == 0L) error("Пустой файл")
         val (head, headLen) = FileInputStream(file).use { readUpTo(it, 65536) }
         val kind = sniffHeaderKind(head, headLen)
@@ -807,21 +850,37 @@ class RomRepository(private val context: Context) {
         val ext = effectiveName.substringAfterLast('.', "").lowercase()
 
         if (ext == "zip" || kind == HeaderKind.ZIP) {
+            tryInstallBiosFromZip(file, hintSystem)?.let { biosOut ->
+                if (allowBiosInstall) return biosOut
+                error(biosOut.message)
+            }
             val isPs1Archive = hintSystem == ConsoleSystem.PS1 || hintSystem == ConsoleSystem.PS2 || zipLooksLikePs1(file)
             if (isPs1Archive) {
                 checkFreeSpaceForBytes(file.length() + 48L * 1024L * 1024L)
                 val idPrefix = if (hintSystem == ConsoleSystem.PS2) "ps2_" else "ps1_"
                 val id = idPrefix + UUID.randomUUID().toString().take(8)
                 val gameDir = File(romsDir, id).apply { mkdirs() }
-                return@runCatching try {
+                return try {
                     extractZipIntoDirectory(FileInputStream(file), gameDir)
-                    listOf(finalizePs1Directory(id, gameDir, preferredTitle, effectiveName, hintSystem))
+                    ViewImportOutcome.Games(listOf(finalizePs1Directory(id, gameDir, preferredTitle, effectiveName, hintSystem)))
                 } catch (t: Throwable) {
                     gameDir.deleteRecursively()
                     throw t
                 }
             }
-            return@runCatching extractCartridgesFromZipFile(file, preferredTitle)
+            return ViewImportOutcome.Games(extractCartridgesFromZipFile(file, preferredTitle))
+        }
+
+        if ((ext == "bin" || ext == "rom" || ext.isEmpty()) &&
+            file.length() in 524288L..(8L * 1024L * 1024L)
+        ) {
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            if (bytes != null) {
+                BiosManager.tryInstallAnyBiosBytes(context, bytes, effectiveName)?.let { biosRes ->
+                    if (allowBiosInstall) return ViewImportOutcome.BiosInstalled(biosRes.message, biosRes.system)
+                    error(biosRes.message)
+                }
+            }
         }
 
         val isDiscHeader = kind in setOf(
@@ -842,9 +901,9 @@ class RomRepository(private val context: Context) {
             val idPrefix = if (ps2Likely) "ps2_" else "ps1_"
             val id = idPrefix + UUID.randomUUID().toString().take(8)
             val gameDir = File(romsDir, id).apply { mkdirs() }
-            return@runCatching try {
+            return try {
                 moveOrCopyFile(file, File(gameDir, effectiveName))
-                listOf(finalizePs1Directory(id, gameDir, preferredTitle, effectiveName, hintSystem))
+                ViewImportOutcome.Games(listOf(finalizePs1Directory(id, gameDir, preferredTitle, effectiveName, hintSystem)))
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
                 throw t
@@ -853,10 +912,132 @@ class RomRepository(private val context: Context) {
 
         val system = hintSystem ?: ConsoleSystem.fromExtension(ext, file.length())
             ?: error("Неизвестное расширение ROM: .$ext")
-        persistCartridgeBatch(
-            listOf(Triple(effectiveName, file.readBytes(), system)),
-            preferredTitle = preferredTitle
+        return ViewImportOutcome.Games(
+            persistCartridgeBatch(
+                listOf(Triple(effectiveName, file.readBytes(), system)),
+                preferredTitle = preferredTitle
+            )
         )
+    }
+
+    private fun readBoundedEntry(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16384)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun tryInstallBiosFromZip(
+        zipFile: File,
+        hintSystem: ConsoleSystem? = null
+    ): ViewImportOutcome.BiosInstalled? {
+        return runCatching {
+            val ps2Names = mutableListOf<String>()
+            val ps1Names = mutableListOf<String>()
+            val auxFiles = mutableListOf<Pair<String, ByteArray>>()
+            var hasGameEntries = false
+            val gameExts = setOf("cue", "chd", "pbp", "iso", "img", "ccd", "m3u", "cso", "zso", "isz", "elf", "mds", "mdf", "nes", "fds", "unf", "unif", "md", "gen", "smd", "sms", "gg", "sg")
+
+            fun inspectStream(name: String, declaredSz: Long, streamProvider: () -> InputStream?) {
+                val clean = sanitizeFileName(File(name.replace('\\', '/')).name)
+                if (clean.isBlank() || name.startsWith("__MACOSX")) return
+                val eExt = clean.substringAfterLast('.', "").lowercase()
+                if (eExt in gameExts || (eExt == "bin" && declaredSz > 8L * 1024L * 1024L)) {
+                    hasGameEntries = true
+                    return
+                }
+                if (declaredSz > 9L * 1024L * 1024L) {
+                    if (eExt == "bin") hasGameEntries = true
+                    return
+                }
+                val isAux = eExt in setOf("mec", "nvm")
+                val isCandidateBios = eExt in setOf("bin", "rom", "") &&
+                    (declaredSz < 0L || declaredSz in 524288L..(8L * 1024L * 1024L))
+                if (!isAux && !isCandidateBios) return
+
+                val bytes = streamProvider()?.let { readBoundedEntry(it, 9 * 1024 * 1024) } ?: run {
+                    if (eExt == "bin") hasGameEntries = true
+                    return
+                }
+                if (isAux && bytes.size <= 65536) {
+                    auxFiles += clean to bytes
+                    return
+                }
+                if (bytes.size in 524288..(8 * 1024 * 1024)) {
+                    when {
+                        BiosManager.inspectPs2BiosBytes(bytes, clean) != null -> {
+                            BiosManager.installPs2BiosBytes(context, bytes, clean).onSuccess {
+                                ps2Names += it.canonicalName
+                            }
+                        }
+                        BiosManager.inspectBiosBytes(bytes, clean) != null -> {
+                            BiosManager.installBiosBytes(context, bytes, clean).onSuccess {
+                                ps1Names += it.canonicalName
+                            }
+                        }
+                        eExt == "bin" -> hasGameEntries = true
+                    }
+                } else if (eExt == "bin" && bytes.isNotEmpty()) {
+                    hasGameEntries = true
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ZipFile(zipFile, Charsets.ISO_8859_1).use { zf ->
+                    val entries = zf.entries()
+                    while (entries.hasMoreElements()) {
+                        val e = entries.nextElement()
+                        if (e.isDirectory) continue
+                        inspectStream(e.name, e.size) { zf.getInputStream(e) }
+                    }
+                }
+            } else {
+                ZipInputStream(BufferedInputStream(FileInputStream(zipFile), 65536)).use { zis ->
+                    while (true) {
+                        val e = zis.nextEntry ?: break
+                        if (!e.isDirectory) {
+                            inspectStream(e.name, e.size) { zis }
+                        }
+                        zis.closeEntry()
+                    }
+                }
+            }
+
+            if (ps2Names.isNotEmpty()) {
+                val dir = BiosManager.getPs2BiosDir(context)
+                for ((auxName, auxBytes) in auxFiles) {
+                    runCatching { File(dir, auxName).writeBytes(auxBytes) }
+                }
+            }
+            if ((ps2Names.isNotEmpty() || ps1Names.isNotEmpty()) && !hasGameEntries) {
+                when {
+                    hintSystem == ConsoleSystem.PS1 && ps1Names.isNotEmpty() ->
+                        ViewImportOutcome.BiosInstalled(
+                            "Установлен PS1 BIOS из ZIP: ${ps1Names.distinct().joinToString(", ")}",
+                            ConsoleSystem.PS1
+                        )
+                    ps2Names.isNotEmpty() ->
+                        ViewImportOutcome.BiosInstalled(
+                            "Установлен PS2 BIOS из ZIP: ${ps2Names.distinct().joinToString(", ")}",
+                            ConsoleSystem.PS2
+                        )
+                    else ->
+                        ViewImportOutcome.BiosInstalled(
+                            "Установлен PS1 BIOS из ZIP: ${ps1Names.distinct().joinToString(", ")}",
+                            ConsoleSystem.PS1
+                        )
+                }
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     private fun zipLooksLikePs1(zipFile: File): Boolean {
@@ -1334,6 +1515,9 @@ class RomRepository(private val context: Context) {
                     val entryExt = baseName.substringAfterLast('.', "").lowercase()
                     val romBytes = zf.getInputStream(entry).use { it.readBytes() }
                     if (romBytes.isEmpty()) continue
+                    if ((entryExt == "bin" || entryExt == "rom") && romBytes.size in 524288..(8 * 1024 * 1024)) {
+                        if (BiosManager.tryInstallAnyBiosBytes(context, romBytes, baseName) != null) continue
+                    }
                     val system = ConsoleSystem.fromExtension(entryExt, romBytes.size.toLong()) ?: continue
                     if (system == ConsoleSystem.NES || system == ConsoleSystem.SEGA_MD) {
                         batch += Triple(baseName, romBytes, system)
@@ -1348,6 +1532,12 @@ class RomRepository(private val context: Context) {
                         val baseName = entry.name.substringAfterLast('/')
                         val entryExt = baseName.substringAfterLast('.', "").lowercase()
                         val romBytes = stream.readBytes()
+                        if ((entryExt == "bin" || entryExt == "rom") && romBytes.size in 524288..(8 * 1024 * 1024)) {
+                            if (BiosManager.tryInstallAnyBiosBytes(context, romBytes, baseName) != null) {
+                                stream.closeEntry()
+                                continue
+                            }
+                        }
                         val system = ConsoleSystem.fromExtension(entryExt, romBytes.size.toLong())
                         if (system == ConsoleSystem.NES || system == ConsoleSystem.SEGA_MD) {
                             batch += Triple(baseName, romBytes, system)

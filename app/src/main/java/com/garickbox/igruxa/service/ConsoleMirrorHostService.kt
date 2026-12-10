@@ -191,6 +191,9 @@ class ConsoleMirrorHostService : Service() {
     private var gameLoaded: Boolean = false
     @Volatile
     private var gamePaused: Boolean = false
+    @Volatile
+    private var ps2ConfirmedForCurrentGame: Boolean = false
+    private var ps2StepCount: Int = 0
 
     private var hostIp = ""
     private var hostPort = TvProjectionProtocol.TCP_CONTROL_PORT
@@ -1111,6 +1114,13 @@ class ConsoleMirrorHostService : Service() {
                     } else {
                         GLES20.glViewport(0, 0, streamW, streamH)
                         LibretroDroid.step(activeView!!)
+                        if (activeSystem == ConsoleSystem.PS2 && !ps2ConfirmedForCurrentGame) {
+                            ps2StepCount++
+                            if (ps2StepCount >= 12) {
+                                ps2ConfirmedForCurrentGame = true
+                                RetroHostHelper.markPs2BootSucceeded(this@ConsoleMirrorHostService)
+                            }
+                        }
                         // Drain any button presses that arrived during core step immediately
                         while (true) {
                             val task = controlQueue.poll() ?: break
@@ -1165,6 +1175,8 @@ class ConsoleMirrorHostService : Service() {
     private fun loadGameOnGlThread(rom: RomEntry, hasAudio: Boolean = _status.value.hasAudio) {
         val localRepo = repo ?: return
         unloadActiveGameOnGlThread()
+        ps2ConfirmedForCurrentGame = false
+        ps2StepCount = 0
 
         val mainPrefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
         sixButtonSega = mainPrefs.getBoolean("sega_6btn", true)

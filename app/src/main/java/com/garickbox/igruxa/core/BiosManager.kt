@@ -34,7 +34,18 @@ data class Ps2BiosStatus(
     } else {
         "PS2 BIOS не установлен"
     }
+
+    fun compactLabel(): String = if (hasBios) {
+        "BIOS: ✓ OK"
+    } else {
+        "BIOS: Выбрать!"
+    }
 }
+
+data class AnyBiosInstallResult(
+    val message: String,
+    val system: ConsoleSystem
+)
 
 data class BiosValidation(
     val canonicalName: String,
@@ -324,20 +335,19 @@ object BiosManager {
         // PS2 BIOS ROMs contain ROMDIR entries ("RESET", "ROMVER", and OSDSYS/IOPBTCONF/EXTINFO).
         val resetPattern = byteArrayOf('R'.code.toByte(), 'E'.code.toByte(), 'S'.code.toByte(), 'E'.code.toByte(), 'T'.code.toByte(), 0, 0, 0, 0, 0)
         val romverPattern = byteArrayOf('R'.code.toByte(), 'O'.code.toByte(), 'M'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte(), 'R'.code.toByte(), 0, 0, 0, 0)
-        val hasReset = indexOfPattern(bytes, resetPattern, 0, minOf(bytes.size, 1024 * 1024)) >= 0
-        val hasRomver = indexOfPattern(bytes, romverPattern, 0, minOf(bytes.size, 1024 * 1024)) >= 0
+        val hasReset = indexOfPattern(bytes, resetPattern, 0, bytes.size) >= 0
+        val hasRomver = indexOfPattern(bytes, romverPattern, 0, bytes.size) >= 0
         if (hasReset && hasRomver) return true
-        // Fallback: check PS2-specific ROM strings in first 1 MB
-        val headText = String(bytes, 0, minOf(bytes.size, 512 * 1024), Charsets.ISO_8859_1)
+        // Fallback: check PS2-specific ROM strings in up to first 2 MB
+        val headText = String(bytes, 0, minOf(bytes.size, 2 * 1024 * 1024), Charsets.ISO_8859_1)
         return ("ROMVER" in headText && ("OSDSYS" in headText || "IOPBTCONF" in headText || "PS2LOGO" in headText))
     }
 
     private fun detectPs2BiosVersionAndRegion(bytes: ByteArray): String {
         val romverPattern = byteArrayOf('R'.code.toByte(), 'O'.code.toByte(), 'M'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte(), 'R'.code.toByte(), 0, 0, 0, 0)
-        val romdirPos = indexOfPattern(bytes, romverPattern, 0, minOf(bytes.size, 1024 * 1024))
-        // Fallback string search for CEX / DEX date tag (e.g. "0160EC20020207")
-        val tailStr = String(bytes, 0, minOf(bytes.size, 512 * 1024), Charsets.ISO_8859_1)
-        val m = Regex("(\\d{4})([AEJUC])C(20\\d{2}|199\\d)").find(tailStr)
+        val romdirPos = indexOfPattern(bytes, romverPattern, 0, bytes.size)
+        val scanStr = String(bytes, 0, minOf(bytes.size, 2 * 1024 * 1024), Charsets.ISO_8859_1)
+        val m = Regex("(\\d{4})([AEJUC])C(20\\d{2}|199\\d)").find(scanStr)
         if (m != null) {
             val verNum = m.groupValues[1]
             val verFmt = if (verNum.length == 4) "${verNum.substring(0, 2).toIntOrNull() ?: 0}.${verNum.substring(2)}" else verNum
@@ -384,6 +394,90 @@ object BiosManager {
         File(dir, v.canonicalName).writeBytes(bytes)
         setPs2LastMessage(context, "Установлен PS2 BIOS: ${v.canonicalName} (${v.regionLabel})")
         return Result.success(v)
+    }
+
+    fun tryInstallAnyBiosBytes(context: Context, bytes: ByteArray, fileNameHint: String): AnyBiosInstallResult? {
+        inspectPs2BiosBytes(bytes, fileNameHint)?.let { v ->
+            installPs2BiosBytes(context, bytes, fileNameHint).getOrThrow()
+            return AnyBiosInstallResult("Установлен PS2 BIOS: ${v.canonicalName} (${v.regionLabel})", ConsoleSystem.PS2)
+        }
+        inspectBiosBytes(bytes, fileNameHint)?.let { v ->
+            installBiosBytes(context, bytes, fileNameHint).getOrThrow()
+            return AnyBiosInstallResult("Установлен PS1 BIOS: ${v.canonicalName} (${v.regionLabel})", ConsoleSystem.PS1)
+        }
+        return null
+    }
+
+    fun importAnyFromUri(context: Context, uri: Uri, preferredSystem: ConsoleSystem? = null): Result<AnyBiosInstallResult> {
+        val displayName = resolveDisplayName(context, uri) ?: "bios.bin"
+        return runCatching {
+            val maxBytes = 32L * 1024L * 1024L
+            val raw = context.contentResolver.openInputStream(uri)?.use { readBounded(it, -1L, maxBytes) {} }
+                ?: error("Не удалось прочитать файл BIOS")
+            installAnyFromBytesOrZip(context, raw, displayName, preferredSystem)
+        }
+    }
+
+    fun installAnyFromBytesOrZip(
+        context: Context,
+        raw: ByteArray,
+        nameHint: String,
+        preferredSystem: ConsoleSystem? = null
+    ): AnyBiosInstallResult {
+        val lower = nameHint.lowercase()
+        val isZip = lower.endsWith(".zip") || (raw.size > 4 && raw[0] == 0x50.toByte() && raw[1] == 0x4B.toByte())
+        if (isZip) {
+            val ps2Names = mutableListOf<String>()
+            val ps1Names = mutableListOf<String>()
+            val auxFiles = mutableListOf<Pair<String, ByteArray>>()
+            ZipInputStream(raw.inputStream()).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (entry.isDirectory || entry.name.startsWith("__MACOSX")) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val entryName = File(entry.name.replace('\\', '/')).name
+                    val ext = entryName.substringAfterLast('.', "").lowercase()
+                    if (entry.size > 16L * 1024L * 1024L) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val entryBytes = runCatching { readBounded(zis, entry.size, 16L * 1024L * 1024L) {} }.getOrNull()
+                    if (entryBytes != null) {
+                        if (ext in setOf("mec", "nvm") && entryBytes.size <= 65536) {
+                            auxFiles += entryName to entryBytes
+                        } else if (entryBytes.size in 524288..(8 * 1024 * 1024)) {
+                            if (inspectPs2BiosBytes(entryBytes, entryName) != null) {
+                                val res = installPs2BiosBytes(context, entryBytes, entryName)
+                                if (res.isSuccess) ps2Names += res.getOrThrow().canonicalName
+                            } else if (inspectBiosBytes(entryBytes, entryName) != null) {
+                                val res = installBiosBytes(context, entryBytes, entryName)
+                                if (res.isSuccess) ps1Names += res.getOrThrow().canonicalName
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+            if (ps2Names.isNotEmpty()) {
+                val dir = getPs2BiosDir(context)
+                for ((auxName, auxBytes) in auxFiles) {
+                    runCatching { File(dir, auxName).writeBytes(auxBytes) }
+                }
+            }
+            return when {
+                preferredSystem == ConsoleSystem.PS1 && ps1Names.isNotEmpty() ->
+                    AnyBiosInstallResult("Установлен PS1 BIOS из ZIP: ${ps1Names.distinct().joinToString(", ")}", ConsoleSystem.PS1)
+                ps2Names.isNotEmpty() ->
+                    AnyBiosInstallResult("Установлен PS2 BIOS из ZIP: ${ps2Names.distinct().joinToString(", ")}", ConsoleSystem.PS2)
+                ps1Names.isNotEmpty() ->
+                    AnyBiosInstallResult("Установлен PS1 BIOS из ZIP: ${ps1Names.distinct().joinToString(", ")}", ConsoleSystem.PS1)
+                else -> error("В архиве $nameHint не найден BIOS PS2 (.bin/.rom 4–8 МБ) или PS1 (512 КБ)")
+            }
+        }
+        return tryInstallAnyBiosBytes(context, raw, nameHint)
+            ?: error("Файл $nameHint не похож на BIOS PS2 (.bin/.rom 4–8 МБ) или PS1 (512 КБ)")
     }
 
     fun importFromUri(context: Context, uri: Uri): Result<String> {
