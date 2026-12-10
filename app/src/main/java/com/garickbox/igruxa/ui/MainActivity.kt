@@ -112,7 +112,7 @@ class MainActivity : AppCompatActivity() {
         if (uris.isNotEmpty()) {
             val hint = selectedConsole
             runImportWithProgress("Импорт файлов (${uris.size})...") { report ->
-                val added = repo.importMultipleUris(uris, hintSystem = hint, onProgress = report)
+                val added = repo.importMultipleDiscOrRomUris(uris, hintSystem = hint, onProgress = report)
                 "Добавлено игр: ${added.size}" to (added.firstOrNull()?.system ?: hint)
             }
         }

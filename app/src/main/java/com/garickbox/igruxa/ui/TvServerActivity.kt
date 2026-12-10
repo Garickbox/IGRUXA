@@ -167,7 +167,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             Toast.makeText(this, "Импорт файлов (${uris.size})...", Toast.LENGTH_SHORT).show()
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    runCatching { repo.importMultipleUris(uris, hintSystem = hint) }
+                    runCatching { repo.importMultipleDiscOrRomUris(uris, hintSystem = hint) }
                 }
                 res.onSuccess { added ->
                     refreshLibrary()

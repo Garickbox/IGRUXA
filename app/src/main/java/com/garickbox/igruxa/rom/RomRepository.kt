@@ -675,7 +675,7 @@ class RomRepository(private val context: Context) {
         }
     }
 
-    fun importMultipleUris(
+    fun importMultipleDiscOrRomUris(
         uris: List<Uri>,
         hintSystem: ConsoleSystem? = null,
         onProgress: ((String) -> Unit)? = null
@@ -684,9 +684,10 @@ class RomRepository(private val context: Context) {
         if (uris.size == 1) {
             val u = uris.first()
             onProgress?.invoke("Импорт: ${resolveDisplayName(u) ?: "файл"}")
-            return importUri(u, hintSystem)
+            return importSingleUri(u, hintSystem)
         }
-        val names = uris.map { (resolveDisplayName(it) ?: "file").lowercase() }
+        val rawNames = uris.map { resolveDisplayName(it) ?: "file" }
+        val names = rawNames.map { it.lowercase() }
         val hasDiscCueOrMds = names.any { it.endsWith(".cue") || it.endsWith(".mds") || it.endsWith(".ccd") }
         val hasDiscMedia = names.any {
             it.endsWith(".bin") || it.endsWith(".img") || it.endsWith(".mdf") || it.endsWith(".iso")
@@ -710,7 +711,10 @@ class RomRepository(private val context: Context) {
                         FileOutputStream(dest).use { out -> inp.copyTo(out, 131072) }
                     } ?: error("Не удалось прочитать $fName")
                 }
-                val mainName = names.firstOrNull { it.endsWith(".cue") || it.endsWith(".mds") } ?: names.first()
+                val mainName = rawNames.firstOrNull {
+                    val low = it.lowercase()
+                    low.endsWith(".cue") || low.endsWith(".mds")
+                } ?: rawNames.first()
                 listOf(finalizePs1Directory(id, gameDir, cleanTitle(mainName), mainName, hintSystem))
             } catch (t: Throwable) {
                 gameDir.deleteRecursively()
@@ -720,7 +724,7 @@ class RomRepository(private val context: Context) {
         val imported = mutableListOf<RomEntry>()
         for (u in uris) {
             onProgress?.invoke("Импорт: ${resolveDisplayName(u) ?: "файл"}")
-            imported += importUri(u, hintSystem)
+            imported += importSingleUri(u, hintSystem)
         }
         return imported
     }
@@ -757,7 +761,7 @@ class RomRepository(private val context: Context) {
             if (hasManifest && discFiles.size >= 2) {
                 val uris = discFiles.map { DocumentsContract.buildDocumentUriUsingTree(treeUri, it.docId) }
                 runCatching {
-                    count += importMultipleUris(uris, hintSystem, onProgress).size
+                    count += importMultipleDiscOrRomUris(uris, hintSystem, onProgress).size
                     discFiles.forEach { pairedDiscNames += it.name }
                 }
             }
@@ -769,7 +773,7 @@ class RomRepository(private val context: Context) {
                     if (ext == "zip" || ConsoleSystem.fromExtension(ext, item.sizeBytes) != null) {
                         val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, item.docId)
                         onProgress?.invoke("Импорт: ${item.name}")
-                        runCatching { count += importUri(fileUri, hintSystem).size }
+                        runCatching { count += importSingleUri(fileUri, hintSystem).size }
                     }
                 }
             }
