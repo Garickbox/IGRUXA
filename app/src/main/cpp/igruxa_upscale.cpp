@@ -26,6 +26,7 @@
 #include <ctime>
 #include <dirent.h>
 #include <unordered_map>
+#include <sched.h>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "IGRUXA_UPSCALE", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "IGRUXA_UPSCALE", __VA_ARGS__)
 static std::atomic<JavaVM*> g_androidJavaVm{nullptr};
@@ -128,6 +129,58 @@ AudioRingState g_audioRing;
 PerfMonitor g_perf;
 Ps2PerfTuner g_ps2Tune;
 
+struct SolaAudioState {
+    static constexpr size_t kWin = 1024;
+    static constexpr size_t kOv = 256;
+    static constexpr size_t kHop = kWin - kOv; // 768 frames (~17.4 ms)
+    static constexpr size_t kSearch = 128;
+    static constexpr size_t kTargetRaw = 2205; // ~50 ms raw cushion
+    static constexpr size_t kMaxDrain = 4410;  // ~100 ms max per retro_run
+
+    double cursor = 0.0;
+    double rate = 1.0;
+    double emaIn = 0.0;
+    double emaWallFrames = 0.0;
+    uint64_t writtenFrames = 0;
+    uint64_t lastWrittenSeen = 0;
+    uint64_t totalSentFrames = 0;
+    int16_t prevTail[kOv * 2]{};
+    bool hasPrevTail = false;
+    int16_t lastL = 0;
+    int16_t lastR = 0;
+    std::vector<int16_t> outFifo;
+    std::atomic<int> ratePct{100};
+};
+
+struct CpuAffinityState {
+    std::atomic<bool> initialized{false};
+    std::atomic<bool> enabled{false};
+    std::atomic<bool> active{false};
+    cpu_set_t ps2VmSet{};
+    cpu_set_t glSet{};
+    cpu_set_t littleSet{};
+    uint64_t lastScanTick = 0;
+};
+
+SolaAudioState g_sola;
+CpuAffinityState g_cpuAff;
+
+void sola_reset_locked() {
+    g_sola.cursor = 0.0;
+    g_sola.rate = 1.0;
+    g_sola.emaIn = 0.0;
+    g_sola.emaWallFrames = 0.0;
+    g_sola.writtenFrames = 0;
+    g_sola.lastWrittenSeen = 0;
+    g_sola.totalSentFrames = 0;
+    g_sola.hasPrevTail = false;
+    g_sola.lastL = 0;
+    g_sola.lastR = 0;
+    g_sola.outFifo.clear();
+    std::memset(g_sola.prevTail, 0, sizeof(g_sola.prevTail));
+    g_sola.ratePct.store(100, std::memory_order_relaxed);
+}
+
 void set_last_error(const char* msg) {
     if (!msg || !*msg) return;
     std::lock_guard<std::mutex> lk(g_perf.metaMutex);
@@ -170,6 +223,7 @@ void clear_audio_ring() {
     g_audioRing.tail = 0;
     g_audioRing.count = 0;
     g_audioRing.queuedFrames.store(0, std::memory_order_relaxed);
+    sola_reset_locked();
 }
 
 void hooked_csound_reset(void* /*self*/) {
@@ -292,15 +346,23 @@ void ps2_tuner_reset_dynamic_state() {
 void hooked_cps2vm_create_vm(void* self) {
     Ps2PerfTuner::VmVoidFn orig = reinterpret_cast<Ps2PerfTuner::VmVoidFn>(g_ps2Tune.origCreate);
     if (orig) orig(self);
-    std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
-    g_ps2Tune.vm = self;
-    g_ps2Tune.lastDrawSent = -1;
+    {
+        std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
+        g_ps2Tune.vm = self;
+        g_ps2Tune.lastDrawSent = -1;
+    }
+    if (g_cpuAff.enabled.load(std::memory_order_acquire)) {
+        sched_setaffinity(0, sizeof(cpu_set_t), &g_cpuAff.ps2VmSet);
+    }
 }
 
 void hooked_cps2vm_resume(void* self) {
     {
         std::lock_guard<std::mutex> lk(g_ps2Tune.vmMutex);
         g_ps2Tune.vm = self;
+    }
+    if (g_cpuAff.enabled.load(std::memory_order_acquire)) {
+        sched_setaffinity(0, sizeof(cpu_set_t), &g_cpuAff.ps2VmSet);
     }
     Ps2PerfTuner::VmVoidFn orig = reinterpret_cast<Ps2PerfTuner::VmVoidFn>(g_ps2Tune.origResume);
     if (orig) orig(self);
@@ -439,7 +501,7 @@ void ps2_tuner_on_window(int64_t fps10, int64_t wallAvgUs, int64_t cpuAvgUs) {
         return;
     }
 
-    const int maxEeLevel = (mode == 2) ? 4 : 3;
+    const int maxEeLevel = 4;
     const int downFpsThresh = (mode == 2) ? 530 : 480;
     if (fps10 < downFpsThresh && wallAvgUs > 20500) {
         g_ps2Tune.highFpsStreak = 0;
@@ -462,16 +524,20 @@ void ps2_tuner_on_window(int64_t fps10, int64_t wallAvgUs, int64_t cpuAvgUs) {
         g_ps2Tune.highFpsStreak = 0;
     }
 
-    const int maxSkipMode = (mode == 2) ? 2 : 1;
+    const int maxSkipMode = 2;
     const int64_t waitAvgUs = (wallAvgUs > cpuAvgUs) ? (wallAvgUs - cpuAvgUs) : 0;
-    const int skipFpsThresh = (mode == 2) ? 480 : 380;
-    if (g_ps2Tune.eeLevel >= 2 && fps10 < skipFpsThresh && (cpuAvgUs >= 20000 || waitAvgUs >= 8000)) {
+    const int skipFpsThresh = (mode == 2) ? 510 : 440;
+    if (g_ps2Tune.eeLevel >= 2 && fps10 < skipFpsThresh && (cpuAvgUs >= 17000 || waitAvgUs >= 6000)) {
         g_ps2Tune.gsFastStreak = 0;
         g_ps2Tune.gsSlowStreak++;
-        if (g_ps2Tune.gsSlowStreak >= 3) {
+        const int needGsStreak = (mode == 2) ? 2 : 3;
+        if (g_ps2Tune.gsSlowStreak >= needGsStreak) {
             int targetSkip = g_ps2Tune.gsSkipMode;
-            if (g_ps2Tune.gsSkipMode == 0) targetSkip = 1;
-            else if (mode == 2 && fps10 < 360) targetSkip = 2;
+            if (g_ps2Tune.gsSkipMode == 0) {
+                targetSkip = (mode == 2) ? 2 : 1;
+            } else if (fps10 < skipFpsThresh) {
+                targetSkip = 2;
+            }
             targetSkip = std::min(targetSkip, maxSkipMode);
             if (targetSkip != g_ps2Tune.gsSkipMode) {
                 g_ps2Tune.gsSkipMode = targetSkip;
@@ -479,10 +545,10 @@ void ps2_tuner_on_window(int64_t fps10, int64_t wallAvgUs, int64_t cpuAvgUs) {
             }
             g_ps2Tune.gsSlowStreak = 0;
         }
-    } else if (fps10 >= 520) {
+    } else if (fps10 >= 540) {
         g_ps2Tune.gsSlowStreak = 0;
         g_ps2Tune.gsFastStreak++;
-        if (g_ps2Tune.gsFastStreak >= 4 && g_ps2Tune.gsSkipMode > 0) {
+        if (g_ps2Tune.gsFastStreak >= 5 && g_ps2Tune.gsSkipMode > 0) {
             g_ps2Tune.gsSkipMode--;
             g_ps2Tune.gsDrawPct.store(g_ps2Tune.gsSkipMode == 1 ? 67 : 100, std::memory_order_relaxed);
             g_ps2Tune.gsFastStreak = 0;
@@ -490,6 +556,288 @@ void ps2_tuner_on_window(int64_t fps10, int64_t wallAvgUs, int64_t cpuAvgUs) {
     } else {
         g_ps2Tune.gsSlowStreak = 0;
         g_ps2Tune.gsFastStreak = 0;
+    }
+}
+
+void init_cpu_topology_once() {
+    if (g_cpuAff.initialized.exchange(true, std::memory_order_acq_rel)) return;
+    long ncpu = sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu <= 1) return;
+    if (ncpu > 16) ncpu = 16;
+
+    long freqs[16]{};
+    long maxKhz = 0;
+    for (long c = 0; c < ncpu; ++c) {
+        char path[96];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c);
+        FILE* fp = std::fopen(path, "r");
+        if (!fp) continue;
+        long khz = 0;
+        if (std::fscanf(fp, "%ld", &khz) == 1 && khz > 0) {
+            freqs[c] = khz;
+            if (khz > maxKhz) maxKhz = khz;
+        }
+        std::fclose(fp);
+    }
+    if (maxKhz <= 0) return;
+
+    const long bigThresh = (maxKhz * 85L) / 100L;
+    std::vector<int> bigCpus;
+    std::vector<int> littleCpus;
+    for (long c = 0; c < ncpu; ++c) {
+        if (freqs[c] <= 0) continue;
+        if (freqs[c] >= bigThresh) bigCpus.push_back(static_cast<int>(c));
+        else littleCpus.push_back(static_cast<int>(c));
+    }
+    if (bigCpus.empty() || littleCpus.empty()) return;
+
+    CPU_ZERO(&g_cpuAff.ps2VmSet);
+    CPU_ZERO(&g_cpuAff.glSet);
+    CPU_ZERO(&g_cpuAff.littleSet);
+    for (int c : littleCpus) CPU_SET(c, &g_cpuAff.littleSet);
+
+    if (bigCpus.size() == 2 && freqs[bigCpus[0]] == freqs[bigCpus[1]]) {
+        CPU_SET(bigCpus[0], &g_cpuAff.ps2VmSet);
+        CPU_SET(bigCpus[1], &g_cpuAff.glSet);
+    } else {
+        for (int c : bigCpus) {
+            CPU_SET(c, &g_cpuAff.ps2VmSet);
+            CPU_SET(c, &g_cpuAff.glSet);
+        }
+    }
+    g_cpuAff.enabled.store(true, std::memory_order_release);
+    LOGI("CPU big.LITTLE pinning ready: big=%zu little=%zu (max=%ld MHz)",
+         bigCpus.size(), littleCpus.size(), maxKhz / 1000L);
+}
+
+void cpu_affinity_tick(uint64_t frameTick) {
+    init_cpu_topology_once();
+    if (!g_cpuAff.enabled.load(std::memory_order_acquire)) return;
+    if (frameTick != 2 && (frameTick - g_cpuAff.lastScanTick) < 120u) return;
+    g_cpuAff.lastScanTick = frameTick;
+
+    sched_setaffinity(0, sizeof(cpu_set_t), &g_cpuAff.glSet);
+
+    const int mainPid = static_cast<int>(getpid());
+    DIR* dir = opendir("/proc/self/task");
+    if (!dir) return;
+    struct dirent* ent = nullptr;
+    while ((ent = readdir(dir)) != nullptr) {
+        if (!std::isdigit(static_cast<unsigned char>(ent->d_name[0]))) continue;
+        const int tid = std::atoi(ent->d_name);
+        if (tid <= 0) continue;
+        if (tid == mainPid) {
+            sched_setaffinity(tid, sizeof(cpu_set_t), &g_cpuAff.littleSet);
+            continue;
+        }
+        char commPath[96];
+        std::snprintf(commPath, sizeof(commPath), "/proc/self/task/%d/comm", tid);
+        FILE* fp = std::fopen(commPath, "r");
+        if (!fp) continue;
+        char comm[64]{};
+        const char* ok = std::fgets(comm, sizeof(comm), fp);
+        std::fclose(fp);
+        if (!ok) continue;
+
+        if (std::strncmp(comm, "PS2VM", 5) == 0) {
+            sched_setaffinity(tid, sizeof(cpu_set_t), &g_cpuAff.ps2VmSet);
+        } else if (
+            std::strncmp(comm, "RenderThread", 12) == 0 ||
+            std::strncmp(comm, "hwui", 4) == 0 ||
+            std::strncmp(comm, "AudioTrack", 10) == 0 ||
+            std::strncmp(comm, "AAudio", 6) == 0 ||
+            std::strncmp(comm, "oboe", 4) == 0 ||
+            std::strncmp(comm, "Binder", 6) == 0 ||
+            std::strncmp(comm, "binder:", 7) == 0 ||
+            std::strncmp(comm, "AsyncTask", 9) == 0 ||
+            std::strncmp(comm, "OkHttp", 6) == 0 ||
+            std::strncmp(comm, "Finalizer", 9) == 0 ||
+            std::strncmp(comm, "HeapTask", 8) == 0 ||
+            std::strncmp(comm, "ReferenceQueue", 14) == 0 ||
+            std::strncmp(comm, "Jit thread", 10) == 0
+        ) {
+            sched_setaffinity(tid, sizeof(cpu_set_t), &g_cpuAff.littleSet);
+        }
+    }
+    closedir(dir);
+    g_cpuAff.active.store(true, std::memory_order_relaxed);
+}
+
+void sola_drain_and_send(int64_t wallUs, size_t (*sendBatch)(const int16_t*, size_t)) {
+    if (!g_audioRing.hookActive.load(std::memory_order_acquire) || !sendBatch) return;
+    if (wallUs < 1000LL) wallUs = 1000LL;
+    if (wallUs > 100000LL) wallUs = 100000LL;
+
+    size_t toSend = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_audioRing.mutex);
+        const uint64_t inAdded = (g_sola.writtenFrames >= g_sola.lastWrittenSeen)
+            ? (g_sola.writtenFrames - g_sola.lastWrittenSeen)
+            : 0ULL;
+        g_sola.lastWrittenSeen = g_sola.writtenFrames;
+
+        const double wallFrames = (static_cast<double>(wallUs) * 44.1) / 1000.0;
+        if (inAdded > 0 && wallUs >= 3000LL) {
+            if (g_sola.emaWallFrames <= 0.0) {
+                g_sola.emaIn = static_cast<double>(inAdded);
+                g_sola.emaWallFrames = wallFrames;
+            } else {
+                g_sola.emaIn = 0.88 * g_sola.emaIn + 0.12 * static_cast<double>(inAdded);
+                g_sola.emaWallFrames = 0.88 * g_sola.emaWallFrames + 0.12 * wallFrames;
+            }
+        }
+
+        const size_t rawCount = g_audioRing.count;
+        const double baseRate = (g_sola.emaWallFrames > 1.0)
+            ? (g_sola.emaIn / g_sola.emaWallFrames)
+            : 1.0;
+        const double backlogErr = (static_cast<double>(rawCount) - static_cast<double>(SolaAudioState::kTargetRaw)) / 8820.0;
+        double targetRate = baseRate + backlogErr * 0.25;
+        if (targetRate < 0.35) targetRate = 0.35;
+        if (targetRate > 1.15) targetRate = 1.15;
+        g_sola.rate = 0.90 * g_sola.rate + 0.10 * targetRate;
+        g_sola.ratePct.store(static_cast<int>(g_sola.rate * 100.0 + 0.5), std::memory_order_relaxed);
+
+        size_t wantedOut = static_cast<size_t>((wallUs * 44100LL + 500000LL) / 1000000LL);
+        if (wantedOut > SolaAudioState::kMaxDrain) wantedOut = SolaAudioState::kMaxDrain;
+
+        // Startup cushion: wait until ~30ms of raw audio is buffered before initial drain
+        if (g_sola.totalSentFrames == 0 && rawCount < SolaAudioState::kWin + SolaAudioState::kSearch) {
+            return;
+        }
+
+        auto ringAt = [&](size_t idx, size_t ch) -> int16_t {
+            const size_t pos = (g_audioRing.tail + idx) % kAudioRingCapFrames;
+            return g_audioRing.ring[pos * 2u + ch];
+        };
+
+        if (g_sola.rate >= 0.965 && g_sola.outFifo.empty()) {
+            // Near 60 FPS: clean 1:1 bypass while keeping prevTail fresh for seamless transitions
+            const size_t canTake = (rawCount > SolaAudioState::kOv)
+                ? std::min(wantedOut, rawCount - SolaAudioState::kOv)
+                : 0u;
+            if (canTake > 0) {
+                g_audioRing.drainScratch.resize(canTake * 2u);
+                for (size_t i = 0; i < canTake; ++i) {
+                    g_audioRing.drainScratch[i * 2u] = ringAt(i, 0);
+                    g_audioRing.drainScratch[i * 2u + 1u] = ringAt(i, 1);
+                }
+                if (canTake >= SolaAudioState::kOv) {
+                    const size_t tailBase = canTake - SolaAudioState::kOv;
+                    for (size_t j = 0; j < SolaAudioState::kOv; ++j) {
+                        g_sola.prevTail[j * 2u] = ringAt(tailBase + j, 0);
+                        g_sola.prevTail[j * 2u + 1u] = ringAt(tailBase + j, 1);
+                    }
+                    g_sola.hasPrevTail = true;
+                }
+                g_audioRing.tail = (g_audioRing.tail + canTake) % kAudioRingCapFrames;
+                g_audioRing.count -= canTake;
+                g_sola.cursor = 0.0;
+                toSend = canTake;
+                g_sola.lastL = g_audioRing.drainScratch[(toSend - 1u) * 2u];
+                g_sola.lastR = g_audioRing.drainScratch[(toSend - 1u) * 2u + 1u];
+                g_sola.totalSentFrames += toSend;
+                g_audioRing.queuedFrames.store(static_cast<uint32_t>(g_audioRing.count), std::memory_order_relaxed);
+            }
+        } else {
+            // Phase-aligned SOLA time-stretch
+            while ((g_sola.outFifo.size() / 2u) < wantedOut) {
+                const size_t nom = static_cast<size_t>(std::max(0.0, g_sola.cursor) + 0.5);
+                if (g_audioRing.count < nom + SolaAudioState::kWin) break;
+
+                const size_t minStart = (nom > SolaAudioState::kSearch) ? (nom - SolaAudioState::kSearch) : 0u;
+                const size_t maxStart = std::min(nom + SolaAudioState::kSearch, g_audioRing.count - SolaAudioState::kWin);
+                size_t bestStart = nom;
+                if (g_sola.hasPrevTail && minStart < maxStart) {
+                    uint64_t bestSad = UINT64_MAX;
+                    for (size_t s = minStart; s <= maxStart; s += 2u) {
+                        uint64_t sad = 0;
+                        for (size_t j = 0; j < SolaAudioState::kOv; j += 4u) {
+                            const int a = (static_cast<int>(g_sola.prevTail[j * 2u]) +
+                                           static_cast<int>(g_sola.prevTail[j * 2u + 1u])) >> 1;
+                            const int b = (static_cast<int>(ringAt(s + j, 0)) +
+                                           static_cast<int>(ringAt(s + j, 1))) >> 1;
+                            const int d = a - b;
+                            sad += static_cast<uint64_t>(d < 0 ? -d : d);
+                            if (sad >= bestSad) break;
+                        }
+                        if (sad < bestSad) {
+                            bestSad = sad;
+                            bestStart = s;
+                        }
+                    }
+                }
+
+                if (g_sola.hasPrevTail) {
+                    for (size_t j = 0; j < SolaAudioState::kOv; ++j) {
+                        const int32_t wNew = static_cast<int32_t>(j);
+                        const int32_t wOld = static_cast<int32_t>(SolaAudioState::kOv - j);
+                        for (size_t ch = 0; ch < 2u; ++ch) {
+                            const int32_t sOld = g_sola.prevTail[j * 2u + ch];
+                            const int32_t sNew = ringAt(bestStart + j, ch);
+                            const int16_t v = static_cast<int16_t>(
+                                (sOld * wOld + sNew * wNew) / static_cast<int32_t>(SolaAudioState::kOv)
+                            );
+                            g_sola.outFifo.push_back(v);
+                        }
+                    }
+                    for (size_t j = SolaAudioState::kOv; j < SolaAudioState::kHop; ++j) {
+                        g_sola.outFifo.push_back(ringAt(bestStart + j, 0));
+                        g_sola.outFifo.push_back(ringAt(bestStart + j, 1));
+                    }
+                } else {
+                    for (size_t j = 0; j < SolaAudioState::kHop; ++j) {
+                        g_sola.outFifo.push_back(ringAt(bestStart + j, 0));
+                        g_sola.outFifo.push_back(ringAt(bestStart + j, 1));
+                    }
+                    g_sola.hasPrevTail = true;
+                }
+
+                for (size_t j = 0; j < SolaAudioState::kOv; ++j) {
+                    g_sola.prevTail[j * 2u] = ringAt(bestStart + SolaAudioState::kHop + j, 0);
+                    g_sola.prevTail[j * 2u + 1u] = ringAt(bestStart + SolaAudioState::kHop + j, 1);
+                }
+
+                g_sola.cursor += static_cast<double>(SolaAudioState::kHop) * g_sola.rate;
+                if (g_sola.cursor > static_cast<double>(SolaAudioState::kSearch + 16u)) {
+                    const size_t pop = std::min(
+                        static_cast<size_t>(g_sola.cursor - static_cast<double>(SolaAudioState::kSearch)),
+                        g_audioRing.count
+                    );
+                    g_audioRing.tail = (g_audioRing.tail + pop) % kAudioRingCapFrames;
+                    g_audioRing.count -= pop;
+                    g_sola.cursor -= static_cast<double>(pop);
+                }
+            }
+
+            const size_t availOut = g_sola.outFifo.size() / 2u;
+            const size_t takeOut = std::min(wantedOut, availOut);
+            const size_t padFade = (takeOut < wantedOut && g_sola.totalSentFrames > 4410u)
+                ? std::min<size_t>(wantedOut - takeOut, 192u)
+                : 0u;
+            toSend = takeOut + padFade;
+            if (toSend > 0) {
+                g_audioRing.drainScratch.resize(toSend * 2u);
+                if (takeOut > 0) {
+                    std::memcpy(g_audioRing.drainScratch.data(), g_sola.outFifo.data(), takeOut * 2u * sizeof(int16_t));
+                    g_sola.outFifo.erase(g_sola.outFifo.begin(), g_sola.outFifo.begin() + static_cast<ptrdiff_t>(takeOut * 2u));
+                    g_sola.lastL = g_audioRing.drainScratch[(takeOut - 1u) * 2u];
+                    g_sola.lastR = g_audioRing.drainScratch[(takeOut - 1u) * 2u + 1u];
+                }
+                for (size_t i = 0; i < padFade; ++i) {
+                    g_sola.lastL = static_cast<int16_t>((static_cast<int32_t>(g_sola.lastL) * 97) / 100);
+                    g_sola.lastR = static_cast<int16_t>((static_cast<int32_t>(g_sola.lastR) * 97) / 100);
+                    g_audioRing.drainScratch[(takeOut + i) * 2u] = g_sola.lastL;
+                    g_audioRing.drainScratch[(takeOut + i) * 2u + 1u] = g_sola.lastR;
+                }
+                g_sola.totalSentFrames += toSend;
+            }
+            g_audioRing.queuedFrames.store(static_cast<uint32_t>(g_audioRing.count), std::memory_order_relaxed);
+        }
+    }
+
+    if (toSend > 0) {
+        sendBatch(g_audioRing.drainScratch.data(), toSend);
     }
 }
 
@@ -813,13 +1161,15 @@ Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetDebugSnapshot(
     const unsigned long long drops = static_cast<unsigned long long>(g_audioRing.drops.load(std::memory_order_relaxed));
     const int eePct = g_ps2Tune.eePct.load(std::memory_order_relaxed);
     const int gsPct = g_ps2Tune.gsDrawPct.load(std::memory_order_relaxed);
+    const int solaPct = g_sola.ratePct.load(std::memory_order_relaxed);
+    const int pinned = g_cpuAff.active.load(std::memory_order_relaxed) ? 1 : 0;
     const std::string th = sample_threads_and_clocks();
     char line[768];
     std::snprintf(
         line, sizeof(line),
-        "fps=%.1f run=%.1f wall=%.1f(max=%.1f) cpu=%.1f wait=%.1f pre=%.1f gl=%.1f ee=%d%% gs=%d%% aud=%llums drops=%llu gc=%d%s%s",
+        "fps=%.1f run=%.1f wall=%.1f(max=%.1f) cpu=%.1f wait=%.1f pre=%.1f gl=%.1f ee=%d%% gs=%d%% sola=%d%% pin=%d aud=%llums drops=%llu gc=%d%s%s",
         fps, runHz, wallMs, maxMs, cpuMs, waitMs, preMs, glMs,
-        eePct, gsPct,
+        eePct, gsPct, solaPct, pinned,
         static_cast<unsigned long long>(audMs), drops,
         g_perf.gameConfigBound.load(std::memory_order_relaxed) ? 1 : 0,
         th.empty() ? "" : " | ", th.c_str()
@@ -1978,6 +2328,7 @@ void retro_run(void) {
         g_perf.firstCbUs = -1;
         const auto tRun0 = std::chrono::steady_clock::now();
         g_perf.runStartNs = std::chrono::duration_cast<std::chrono::nanoseconds>(tRun0.time_since_epoch()).count();
+        cpu_affinity_tick(g_state.frameTick);
         const int64_t tCpu0 = thread_cpu_now_ns();
         ps2_tuner_before_retro_run();
         try {
@@ -2001,36 +2352,7 @@ void retro_run(void) {
         const int64_t cpuRunUs = (tCpu1 > tCpu0) ? ((tCpu1 - tCpu0) / 1000LL) : 0;
         perf_record_run_sample(totalRunUs, g_perf.glTickAccumUs, cpuRunUs, g_perf.firstCbUs);
 
-        if (g_audioRing.hookActive.load(std::memory_order_acquire) && g_state.pendingAudioBatch) {
-            size_t toDrain = 0;
-            {
-                std::lock_guard<std::mutex> lk(g_audioRing.mutex);
-                if (g_audioRing.count > 0) {
-                    toDrain = std::min(g_audioRing.count, kAudioDrainMaxFrames);
-                    g_audioRing.drainScratch.resize(toDrain * 2u);
-                    const size_t firstPart = std::min(toDrain, kAudioRingCapFrames - g_audioRing.tail);
-                    std::memcpy(
-                        g_audioRing.drainScratch.data(),
-                        g_audioRing.ring + g_audioRing.tail * 2u,
-                        firstPart * 2u * sizeof(int16_t)
-                    );
-                    if (toDrain > firstPart) {
-                        const size_t secondPart = toDrain - firstPart;
-                        std::memcpy(
-                            g_audioRing.drainScratch.data() + firstPart * 2u,
-                            g_audioRing.ring,
-                            secondPart * 2u * sizeof(int16_t)
-                        );
-                    }
-                    g_audioRing.tail = (g_audioRing.tail + toDrain) % kAudioRingCapFrames;
-                    g_audioRing.count -= toDrain;
-                    g_audioRing.queuedFrames.store(static_cast<uint32_t>(g_audioRing.count), std::memory_order_relaxed);
-                }
-            }
-            if (toDrain > 0) {
-                g_state.pendingAudioBatch(g_audioRing.drainScratch.data(), toDrain);
-            }
-        }
+        sola_drain_and_send(totalRunUs, g_state.pendingAudioBatch);
     }
 }
 
