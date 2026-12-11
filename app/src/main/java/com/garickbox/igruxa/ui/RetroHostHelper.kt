@@ -396,14 +396,15 @@ object RetroHostHelper {
     fun getPs2DeviceProfile(context: Context): Ps2DeviceProfile {
         cachedPs2Profile?.let { return it }
         val prefs = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
-        val fp = Build.FINGERPRINT ?: "unknown"
+        val fp = Build.FINGERPRINT.orEmpty().ifBlank { "unknown" }
         val cachedFp = prefs.getString(KEY_PS2_HW_PROBE_FP, null)
         val cachedRaw = prefs.getString(KEY_PS2_HW_PROBE_RAW, null)
-        val probe = if (cachedFp == fp && !cachedRaw.isNullOrBlank()) {
+        val cachedProbe = if (cachedFp == fp && !cachedRaw.isNullOrBlank()) {
             UpscaleNativeBridge.parseHardwareProbeString(cachedRaw)
         } else {
             null
-        } ?: run {
+        }
+        val probe = cachedProbe ?: run {
             val freshRaw = UpscaleNativeBridge.probeHardwareProfileRaw(context)
             if (freshRaw.isNotBlank()) {
                 prefs.edit()

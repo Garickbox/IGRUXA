@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #ifdef __ANDROID__
@@ -714,6 +715,54 @@ std::string sample_threads_and_clocks() {
 // ----------------------------------------------------------------------------
 // GLES3 Shared-Context State Guard (isolates GSDeviceOGL from LibretroDroid)
 // ----------------------------------------------------------------------------
+#ifndef GL_PROGRAM_PIPELINE_BINDING
+#define GL_PROGRAM_PIPELINE_BINDING 0x825A
+#endif
+#ifndef GL_TEXTURE_WIDTH
+#define GL_TEXTURE_WIDTH 0x1000
+#endif
+#ifndef GL_TEXTURE_HEIGHT
+#define GL_TEXTURE_HEIGHT 0x1001
+#endif
+#ifndef VK_QUEUE_FAMILY_FOREIGN_EXT
+#define VK_QUEUE_FAMILY_FOREIGN_EXT (~2U)
+#endif
+
+using PfnGlBindProgramPipeline = void (*)(GLuint);
+using PfnGlGetTexLevelParameteriv = void (*)(GLenum, GLint, GLenum, GLint*);
+
+struct Gles31Procs {
+    bool resolved = false;
+    PfnGlBindProgramPipeline bindProgramPipeline = nullptr;
+    PfnGlGetTexLevelParameteriv getTexLevelParameteriv = nullptr;
+};
+Gles31Procs g_gl31;
+
+inline void ensure_gl31_procs() {
+    if (g_gl31.resolved) return;
+    g_gl31.bindProgramPipeline = reinterpret_cast<PfnGlBindProgramPipeline>(
+        eglGetProcAddress("glBindProgramPipeline")
+    );
+    g_gl31.getTexLevelParameteriv = reinterpret_cast<PfnGlGetTexLevelParameteriv>(
+        eglGetProcAddress("glGetTexLevelParameteriv")
+    );
+    g_gl31.resolved = true;
+}
+
+inline void safe_glBindProgramPipeline(GLuint pipeline) {
+    ensure_gl31_procs();
+    if (g_gl31.bindProgramPipeline) {
+        g_gl31.bindProgramPipeline(pipeline);
+    }
+}
+
+inline bool safe_glGetTexLevelParameteriv(GLenum target, GLint level, GLenum pname, GLint* params) {
+    ensure_gl31_procs();
+    if (!g_gl31.getTexLevelParameteriv) return false;
+    g_gl31.getTexLevelParameteriv(target, level, pname, params);
+    return true;
+}
+
 struct GlesStateSnapshot {
     bool valid = false;
     GLint drawFbo = 0;
@@ -831,7 +880,7 @@ struct GlesGuardContext {
         if (s.readFbo != 0 || s.readBuf == GL_BACK || s.readBuf == GL_NONE) {
             glReadBuffer(static_cast<GLenum>(s.readBuf));
         }
-        glBindProgramPipeline(static_cast<GLuint>(s.programPipeline));
+        safe_glBindProgramPipeline(static_cast<GLuint>(s.programPipeline));
         glBindVertexArray(static_cast<GLuint>(s.vao));
         glUseProgram(static_cast<GLuint>(s.program));
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(s.arrayBuf));
@@ -870,7 +919,7 @@ struct GlesGuardContext {
     }
 
     static void setCleanHostDefaults() {
-        glBindProgramPipeline(0);
+        safe_glBindProgramPipeline(0);
         glUseProgram(0);
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -929,6 +978,15 @@ constexpr uint64_t kAhbUsageGpuColorOut = (1ULL << 9);
 #ifndef GL_TEXTURE_EXTERNAL_OES
 #define GL_TEXTURE_EXTERNAL_OES 0x8D65
 #endif
+
+template <typename H>
+inline uint64_t vk_handle_key(H handle) {
+    if constexpr (std::is_pointer_v<H>) {
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+    } else {
+        return static_cast<uint64_t>(handle);
+    }
+}
 
 struct VulkanBridge {
     bool active = false;
@@ -1081,7 +1139,7 @@ VKAPI_ATTR VkResult VKAPI_CALL hooked_vkCreateImage(
     VkResult res = g_vk.coreVkCreateImage(device, pCreateInfo, pAllocator, pImage);
     if (res == VK_SUCCESS && pCreateInfo && pImage && *pImage != VK_NULL_HANDLE) {
         std::lock_guard<std::mutex> lk(g_vk.imageMetaMutex);
-        g_vk.imageMetas[reinterpret_cast<uint64_t>(*pImage)] = {
+        g_vk.imageMetas[vk_handle_key(*pImage)] = {
             pCreateInfo->extent.width,
             pCreateInfo->extent.height,
             pCreateInfo->format
@@ -1097,7 +1155,7 @@ VKAPI_ATTR void VKAPI_CALL hooked_vkDestroyImage(
 ) {
     if (image != VK_NULL_HANDLE) {
         std::lock_guard<std::mutex> lk(g_vk.imageMetaMutex);
-        g_vk.imageMetas.erase(reinterpret_cast<uint64_t>(image));
+        g_vk.imageMetas.erase(vk_handle_key(image));
     }
     if (g_vk.coreVkDestroyImage) {
         g_vk.coreVkDestroyImage(device, image, pAllocator);
@@ -1604,8 +1662,9 @@ void query_fbo_dimensions(GLuint fbo, uint32_t fallbackW, uint32_t fallbackH, ui
         GLint th = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
         glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(attName));
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
-        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        if (safe_glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw)) {
+            safe_glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        }
         glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex));
         if (tw > 0 && th > 0) {
             outW = static_cast<uint32_t>(tw);
@@ -1641,7 +1700,7 @@ void vk_bridge_draw_quad(GLuint texId, bool useOes, int swapRB, uint32_t w, uint
     uint32_t vpH = h;
     query_fbo_dimensions(static_cast<GLuint>(fbo), w, h, vpW, vpH);
     glViewport(0, 0, static_cast<GLsizei>(vpW), static_cast<GLsizei>(vpH));
-    glBindProgramPipeline(0);
+    safe_glBindProgramPipeline(0);
     glDisable(GL_RASTERIZER_DISCARD);
     glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
     glDisable(GL_SCISSOR_TEST);
@@ -1738,7 +1797,7 @@ VkPreparedFrame vk_bridge_prepare_frame(uint32_t width, uint32_t height) {
     uint32_t copyH = height;
     {
         std::lock_guard<std::mutex> lk(g_vk.imageMetaMutex);
-        auto it = g_vk.imageMetas.find(reinterpret_cast<uint64_t>(g_vk.srcImage));
+        auto it = g_vk.imageMetas.find(vk_handle_key(g_vk.srcImage));
         if (it != g_vk.imageMetas.end() && it->second.width > 0 && it->second.height > 0) {
             copyW = std::min(width, it->second.width);
             copyH = std::min(height, it->second.height);
@@ -3291,7 +3350,7 @@ void proxy_video_refresh(const void* data, unsigned width, unsigned height, size
                 if (g_glGuard.enabled) {
                     GlesGuardContext::restore(midState);
                 } else {
-                    glBindProgramPipeline(0);
+                    safe_glBindProgramPipeline(0);
                     glBindVertexArray(0);
                     glUseProgram(0);
                     glActiveTexture(GL_TEXTURE0);
