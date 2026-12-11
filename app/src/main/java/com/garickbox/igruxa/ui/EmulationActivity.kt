@@ -1081,14 +1081,32 @@ class EmulationActivity : AppCompatActivity() {
             ).apply {
                 tag = "ps2_res"
                 setOnClickListener {
-                    ps2ResScale = RetroHostHelper.nextPs2ResScale(ps2ResScale)
-                    RetroHostHelper.setPs2ResScale(this@EmulationActivity, ps2ResScale)
-                    Toast.makeText(
-                        this@EmulationActivity,
-                        "PS2: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale, this@EmulationActivity)} — перезапуск ядра...",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    recreate()
+                    var chosenFlag = false
+                    RetroHostHelper.showPs2ResPickerDialog(
+                        context = this@EmulationActivity,
+                        current = ps2ResScale,
+                        onChosen = { chosen ->
+                            chosenFlag = true
+                            if (chosen != RetroHostHelper.normalizePs2ResScale(ps2ResScale)) {
+                                ps2ResScale = chosen
+                                RetroHostHelper.setPs2ResScale(this@EmulationActivity, chosen)
+                                Toast.makeText(
+                                    this@EmulationActivity,
+                                    "PS2: ${RetroHostHelper.shortPs2ResLabel(chosen, this@EmulationActivity)} — перезапуск ядра...",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                recreate()
+                            } else {
+                                rebuildPauseButtons(activeRom, focusTag = "ps2_res")
+                                RetroHostHelper.enableImmersiveFullscreen(this@EmulationActivity)
+                            }
+                        },
+                        onDismiss = {
+                            if (!chosenFlag) {
+                                RetroHostHelper.enableImmersiveFullscreen(this@EmulationActivity)
+                            }
+                        }
+                    )
                 }
             }
             ps2Row1.addView(rendererBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))

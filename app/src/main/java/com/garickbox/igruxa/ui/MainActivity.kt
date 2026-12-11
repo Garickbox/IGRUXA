@@ -1177,11 +1177,7 @@ class MainActivity : AppCompatActivity() {
             val resScale = RetroHostHelper.getPs2ResScale(this)
             val speedMode = RetroHostHelper.getPs2SpeedMode(this)
             ps2RendererBtn.text = "Видео: ${RetroHostHelper.shortPs2RendererLabel(rend, this)}"
-            val resBadge = if (resScale == "auto") {
-                if (RetroHostHelper.resolveEffectivePs2ResScale(this) == "2x") "Авто 2×" else "Авто 1×"
-            } else {
-                RetroHostHelper.shortPs2ResLabel(resScale).substringBefore(' ')
-            }
+            val resBadge = RetroHostHelper.compactPs2ResBadge(resScale, this)
             ps2PrefsBtn.text = "PS2: $resBadge · ${RetroHostHelper.shortPs2SpeedLabel(speedMode)}"
             if (::emptyBiosBtn.isInitialized) {
                 val ps2HasBios = BiosManager.getPs2Status(this).hasBios
@@ -1513,12 +1509,23 @@ class MainActivity : AppCompatActivity() {
         val opts = listOf(
             RetroHostHelper.DarkMenuOption(
                 label = "Разрешение: ${RetroHostHelper.shortPs2ResLabel(curRes, this)}",
-                subtitle = "Нажми: Авто → 1× → 2× (720p) → 4× (1440p)",
+                subtitle = "Нажми для выбора: Авто, 1× (480p), 2× (720p), 3× (1080p), 4× (2K) … 8× (5K)",
                 accentHex = UiKit.PS2_CYAN
             ) {
-                RetroHostHelper.setPs2ResScale(this, RetroHostHelper.nextPs2ResScale(curRes))
-                updateShellHeaderAndControllers()
-                showPs2PreLaunchSettingsDialog()
+                var picked = false
+                RetroHostHelper.showPs2ResPickerDialog(
+                    context = this,
+                    current = curRes,
+                    onChosen = { chosen ->
+                        picked = true
+                        RetroHostHelper.setPs2ResScale(this, chosen)
+                        updateShellHeaderAndControllers()
+                        showPs2PreLaunchSettingsDialog()
+                    },
+                    onDismiss = {
+                        if (!picked) showPs2PreLaunchSettingsDialog()
+                    }
+                )
             },
             RetroHostHelper.DarkMenuOption(
                 label = "Скорость / Точность: ${RetroHostHelper.shortPs2SpeedLabel(curSpeed)}",

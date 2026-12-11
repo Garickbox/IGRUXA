@@ -114,9 +114,23 @@ enum {
     RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS = 42,
     RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE = (43u | RETRO_ENVIRONMENT_EXPERIMENTAL),
     RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT = (44u | RETRO_ENVIRONMENT_EXPERIMENTAL),
+    RETRO_ENVIRONMENT_GET_INPUT_BITMASKS = (51u | RETRO_ENVIRONMENT_EXPERIMENTAL),
     RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER = 56,
     RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT = (73u | RETRO_ENVIRONMENT_EXPERIMENTAL)
 };
+
+#ifndef RETRO_DEVICE_JOYPAD
+#define RETRO_DEVICE_JOYPAD 1u
+#endif
+#ifndef RETRO_DEVICE_ANALOG
+#define RETRO_DEVICE_ANALOG 5u
+#endif
+#ifndef RETRO_DEVICE_INDEX_ANALOG_BUTTON
+#define RETRO_DEVICE_INDEX_ANALOG_BUTTON 2u
+#endif
+#ifndef RETRO_DEVICE_ID_JOYPAD_MASK
+#define RETRO_DEVICE_ID_JOYPAD_MASK 256u
+#endif
 
 #ifndef RETRO_HW_FRAME_BUFFER_VALID
 #define RETRO_HW_FRAME_BUFFER_VALID ((void*)-1)
@@ -3124,7 +3138,27 @@ void refresh_upscale_mode() {
     }
 }
 
+int16_t proxy_input_state(unsigned port, unsigned device, unsigned index, unsigned id) {
+    const retro_input_state_t hostInput = g_state.pendingInputState;
+    if (!hostInput) return 0;
+    if (device == RETRO_DEVICE_JOYPAD && id == RETRO_DEVICE_ID_JOYPAD_MASK) {
+        uint16_t mask = 0;
+        for (unsigned b = 0; b < 16u; ++b) {
+            if (hostInput(port, RETRO_DEVICE_JOYPAD, index, b) != 0) {
+                mask |= static_cast<uint16_t>(1u << b);
+            }
+        }
+        return static_cast<int16_t>(mask);
+    }
+    return hostInput(port, device, index, id);
+}
+
 bool proxy_environment(unsigned cmd, void* data) {
+    if (cmd == RETRO_ENVIRONMENT_GET_INPUT_BITMASKS) {
+        if (g_state.hostEnv) g_state.hostEnv(cmd, data);
+        return true;
+    }
+
 #ifdef __ANDROID__
     if (cmd == RETRO_ENVIRONMENT_GET_LOG_INTERFACE && data != nullptr) {
         auto* logCb = static_cast<struct retro_log_callback*>(data);
@@ -3513,7 +3547,7 @@ void ensure_core_loaded() {
     if (g_state.set_audio_sample && g_state.pendingAudio) g_state.set_audio_sample(g_state.pendingAudio);
     if (g_state.set_audio_sample_batch && g_state.pendingAudioBatch) g_state.set_audio_sample_batch(g_state.pendingAudioBatch);
     if (g_state.set_input_poll && g_state.pendingInputPoll) g_state.set_input_poll(g_state.pendingInputPoll);
-    if (g_state.set_input_state && g_state.pendingInputState) g_state.set_input_state(g_state.pendingInputState);
+    if (g_state.set_input_state && g_state.pendingInputState) g_state.set_input_state(&proxy_input_state);
 
     if (!g_state.passthrough && !g_state.pool) {
         g_state.pool = new StripPool();
@@ -3549,7 +3583,7 @@ void retro_set_input_poll(retro_input_poll_t cb) {
 
 void retro_set_input_state(retro_input_state_t cb) {
     g_state.pendingInputState = cb;
-    if (g_state.set_input_state) g_state.set_input_state(cb);
+    if (g_state.set_input_state) g_state.set_input_state(cb ? &proxy_input_state : nullptr);
 }
 
 unsigned retro_api_version(void) {

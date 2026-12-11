@@ -499,7 +499,7 @@ object RetroHostHelper {
             .replace("ARM Mali-", "Mali-")
             .ifBlank { if (p.vkOk) "Vulkan GPU" else "GLES GPU" }
         val rendShort = shortPs2RendererLabel(p.recommendedRenderer)
-        val resShort = if (p.recommendedResScale == "2x") "2×" else "1×"
+        val resShort = ps2ResMultiplierTag(p.recommendedResScale)
         return "$shortGpu · ${p.totalCores} ядер → $rendShort · $resShort · Авто-FPS"
     }
 
@@ -663,9 +663,82 @@ object RetroHostHelper {
         else -> "Auto"
     }
 
-    fun normalizePs2ResScale(raw: String?): String = when (raw) {
-        "auto", "1x (Native)", "2x", "4x" -> raw
-        "2x HD" -> "2x"
+    data class Ps2ResScaleOption(
+        val value: String,
+        val shortLabel: String,
+        val title: String,
+        val subtitle: String,
+        val accentHex: String
+    )
+
+    val PS2_RES_OPTIONS: List<Ps2ResScaleOption> = listOf(
+        Ps2ResScaleOption(
+            value = "auto",
+            shortLabel = "Авто",
+            title = "Авто (под устройство)",
+            subtitle = "Подбирает 1× или 2× HD автоматически под видеочип",
+            accentHex = UiKit.EMERALD
+        ),
+        Ps2ResScaleOption(
+            value = "1x (Native)",
+            shortLabel = "1× (480p)",
+            title = "1× Native · ~480p (640×448)",
+            subtitle = "Оригинальное разрешение PS2 — максимальный FPS даже на слабом GPU",
+            accentHex = UiKit.AMBER
+        ),
+        Ps2ResScaleOption(
+            value = "2x",
+            shortLabel = "2× (720p)",
+            title = "2× HD · ~720p (1280×896)",
+            subtitle = "Оптимальная чёткость HD при умеренной нагрузке на GPU",
+            accentHex = UiKit.EMERALD
+        ),
+        Ps2ResScaleOption(
+            value = "3x",
+            shortLabel = "3× (1080p)",
+            title = "3× Full HD · ~1080p (1920×1344)",
+            subtitle = "Высокая чёткость 1080p для производительных GPU (Vulkan)",
+            accentHex = UiKit.PS2_CYAN
+        ),
+        Ps2ResScaleOption(
+            value = "4x",
+            shortLabel = "4× (2K)",
+            title = "4× 2K QHD · ~1440p (2560×1792)",
+            subtitle = "Кристальная 2K картинка (рекомендуется мощный GPU + Vulkan)",
+            accentHex = UiKit.PS2_CYAN
+        ),
+        Ps2ResScaleOption(
+            value = "5x",
+            shortLabel = "5× (2.5K)",
+            title = "5× 2.5K · ~2240p (3200×2240)",
+            subtitle = "Сверхвысокое разрешение для флагманских смартфонов",
+            accentHex = UiKit.PS_INDIGO
+        ),
+        Ps2ResScaleOption(
+            value = "6x",
+            shortLabel = "6× (4K)",
+            title = "6× 4K UHD · ~2688p (3840×2688)",
+            subtitle = "Ультра 4K (высокая нагрузка на видеочип в 3D-сценах)",
+            accentHex = UiKit.PS_INDIGO
+        ),
+        Ps2ResScaleOption(
+            value = "8x",
+            shortLabel = "8× (5K)",
+            title = "8× Max · ~5K (5120×3584)",
+            subtitle = "Максимальный масштаб движка PCSX2 8× (для 2D / тестов)",
+            accentHex = UiKit.CORAL_RED
+        )
+    )
+
+    fun normalizePs2ResScale(raw: String?): String = when (raw?.trim()) {
+        "auto", "1x (Native)", "2x", "3x", "4x", "5x", "6x", "8x" -> raw.trim()
+        "1x", "1×", "480p", "native" -> "1x (Native)"
+        "2x HD", "2×", "720p" -> "2x"
+        "3x FHD", "3×", "1080p" -> "3x"
+        "4x 2K", "4×", "2k", "1440p" -> "4x"
+        "5x", "5×" -> "5x"
+        "6x", "6×", "4k", "2160p" -> "6x"
+        "8x", "8×", "5k" -> "8x"
         else -> "auto"
     }
 
@@ -699,23 +772,46 @@ object RetroHostHelper {
         else -> "Авто"
     }
 
-    fun nextPs2ResScale(current: String): String = when (normalizePs2ResScale(current)) {
-        "auto" -> "1x (Native)"
-        "1x (Native)" -> "2x"
-        "2x" -> "4x"
-        else -> "auto"
+    fun nextPs2ResScale(current: String): String {
+        val norm = normalizePs2ResScale(current)
+        val idx = PS2_RES_OPTIONS.indexOfFirst { it.value == norm }
+        val nextIdx = if (idx < 0) 0 else (idx + 1) % PS2_RES_OPTIONS.size
+        return PS2_RES_OPTIONS[nextIdx].value
     }
 
-    fun shortPs2ResLabel(resScale: String, context: Context? = null): String = when (normalizePs2ResScale(resScale)) {
-        "auto" -> if (context != null) {
-            val eff = if (resolveEffectivePs2ResScale(context) == "2x") "2×" else "1×"
-            "Авто ($eff)"
-        } else {
-            "Авто"
+    fun ps2ResMultiplierTag(resScale: String): String = when (normalizePs2ResScale(resScale)) {
+        "1x (Native)" -> "1×"
+        "2x" -> "2×"
+        "3x" -> "3×"
+        "4x" -> "4×"
+        "5x" -> "5×"
+        "6x" -> "6×"
+        "8x" -> "8×"
+        else -> "Авто"
+    }
+
+    fun shortPs2ResLabel(resScale: String, context: Context? = null): String {
+        val norm = normalizePs2ResScale(resScale)
+        if (norm == "auto") {
+            return if (context != null) {
+                "Авто (${ps2ResMultiplierTag(resolveEffectivePs2ResScale(context))})"
+            } else {
+                "Авто"
+            }
         }
-        "2x" -> "2× (720p)"
-        "4x" -> "4× (1440p)"
-        else -> "1× (Native)"
+        return PS2_RES_OPTIONS.firstOrNull { it.value == norm }?.shortLabel ?: "1× (480p)"
+    }
+
+    fun compactPs2ResBadge(resScale: String, context: Context? = null): String {
+        val norm = normalizePs2ResScale(resScale)
+        if (norm == "auto") {
+            return if (context != null) {
+                "Авто ${ps2ResMultiplierTag(resolveEffectivePs2ResScale(context))}"
+            } else {
+                "Авто"
+            }
+        }
+        return PS2_RES_OPTIONS.firstOrNull { it.value == norm }?.shortLabel ?: "1× (480p)"
     }
 
     fun nextPs2SpeedMode(current: String): String = when (normalizePs2SpeedMode(current)) {
@@ -1469,6 +1565,36 @@ object RetroHostHelper {
                 "Для телефона — CUT3 · Для PS1 — 2× NEON HD"
             },
             accentHex = UiKit.AMBER,
+            options = opts,
+            initialFocusIndex = currentIdx,
+            onDismiss = onDismiss
+        )
+    }
+
+    fun showPs2ResPickerDialog(
+        context: Context,
+        current: String,
+        onChosen: (String) -> Unit,
+        onDismiss: (() -> Unit)? = null
+    ) {
+        val norm = normalizePs2ResScale(current)
+        val effTag = ps2ResMultiplierTag(getPs2DeviceProfile(context).recommendedResScale)
+        val currentIdx = PS2_RES_OPTIONS.indexOfFirst { it.value == norm }.coerceAtLeast(0)
+        val opts = PS2_RES_OPTIONS.map { opt ->
+            val label = if (opt.value == "auto") "Авто (под устройство · $effTag)" else opt.title
+            DarkMenuOption(
+                label = label,
+                subtitle = opt.subtitle,
+                accentHex = opt.accentHex,
+                selected = opt.value == norm,
+                onClick = { onChosen(opt.value) }
+            )
+        }
+        showDarkActionDialog(
+            context = context,
+            title = "Внутреннее разрешение PS2 (PCSX2)",
+            subtitle = "База PS2 ~640×448 (480p) · До 2K/4K/5K (смена перезапустит ядро в игре)",
+            accentHex = UiKit.PS2_CYAN,
             options = opts,
             initialFocusIndex = currentIdx,
             onDismiss = onDismiss
