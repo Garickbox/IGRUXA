@@ -20,6 +20,17 @@ object UpscaleNativeBridge {
         val cpuPinned: Boolean = false
     )
 
+    data class RawHardwareProbe(
+        val totalCores: Int,
+        val bigCores: Int,
+        val maxFreqMhz: Int,
+        val vkOk: Boolean,
+        val vkMajor: Int,
+        val vkMinor: Int,
+        val vkVendor: Long,
+        val gpuName: String
+    )
+
     @Volatile
     private var loaded = false
 
@@ -46,6 +57,34 @@ object UpscaleNativeBridge {
     fun resetPerfStats(context: Context) {
         if (!ensureLoaded(context)) return
         runCatching { nativeResetPerfStats() }
+    }
+
+    fun probeHardwareProfile(context: Context): RawHardwareProbe? {
+        if (!ensureLoaded(context)) return null
+        val raw = runCatching { nativeProbeHardwareProfile() }.getOrNull()?.trim().orEmpty()
+        if (raw.isBlank()) return null
+        return parseHardwareProbeString(raw)
+    }
+
+    fun probeHardwareProfileRaw(context: Context): String {
+        if (!ensureLoaded(context)) return ""
+        return runCatching { nativeProbeHardwareProfile() }.getOrDefault("").trim()
+    }
+
+    fun parseHardwareProbeString(raw: String): RawHardwareProbe? {
+        val parts = raw.split('|', limit = 7)
+        if (parts.size < 7) return null
+        val vkVerParts = parts[4].split('.')
+        return RawHardwareProbe(
+            totalCores = parts[0].toIntOrNull()?.coerceAtLeast(1) ?: return null,
+            bigCores = parts[1].toIntOrNull()?.coerceAtLeast(1) ?: 1,
+            maxFreqMhz = parts[2].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+            vkOk = parts[3].toIntOrNull() == 1,
+            vkMajor = vkVerParts.getOrNull(0)?.toIntOrNull() ?: 0,
+            vkMinor = vkVerParts.getOrNull(1)?.toIntOrNull() ?: 0,
+            vkVendor = parts[5].toLongOrNull() ?: 0L,
+            gpuName = parts[6].trim()
+        )
     }
 
     fun getPerfStats(): PerfStats? {
@@ -106,6 +145,9 @@ object UpscaleNativeBridge {
 
     @JvmStatic
     private external fun nativeResetPerfStats()
+
+    @JvmStatic
+    private external fun nativeProbeHardwareProfile(): String
 
     @JvmStatic
     private external fun nativeGetPerfStats(): LongArray

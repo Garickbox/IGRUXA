@@ -1441,9 +1441,9 @@ class ConsoleMirrorHostService : Service() {
                 LibretroDroid.setControllerType(1, t)
             }
             ConsoleSystem.PS2 -> {
-                val t = if (dualShockMode) 5 else 1
-                LibretroDroid.setControllerType(0, t)
-                LibretroDroid.setControllerType(1, t)
+                // PCSX2 libretro only accepts device ID 1 (DualShock 2) for gamepads; ID 5 unplugs the port.
+                LibretroDroid.setControllerType(0, 1)
+                LibretroDroid.setControllerType(1, 1)
             }
             ConsoleSystem.NES -> Unit
         }
@@ -1635,7 +1635,12 @@ class ConsoleMirrorHostService : Service() {
         HardwareControllerConfig.setPs1DualShockEnabled(this, dualShockMode)
         val sys = currentRom?.system
         if (gameLoaded && (sys == ConsoleSystem.PS1 || sys == ConsoleSystem.PS2)) {
-            controlQueue.offer(Runnable { applyControllerTypeOnGlThread(sys) })
+            controlQueue.offer(Runnable {
+                applyControllerTypeOnGlThread(sys)
+                if (sys == ConsoleSystem.PS2) {
+                    RetroHostHelper.applyPs2AnalogMode(callbackView, dualShockMode)
+                }
+            })
         }
         _status.value = _status.value.copy(dualShockMode = dualShockMode)
         sendStateInfoToTv()
@@ -1645,7 +1650,7 @@ class ConsoleMirrorHostService : Service() {
     fun applyPs2RuntimeOptions(speedMode: String, filter: String, resScale: String) {
         if (!gameLoaded || currentRom?.system != ConsoleSystem.PS2) return
         controlQueue.offer(Runnable {
-            RetroHostHelper.applyPs2RuntimeOptions(callbackView, speedMode, filter, resScale)
+            RetroHostHelper.applyPs2RuntimeOptions(this, callbackView, speedMode, filter, resScale)
         })
     }
 

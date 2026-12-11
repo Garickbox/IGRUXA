@@ -272,7 +272,7 @@ object RetroHostHelper {
                 }
                 preparePcsx2Dirs(repo)
                 val vars = buildPcsx2Variables(context, realCorePath, rumbleEnabled)
-                markPs2BootStarting(context, getPs2Renderer(context))
+                markPs2BootStarting(context, resolveEffectivePs2Renderer(context))
                 vars
             }
         }
@@ -364,11 +364,143 @@ object RetroHostHelper {
         return retroView
     }
 
-    const val KEY_PS2_RENDERER = "ps2_renderer_v2"
-    const val KEY_PS2_RES_SCALE = "ps2_res_scale_v2"
-    const val KEY_PS2_SPEED_MODE = "ps2_speed_mode_v2"
+    const val KEY_PS2_RENDERER = "ps2_renderer_v3"
+    const val KEY_PS2_RES_SCALE = "ps2_res_scale_v3"
+    const val KEY_PS2_SPEED_MODE = "ps2_speed_mode_v3"
     const val KEY_PS2_FILTER = "ps2_filter_v2"
     const val KEY_PS2_WIDESCREEN = "ps2_widescreen_v2"
+
+    private const val KEY_PS2_HW_PROBE_FP = "ps2_hw_probe_fp_v1"
+    private const val KEY_PS2_HW_PROBE_RAW = "ps2_hw_probe_raw_v1"
+
+    enum class Ps2GpuTier { HIGH, MID, LOW }
+
+    data class Ps2DeviceProfile(
+        val tier: Ps2GpuTier,
+        val totalCores: Int,
+        val bigCores: Int,
+        val maxFreqMhz: Int,
+        val ramMb: Int,
+        val vkOk: Boolean,
+        val vkMajor: Int,
+        val vkMinor: Int,
+        val gpuName: String,
+        val recommendedRenderer: String,
+        val recommendedResScale: String,
+        val supportsMtvu: Boolean
+    )
+
+    @Volatile
+    private var cachedPs2Profile: Ps2DeviceProfile? = null
+
+    fun getPs2DeviceProfile(context: Context): Ps2DeviceProfile {
+        cachedPs2Profile?.let { return it }
+        val prefs = context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
+        val fp = Build.FINGERPRINT ?: "unknown"
+        val cachedFp = prefs.getString(KEY_PS2_HW_PROBE_FP, null)
+        val cachedRaw = prefs.getString(KEY_PS2_HW_PROBE_RAW, null)
+        val probe = if (cachedFp == fp && !cachedRaw.isNullOrBlank()) {
+            UpscaleNativeBridge.parseHardwareProbeString(cachedRaw)
+        } else {
+            null
+        } ?: run {
+            val freshRaw = UpscaleNativeBridge.probeHardwareProfileRaw(context)
+            if (freshRaw.isNotBlank()) {
+                prefs.edit()
+                    .putString(KEY_PS2_HW_PROBE_FP, fp)
+                    .putString(KEY_PS2_HW_PROBE_RAW, freshRaw)
+                    .apply()
+                UpscaleNativeBridge.parseHardwareProbeString(freshRaw)
+            } else {
+                null
+            }
+        }
+
+        val totalCores = probe?.totalCores ?: Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val bigCores = probe?.bigCores ?: 1
+        val maxFreqMhz = probe?.maxFreqMhz ?: 0
+        val vkOk = probe?.vkOk ?: false
+        val vkMajor = probe?.vkMajor ?: 0
+        val vkMinor = probe?.vkMinor ?: 0
+        val gpuName = probe?.gpuName.orEmpty()
+        val ramMb = runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mi)
+            (mi.totalMem / (1024L * 1024L)).toInt()
+        }.getOrDefault(0)
+
+        val lower = gpuName.lowercase()
+            .replace("(tm)", "")
+            .replace("qualcomm", "")
+            .replace("arm", "")
+            .trim()
+
+        val isHighGpu = lower.contains("immortalis") ||
+            Regex("""adreno\D*(6[5-9]\d|[789]\d\d)""").containsMatchIn(lower) ||
+            Regex("""mali-g(78|61[05]|71[05]|720|9\d\d)""").containsMatchIn(lower) ||
+            Regex("""xclipse\s*9\d\d""").containsMatchIn(lower) ||
+            lower.contains("nvidia") || lower.contains("tegra") || lower.contains("rdna")
+
+        val isLowGpu = Regex("""adreno\D*(5\d\d|610)""").containsMatchIn(lower) ||
+            Regex("""mali-(g31|g51|g52|t\d+)""").containsMatchIn(lower) ||
+            lower.contains("powervr ge") || lower.contains("powervr gm") ||
+            (ramMb in 1..3199 && !isHighGpu) ||
+            !vkOk
+
+        val isMidGpu = !isHighGpu && !isLowGpu && (
+            Regex("""adreno\D*(61[1-9]|6[2-4]\d)""").containsMatchIn(lower) ||
+                Regex("""mali-g(57|68|76|77)""").containsMatchIn(lower) ||
+                Regex("""xclipse\s*5\d\d""").containsMatchIn(lower) ||
+                (vkOk && totalCores >= 6 && maxFreqMhz >= 1900)
+            )
+
+        val tier = when {
+            isHighGpu -> Ps2GpuTier.HIGH
+            isMidGpu -> Ps2GpuTier.MID
+            else -> Ps2GpuTier.LOW
+        }
+
+        val vk11Plus = vkOk && (vkMajor > 1 || (vkMajor == 1 && vkMinor >= 1))
+        val vkModernVendor = lower.contains("adreno") ||
+            lower.contains("immortalis") ||
+            lower.contains("xclipse") ||
+            Regex("""mali-g(57|6\d|7[6-9]|71\d|72\d|9\d\d)""").containsMatchIn(lower)
+
+        val recommendedRenderer = if (vk11Plus && (vkModernVendor || tier != Ps2GpuTier.LOW)) {
+            "Vulkan"
+        } else {
+            "OpenGL"
+        }
+        val recommendedResScale = if (tier == Ps2GpuTier.HIGH) "2x" else "1x (Native)"
+        val supportsMtvu = totalCores >= 3
+
+        return Ps2DeviceProfile(
+            tier = tier,
+            totalCores = totalCores,
+            bigCores = bigCores,
+            maxFreqMhz = maxFreqMhz,
+            ramMb = ramMb,
+            vkOk = vkOk,
+            vkMajor = vkMajor,
+            vkMinor = vkMinor,
+            gpuName = gpuName,
+            recommendedRenderer = recommendedRenderer,
+            recommendedResScale = recommendedResScale,
+            supportsMtvu = supportsMtvu
+        ).also { cachedPs2Profile = it }
+    }
+
+    fun formatPs2ProfileSummary(context: Context): String {
+        val p = getPs2DeviceProfile(context)
+        val shortGpu = p.gpuName
+            .replace("Adreno (TM) ", "Adreno ")
+            .replace("ARM Mali-", "Mali-")
+            .ifBlank { if (p.vkOk) "Vulkan GPU" else "GLES GPU" }
+        val rendShort = shortPs2RendererLabel(p.recommendedRenderer)
+        val resShort = if (p.recommendedResScale == "2x") "2×" else "1×"
+        return "$shortGpu · ${p.totalCores} ядер → $rendShort · $resShort · Авто-FPS"
+    }
 
     private const val PS2_CONFIG_FILE = "ps2_config.properties"
     private const val PS2_BOOT_GUARD_FILE = "ps2_boot_guard.txt"
@@ -408,7 +540,7 @@ object RetroHostHelper {
     fun getPs2Renderer(context: Context): String {
         val fromFile = synchronized(ps2GuardLock) { readPs2Props(context).getProperty(KEY_PS2_RENDERER) }
         val raw = fromFile ?: context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
-            .getString(KEY_PS2_RENDERER, "Vulkan")
+            .getString(KEY_PS2_RENDERER, "Auto")
         val norm = normalizePs2Renderer(raw)
         if (raw == "paraLLEl-GS") {
             setPs2Renderer(context, norm)
@@ -420,10 +552,15 @@ object RetroHostHelper {
         writePs2Prop(context, KEY_PS2_RENDERER, normalizePs2Renderer(renderer))
     }
 
+    fun resolveEffectivePs2Renderer(context: Context): String {
+        val configured = getPs2Renderer(context)
+        return if (configured == "Auto") getPs2DeviceProfile(context).recommendedRenderer else configured
+    }
+
     fun getPs2ResScale(context: Context): String {
         val fromFile = synchronized(ps2GuardLock) { readPs2Props(context).getProperty(KEY_PS2_RES_SCALE) }
         val raw = fromFile ?: context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
-            .getString(KEY_PS2_RES_SCALE, "1x (Native)")
+            .getString(KEY_PS2_RES_SCALE, "auto")
         return normalizePs2ResScale(raw)
     }
 
@@ -431,10 +568,15 @@ object RetroHostHelper {
         writePs2Prop(context, KEY_PS2_RES_SCALE, normalizePs2ResScale(resScale))
     }
 
+    fun resolveEffectivePs2ResScale(context: Context): String {
+        val configured = getPs2ResScale(context)
+        return if (configured == "auto") getPs2DeviceProfile(context).recommendedResScale else configured
+    }
+
     fun getPs2SpeedMode(context: Context): String {
         val fromFile = synchronized(ps2GuardLock) { readPs2Props(context).getProperty(KEY_PS2_SPEED_MODE) }
         val raw = fromFile ?: context.getSharedPreferences("igruxa_prefs", Context.MODE_PRIVATE)
-            .getString(KEY_PS2_SPEED_MODE, "fast")
+            .getString(KEY_PS2_SPEED_MODE, "auto")
         return normalizePs2SpeedMode(raw)
     }
 
@@ -496,14 +638,15 @@ object RetroHostHelper {
             if (rawText.isBlank()) return null
             val failedRaw = rawText.substringBefore('|')
             val current = getPs2Renderer(context)
-            // Switch to a safer renderer if the crashed launch used the currently configured backend
+            val effectiveCurrent = if (current == "Auto") getPs2DeviceProfile(context).recommendedRenderer else current
+            // Switch to a safer renderer if the crashed launch used the currently effective backend
             val fallback = when (failedRaw) {
                 "paraLLEl-GS" -> "OpenGL"
                 "Vulkan" -> "OpenGL"
                 "OpenGL" -> "Software (SW)"
                 else -> "OpenGL"
             }
-            if (current == failedRaw || failedRaw == "paraLLEl-GS") {
+            if (effectiveCurrent == failedRaw || failedRaw == "paraLLEl-GS") {
                 setPs2Renderer(context, fallback)
                 val failedName = if (failedRaw == "paraLLEl-GS") "paraLLEl-GS" else shortPs2RendererLabel(failedRaw)
                 return "Сбой запуска PS2 на $failedName — движок переключён на ${shortPs2RendererLabel(fallback)}"
@@ -513,21 +656,21 @@ object RetroHostHelper {
     }
 
     fun normalizePs2Renderer(raw: String?): String = when (raw) {
-        "OpenGL", "Vulkan", "Software (SW)", "Software (HW)" -> raw
+        "Auto", "OpenGL", "Vulkan", "Software (SW)", "Software (HW)" -> raw
         "Software" -> "Software (SW)"
         "paraLLEl-GS" -> "OpenGL"
-        else -> "Vulkan"
+        else -> "Auto"
     }
 
     fun normalizePs2ResScale(raw: String?): String = when (raw) {
-        "2x", "4x", "1x (Native)" -> raw
+        "auto", "1x (Native)", "2x", "4x" -> raw
         "2x HD" -> "2x"
-        else -> "1x (Native)"
+        else -> "auto"
     }
 
     fun normalizePs2SpeedMode(raw: String?): String = when (raw) {
-        "fast", "balanced", "accurate" -> raw
-        else -> "fast"
+        "auto", "fast", "balanced", "accurate" -> raw
+        else -> "auto"
     }
 
     fun normalizePs2Filter(raw: String?): String = when (raw) {
@@ -536,40 +679,57 @@ object RetroHostHelper {
     }
 
     fun nextPs2Renderer(current: String): String = when (normalizePs2Renderer(current)) {
+        "Auto" -> "Vulkan"
         "Vulkan" -> "OpenGL"
         "OpenGL" -> "Software (SW)"
-        else -> "Vulkan"
+        else -> "Auto"
     }
 
-    fun shortPs2RendererLabel(renderer: String): String = when (normalizePs2Renderer(renderer)) {
+    fun shortPs2RendererLabel(renderer: String, context: Context? = null): String = when (normalizePs2Renderer(renderer)) {
+        "Auto" -> if (context != null) {
+            val eff = if (resolveEffectivePs2Renderer(context) == "Vulkan") "VK" else "GL"
+            "Авто ($eff)"
+        } else {
+            "Авто"
+        }
         "Vulkan" -> "Vulkan"
         "OpenGL" -> "OpenGL"
         "Software (HW)", "Software (SW)" -> "Software"
-        else -> "Vulkan"
+        else -> "Авто"
     }
 
     fun nextPs2ResScale(current: String): String = when (normalizePs2ResScale(current)) {
+        "auto" -> "1x (Native)"
         "1x (Native)" -> "2x"
         "2x" -> "4x"
-        else -> "1x (Native)"
+        else -> "auto"
     }
 
-    fun shortPs2ResLabel(resScale: String): String = when (normalizePs2ResScale(resScale)) {
+    fun shortPs2ResLabel(resScale: String, context: Context? = null): String = when (normalizePs2ResScale(resScale)) {
+        "auto" -> if (context != null) {
+            val eff = if (resolveEffectivePs2ResScale(context) == "2x") "2×" else "1×"
+            "Авто ($eff)"
+        } else {
+            "Авто"
+        }
         "2x" -> "2× (720p)"
         "4x" -> "4× (1440p)"
         else -> "1× (Native)"
     }
 
     fun nextPs2SpeedMode(current: String): String = when (normalizePs2SpeedMode(current)) {
+        "auto" -> "fast"
         "fast" -> "balanced"
         "balanced" -> "accurate"
-        else -> "fast"
+        else -> "auto"
     }
 
     fun shortPs2SpeedLabel(mode: String): String = when (normalizePs2SpeedMode(mode)) {
+        "auto" -> "Авто"
+        "fast" -> "Быстрый"
         "balanced" -> "Баланс"
         "accurate" -> "Точный"
-        else -> "Быстрый"
+        else -> "Авто"
     }
 
     fun nextPs2Filter(current: String): String = when (normalizePs2Filter(current)) {
@@ -593,33 +753,64 @@ object RetroHostHelper {
         File(pcsx2Saves, "memcards").mkdirs()
     }
 
-    private fun speedVarsFor(speedMode: String, resScale: String): Array<Variable> {
+    private fun autoGovEeVars(level: Int): Pair<String, String> = when (level.coerceIn(0, 3)) {
+        1 -> "75% (Underclock)" to "disabled"
+        2 -> "75% (Underclock)" to "Mild Underclock"
+        3 -> "60% (Underclock)" to "Mild Underclock"
+        else -> "100% (Normal Speed)" to "disabled"
+    }
+
+    private fun speedVarsFor(
+        context: Context,
+        speedMode: String,
+        resScale: String,
+        autoGovLevel: Int = 0
+    ): Array<Variable> {
+        val profile = getPs2DeviceProfile(context)
         val normSpeed = normalizePs2SpeedMode(speedMode)
-        val normRes = normalizePs2ResScale(resScale)
-        val aniso = if (normRes == "1x (Native)") "disabled" else "4x"
+        val effectiveRes = if (normalizePs2ResScale(resScale) == "auto") {
+            profile.recommendedResScale
+        } else {
+            normalizePs2ResScale(resScale)
+        }
+        val aniso = if (effectiveRes == "1x (Native)" || (normSpeed == "auto" && profile.tier != Ps2GpuTier.HIGH)) {
+            "disabled"
+        } else {
+            "4x"
+        }
         val hwDownload = when (normSpeed) {
             "fast" -> "Disable Readbacks"
-            "balanced" -> "Unsynchronized"
-            else -> "Accurate"
+            "accurate" -> "Accurate"
+            else -> "Unsynchronized"
         }
-        val eeRate = when (normSpeed) {
-            "fast" -> "75% (Underclock)"
-            else -> "100% (Normal Speed)"
+        val (eeRate, eeSkip) = when (normSpeed) {
+            "auto" -> autoGovEeVars(autoGovLevel)
+            "fast" -> "75% (Underclock)" to "Mild Underclock"
+            else -> "100% (Normal Speed)" to "disabled"
         }
-        val eeSkip = when (normSpeed) {
-            "fast" -> "Mild Underclock"
-            else -> "disabled"
-        }
-        val blend = when (normSpeed) {
-            "fast" -> "Minimum"
+        val blend = when {
+            normSpeed == "fast" -> "Minimum"
+            normSpeed == "auto" -> if (profile.tier == Ps2GpuTier.HIGH) "Basic" else "Minimum"
             else -> "Basic"
+        }
+        val dithering = if ((normSpeed == "auto" || normSpeed == "fast") && profile.tier != Ps2GpuTier.HIGH) {
+            "disabled"
+        } else {
+            "Scaled"
+        }
+        val trilinear = if ((normSpeed == "auto" || normSpeed == "fast") && profile.tier != Ps2GpuTier.HIGH) {
+            "disabled"
+        } else {
+            "Automatic"
         }
         return arrayOf(
             Variable("pcsx2_hw_download_mode", hwDownload),
             Variable("pcsx2_ee_cycle_rate", eeRate),
             Variable("pcsx2_ee_cycle_skip", eeSkip),
             Variable("pcsx2_blending_accuracy", blend),
-            Variable("pcsx2_anisotropic_filtering", aniso)
+            Variable("pcsx2_anisotropic_filtering", aniso),
+            Variable("pcsx2_dithering", dithering),
+            Variable("pcsx2_trilinear_filtering", trilinear)
         )
     }
 
@@ -628,12 +819,13 @@ object RetroHostHelper {
         realCorePath: String,
         rumbleEnabled: Boolean
     ): Array<Variable> {
-        val renderer = getPs2Renderer(context)
-        val resScale = getPs2ResScale(context)
+        val profile = getPs2DeviceProfile(context)
+        val renderer = resolveEffectivePs2Renderer(context)
+        val resScale = resolveEffectivePs2ResScale(context)
         val speedMode = getPs2SpeedMode(context)
         val filter = getPs2Filter(context)
         val widescreen = isPs2Widescreen(context)
-        val mtvu = if (speedMode == "accurate") "disabled" else "enabled"
+        val mtvu = if (speedMode == "accurate" || !profile.supportsMtvu) "disabled" else "enabled"
         val dsMode = HardwareControllerConfig.isPs1DualShockEnabled(context)
 
         val list = mutableListOf(
@@ -643,33 +835,59 @@ object RetroHostHelper {
             Variable("pcsx2_upscale_multiplier", resScale),
             Variable("pcsx2_widescreen_hint", if (widescreen) "enabled (16:9)" else "disabled"),
             Variable("pcsx2_texture_filtering", filter),
+            Variable("pcsx2_enable_hw_hacks", "disabled"),
+            Variable("pcsx2_use_external_gameindex", "disabled"),
             Variable("pcsx2_mtvu", mtvu),
             Variable("pcsx2_instant_vu1", "enabled"),
             Variable("pcsx2_fastboot", "enabled"),
-            Variable("pcsx2_fastcdvd", "enabled"),
+            Variable("pcsx2_fastcdvd", "disabled"),
+            Variable("pcsx2_fastmem", "enabled"),
+            Variable("pcsx2_disable_shader_cache", "disabled"),
             Variable("pcsx2_deinterlace_mode", "Automatic"),
             Variable("pcsx2_analog_mode1", if (dsMode) "enabled" else "disabled"),
             Variable("pcsx2_analog_mode2", "enabled"),
             Variable("pcsx2_analog_combo1", "L3 + R3"),
-            Variable("pcsx2_enable_rumble1", if (rumbleEnabled) "100%" else "0%"),
-            Variable("pcsx2_enable_rumble2", if (rumbleEnabled) "100%" else "0%")
+            Variable("pcsx2_enable_rumble1", if (rumbleEnabled) "100%" else "disabled"),
+            Variable("pcsx2_enable_rumble2", if (rumbleEnabled) "100%" else "disabled")
         )
-        list.addAll(speedVarsFor(speedMode, resScale))
+        list.addAll(speedVarsFor(context, speedMode, resScale, autoGovLevel = 0))
         return list.toTypedArray()
     }
 
     fun applyPs2RuntimeOptions(
+        context: Context,
         retroView: GLRetroView?,
         speedMode: String,
         filter: String,
-        resScale: String
+        resScale: String,
+        autoGovLevel: Int = 0
     ) {
         val rv = retroView ?: return
         val vars = mutableListOf(
             Variable("pcsx2_texture_filtering", normalizePs2Filter(filter))
         )
-        vars.addAll(speedVarsFor(speedMode, resScale))
+        vars.addAll(speedVarsFor(context, speedMode, resScale, autoGovLevel))
         runCatching { rv.updateVariables(*vars.toTypedArray()) }
+    }
+
+    fun applyPs2AutoGovernorLevel(retroView: GLRetroView?, level: Int) {
+        val rv = retroView ?: return
+        val (eeRate, eeSkip) = autoGovEeVars(level)
+        runCatching {
+            rv.updateVariables(
+                Variable("pcsx2_ee_cycle_rate", eeRate),
+                Variable("pcsx2_ee_cycle_skip", eeSkip)
+            )
+        }
+    }
+
+    fun applyPs2AnalogMode(retroView: GLRetroView?, dualShockMode: Boolean) {
+        val rv = retroView ?: return
+        runCatching {
+            rv.updateVariables(
+                Variable("pcsx2_analog_mode1", if (dualShockMode) "enabled" else "disabled")
+            )
+        }
     }
 
     fun applyControllerMode(
@@ -692,9 +910,10 @@ object RetroHostHelper {
                     rv.setControllerType(1, t)
                 }
                 ConsoleSystem.PS2 -> {
-                    val t = if (dualShockMode) 5 else 1
-                    rv.setControllerType(0, t)
-                    rv.setControllerType(1, t)
+                    // PCSX2 libretro only accepts device ID 1 (DualShock 2) for gamepads; ID 5 unplugs the port.
+                    rv.setControllerType(0, 1)
+                    rv.setControllerType(1, 1)
+                    applyPs2AnalogMode(rv, dualShockMode)
                 }
                 ConsoleSystem.NES -> {
                     rv.setControllerType(0, 1)

@@ -477,7 +477,8 @@ void init_cpu_topology_once() {
     CPU_ZERO(&g_cpuAff.littleSet);
     for (int c : littleCpus) CPU_SET(c, &g_cpuAff.littleSet);
 
-    if (bigCpus.size() == 2 && freqs[bigCpus[0]] == freqs[bigCpus[1]]) {
+    if (bigCpus.size() == 2) {
+        // Keep primary EE/VM thread on big0 and MTVU/GS/render threads on big1 so heavy 3D runs in parallel
         CPU_SET(bigCpus[0], &g_cpuAff.emuBigSet);
         CPU_SET(bigCpus[1], &g_cpuAff.gsRenderSet);
     } else {
@@ -497,7 +498,7 @@ void cpu_affinity_tick(uint64_t frameTick) {
     if (frameTick != 2 && (frameTick - g_cpuAff.lastScanTick) < 120u) return;
     g_cpuAff.lastScanTick = frameTick;
 
-    // Keep retro_run / GL / MTGS thread on big cores
+    // Keep retro_run / GL / MTGS thread on big render core(s)
     sched_setaffinity(0, sizeof(cpu_set_t), &g_cpuAff.gsRenderSet);
 
     const int mainPid = static_cast<int>(getpid());
@@ -524,12 +525,15 @@ void cpu_affinity_tick(uint64_t frameTick) {
         if (
             std::strncmp(comm, "CPU Thread", 10) == 0 ||
             std::strncmp(comm, "EE", 2) == 0 ||
-            std::strncmp(comm, "MTVU", 4) == 0 ||
-            std::strncmp(comm, "GS", 2) == 0 ||
-            std::strncmp(comm, "VU", 2) == 0 ||
             std::strncmp(comm, "PS2VM", 5) == 0
         ) {
             sched_setaffinity(tid, sizeof(cpu_set_t), &g_cpuAff.emuBigSet);
+        } else if (
+            std::strncmp(comm, "MTVU", 4) == 0 ||
+            std::strncmp(comm, "GS", 2) == 0 ||
+            std::strncmp(comm, "VU", 2) == 0
+        ) {
+            sched_setaffinity(tid, sizeof(cpu_set_t), &g_cpuAff.gsRenderSet);
         } else if (
             std::strncmp(comm, "RenderThread", 12) == 0 ||
             std::strncmp(comm, "hwui", 4) == 0 ||
@@ -714,15 +718,20 @@ struct GlesStateSnapshot {
     bool valid = false;
     GLint drawFbo = 0;
     GLint readFbo = 0;
+    GLint drawBuf0 = GL_BACK;
+    GLint readBuf = GL_BACK;
     GLint vao = 0;
     GLint program = 0;
+    GLint programPipeline = 0;
     GLint arrayBuf = 0;
+    GLint elemArrayBuf = 0;
     GLint pixelUnpackBuf = 0;
     GLint pixelPackBuf = 0;
     GLint uniformBuf = 0;
     GLint activeTex = GL_TEXTURE0;
-    GLint tex2d[8]{};
-    GLint sampler[8]{};
+    GLint numTexUnits = 8;
+    GLint tex2d[16]{};
+    GLint sampler[16]{};
     GLint viewport[4]{};
     GLint scissorBox[4]{};
     GLboolean scissorTest = GL_FALSE;
@@ -731,6 +740,8 @@ struct GlesStateSnapshot {
     GLint depthFunc = GL_LESS;
     GLboolean stencilTest = GL_FALSE;
     GLboolean cullFace = GL_FALSE;
+    GLboolean rasterDiscard = GL_FALSE;
+    GLboolean primRestart = GL_FALSE;
     GLboolean blend = GL_FALSE;
     GLint blendSrcRgb = GL_ONE;
     GLint blendDstRgb = GL_ZERO;
@@ -740,6 +751,10 @@ struct GlesStateSnapshot {
     GLint blendEqAlpha = GL_FUNC_ADD;
     GLboolean colorMask[4]{GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
     GLint unpackAlignment = 4;
+    GLint packAlignment = 4;
+    GLint unpackRowLength = 0;
+    GLint unpackSkipPixels = 0;
+    GLint unpackSkipRows = 0;
 };
 
 struct GlesGuardContext {
@@ -747,17 +762,30 @@ struct GlesGuardContext {
     GlesStateSnapshot coreState;
     GlesStateSnapshot hostState;
 
+    static int maxTexUnits() {
+        GLint units = 8;
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
+        if (units < 8) units = 8;
+        if (units > 16) units = 16;
+        return units;
+    }
+
     static void capture(GlesStateSnapshot& s) {
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &s.drawFbo);
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &s.readFbo);
+        glGetIntegerv(GL_DRAW_BUFFER0, &s.drawBuf0);
+        glGetIntegerv(GL_READ_BUFFER, &s.readBuf);
         glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &s.vao);
         glGetIntegerv(GL_CURRENT_PROGRAM, &s.program);
+        glGetIntegerv(GL_PROGRAM_PIPELINE_BINDING, &s.programPipeline);
         glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &s.arrayBuf);
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &s.elemArrayBuf);
         glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &s.pixelUnpackBuf);
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &s.pixelPackBuf);
         glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &s.uniformBuf);
         glGetIntegerv(GL_ACTIVE_TEXTURE, &s.activeTex);
-        for (int i = 0; i < 8; ++i) {
+        s.numTexUnits = maxTexUnits();
+        for (int i = 0; i < s.numTexUnits; ++i) {
             glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + i));
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &s.tex2d[i]);
             glGetIntegerv(GL_SAMPLER_BINDING, &s.sampler[i]);
@@ -771,6 +799,8 @@ struct GlesGuardContext {
         glGetIntegerv(GL_DEPTH_FUNC, &s.depthFunc);
         s.stencilTest = glIsEnabled(GL_STENCIL_TEST);
         s.cullFace = glIsEnabled(GL_CULL_FACE);
+        s.rasterDiscard = glIsEnabled(GL_RASTERIZER_DISCARD);
+        s.primRestart = glIsEnabled(GL_PRIMITIVE_RESTART_FIXED_INDEX);
         s.blend = glIsEnabled(GL_BLEND);
         glGetIntegerv(GL_BLEND_SRC_RGB, &s.blendSrcRgb);
         glGetIntegerv(GL_BLEND_DST_RGB, &s.blendDstRgb);
@@ -780,6 +810,10 @@ struct GlesGuardContext {
         glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &s.blendEqAlpha);
         glGetBooleanv(GL_COLOR_WRITEMASK, s.colorMask);
         glGetIntegerv(GL_UNPACK_ALIGNMENT, &s.unpackAlignment);
+        glGetIntegerv(GL_PACK_ALIGNMENT, &s.packAlignment);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &s.unpackRowLength);
+        glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &s.unpackSkipPixels);
+        glGetIntegerv(GL_UNPACK_SKIP_ROWS, &s.unpackSkipRows);
         s.valid = true;
     }
 
@@ -787,13 +821,25 @@ struct GlesGuardContext {
         if (!s.valid) return;
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(s.drawFbo));
         glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(s.readFbo));
+        if (s.drawFbo != 0) {
+            const GLenum b = (s.drawBuf0 != GL_NONE) ? static_cast<GLenum>(s.drawBuf0) : GL_COLOR_ATTACHMENT0;
+            glDrawBuffers(1, &b);
+        } else if (s.drawBuf0 == GL_BACK || s.drawBuf0 == GL_NONE) {
+            const GLenum b = static_cast<GLenum>(s.drawBuf0);
+            glDrawBuffers(1, &b);
+        }
+        if (s.readFbo != 0 || s.readBuf == GL_BACK || s.readBuf == GL_NONE) {
+            glReadBuffer(static_cast<GLenum>(s.readBuf));
+        }
+        glBindProgramPipeline(static_cast<GLuint>(s.programPipeline));
         glBindVertexArray(static_cast<GLuint>(s.vao));
         glUseProgram(static_cast<GLuint>(s.program));
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(s.arrayBuf));
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(s.elemArrayBuf));
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(s.pixelUnpackBuf));
         glBindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(s.pixelPackBuf));
         glBindBuffer(GL_UNIFORM_BUFFER, static_cast<GLuint>(s.uniformBuf));
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < s.numTexUnits; ++i) {
             glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + i));
             glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(s.tex2d[i]));
             glBindSampler(static_cast<GLuint>(i), static_cast<GLuint>(s.sampler[i]));
@@ -807,6 +853,8 @@ struct GlesGuardContext {
         glDepthFunc(static_cast<GLenum>(s.depthFunc));
         if (s.stencilTest) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
         if (s.cullFace) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+        if (s.rasterDiscard) glEnable(GL_RASTERIZER_DISCARD); else glDisable(GL_RASTERIZER_DISCARD);
+        if (s.primRestart) glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX); else glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
         if (s.blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
         glBlendFuncSeparate(
             static_cast<GLenum>(s.blendSrcRgb), static_cast<GLenum>(s.blendDstRgb),
@@ -815,21 +863,41 @@ struct GlesGuardContext {
         glBlendEquationSeparate(static_cast<GLenum>(s.blendEqRgb), static_cast<GLenum>(s.blendEqAlpha));
         glColorMask(s.colorMask[0], s.colorMask[1], s.colorMask[2], s.colorMask[3]);
         glPixelStorei(GL_UNPACK_ALIGNMENT, s.unpackAlignment);
+        glPixelStorei(GL_PACK_ALIGNMENT, s.packAlignment);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, s.unpackRowLength);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, s.unpackSkipPixels);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, s.unpackSkipRows);
     }
 
     static void setCleanHostDefaults() {
+        glBindProgramPipeline(0);
+        glUseProgram(0);
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glDisable(GL_RASTERIZER_DISCARD);
+        glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_CULL_FACE);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
         glActiveTexture(GL_TEXTURE0);
         glBindSampler(0, 0);
+        GLint drawFbo = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+        if (drawFbo != 0) {
+            const GLenum b = GL_COLOR_ATTACHMENT0;
+            glDrawBuffers(1, &b);
+        }
     }
 };
 
@@ -935,12 +1003,25 @@ struct VulkanBridge {
     std::string gpuName;
 
     bool ahbExtEnabled = false;
+    bool hasForeignExt = false;
     bool ahbRuntimeReady = false;
     bool ahbFailed = false;
     bool ahbUseExternalOes = false;
+    VkImageLayout ahbVkLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool ahbReleasedToForeign = false;
 
     std::mutex queueMutex;
     retro_hw_render_interface_vulkan iface{};
+
+    struct ImageMeta {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+    };
+    std::mutex imageMetaMutex;
+    std::unordered_map<uint64_t, ImageMeta> imageMetas;
+    PFN_vkCreateImage coreVkCreateImage = nullptr;
+    PFN_vkDestroyImage coreVkDestroyImage = nullptr;
 
     // Presentation synchronization state
     uint32_t syncIndex = 0;
@@ -989,6 +1070,49 @@ struct VulkanBridge {
 };
 
 VulkanBridge g_vk;
+
+VKAPI_ATTR VkResult VKAPI_CALL hooked_vkCreateImage(
+    VkDevice device,
+    const VkImageCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkImage* pImage
+) {
+    if (!g_vk.coreVkCreateImage) return VK_ERROR_INITIALIZATION_FAILED;
+    VkResult res = g_vk.coreVkCreateImage(device, pCreateInfo, pAllocator, pImage);
+    if (res == VK_SUCCESS && pCreateInfo && pImage && *pImage != VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> lk(g_vk.imageMetaMutex);
+        g_vk.imageMetas[reinterpret_cast<uint64_t>(*pImage)] = {
+            pCreateInfo->extent.width,
+            pCreateInfo->extent.height,
+            pCreateInfo->format
+        };
+    }
+    return res;
+}
+
+VKAPI_ATTR void VKAPI_CALL hooked_vkDestroyImage(
+    VkDevice device,
+    VkImage image,
+    const VkAllocationCallbacks* pAllocator
+) {
+    if (image != VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> lk(g_vk.imageMetaMutex);
+        g_vk.imageMetas.erase(reinterpret_cast<uint64_t>(image));
+    }
+    if (g_vk.coreVkDestroyImage) {
+        g_vk.coreVkDestroyImage(device, image, pAllocator);
+    }
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hooked_vkGetDeviceProcAddr(VkDevice device, const char* pName) {
+    if (pName && std::strcmp(pName, "vkCreateImage") == 0 && g_vk.coreVkCreateImage) {
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vkCreateImage);
+    }
+    if (pName && std::strcmp(pName, "vkDestroyImage") == 0 && g_vk.coreVkDestroyImage) {
+        return reinterpret_cast<PFN_vkVoidFunction>(&hooked_vkDestroyImage);
+    }
+    return g_vk.vkGetDeviceProcAddr ? g_vk.vkGetDeviceProcAddr(device, pName) : nullptr;
+}
 
 bool ensure_vulkan_loader() {
     if (g_vk.vkGetInstanceProcAddr) return true;
@@ -1182,7 +1306,10 @@ void vk_bridge_init_gl() {
 
 void vk_bridge_release_ahb() {
     if (g_vk.glAhbTex) {
-        if (eglGetCurrentContext() != EGL_NO_CONTEXT) glDeleteTextures(1, &g_vk.glAhbTex);
+        if (eglGetCurrentContext() != EGL_NO_CONTEXT) {
+            glFinish();
+            glDeleteTextures(1, &g_vk.glAhbTex);
+        }
         g_vk.glAhbTex = 0;
     }
     if (g_vk.eglImage != EGL_NO_IMAGE_KHR && g_vk.eglDestroyImageKHR) {
@@ -1191,6 +1318,7 @@ void vk_bridge_release_ahb() {
         g_vk.eglImage = EGL_NO_IMAGE_KHR;
     }
     if (g_vk.device != VK_NULL_HANDLE) {
+        if (g_vk.vkDeviceWaitIdle) g_vk.vkDeviceWaitIdle(g_vk.device);
         if (g_vk.ahbVkImage != VK_NULL_HANDLE && g_vk.vkDestroyImage) {
             g_vk.vkDestroyImage(g_vk.device, g_vk.ahbVkImage, nullptr);
             g_vk.ahbVkImage = VK_NULL_HANDLE;
@@ -1206,6 +1334,8 @@ void vk_bridge_release_ahb() {
     }
     g_vk.ahbW = 0;
     g_vk.ahbH = 0;
+    g_vk.ahbVkLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    g_vk.ahbReleasedToForeign = false;
 }
 
 void vk_bridge_release_stage() {
@@ -1275,11 +1405,14 @@ bool vk_bridge_ensure_ahb_target(uint32_t w, uint32_t h) {
     desc.height = h;
     desc.layers = 1;
     desc.format = kAhbFormatRgba8888;
-    desc.usage = kAhbUsageGpuSampled | kAhbUsageGpuColorOut;
+    desc.usage = kAhbUsageGpuSampled;
     if (g_vk.ahbAllocate(&desc, &g_vk.ahb) != 0 || !g_vk.ahb) {
-        LOGE("AHardwareBuffer_allocate(%ux%u) failed; switching to VkBuffer fallback", w, h);
-        g_vk.ahbFailed = true;
-        return false;
+        desc.usage = kAhbUsageGpuSampled | kAhbUsageGpuColorOut;
+        if (g_vk.ahbAllocate(&desc, &g_vk.ahb) != 0 || !g_vk.ahb) {
+            LOGE("AHardwareBuffer_allocate(%ux%u) failed; switching to VkBuffer fallback", w, h);
+            g_vk.ahbFailed = true;
+            return false;
+        }
     }
 
     VkAndroidHardwareBufferPropertiesANDROID ahbProps{};
@@ -1368,39 +1501,45 @@ bool vk_bridge_ensure_ahb_target(uint32_t w, uint32_t h) {
     glGenTextures(1, &g_vk.glAhbTex);
     g_vk.ahbUseExternalOes = false;
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g_vk.glAhbTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    g_vk.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, static_cast<GLeglImageOES>(g_vk.eglImage));
-    if (glGetError() != GL_NO_ERROR) {
-        glBindTexture(GL_TEXTURE_2D, 0);
-        if (g_vk.glProgOes) {
+    // Prefer GL_TEXTURE_EXTERNAL_OES first: handles Adreno/Mali UBWC external memory tiling without black frames
+    if (g_vk.glProgOes) {
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, g_vk.glAhbTex);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        g_vk.glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, static_cast<GLeglImageOES>(g_vk.eglImage));
+        if (glGetError() == GL_NO_ERROR) {
             g_vk.ahbUseExternalOes = true;
-            glBindTexture(GL_TEXTURE_EXTERNAL_OES, g_vk.glAhbTex);
-            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            g_vk.glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, static_cast<GLeglImageOES>(g_vk.eglImage));
-            glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
         }
-        if (!g_vk.ahbUseExternalOes || glGetError() != GL_NO_ERROR) {
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+    }
+    if (!g_vk.ahbUseExternalOes) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glBindTexture(GL_TEXTURE_2D, g_vk.glAhbTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        g_vk.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, static_cast<GLeglImageOES>(g_vk.eglImage));
+        const bool ok2d = (glGetError() == GL_NO_ERROR);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (!ok2d) {
             LOGE("glEGLImageTargetTexture2DOES failed; switching to VkBuffer fallback");
             vk_bridge_release_ahb();
             g_vk.ahbFailed = true;
             return false;
         }
-    } else {
-        glBindTexture(GL_TEXTURE_2D, 0);
     }
 
     g_vk.ahbW = w;
     g_vk.ahbH = h;
+    g_vk.ahbVkLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    g_vk.ahbReleasedToForeign = false;
     g_perf.ahbZeroCopy.store(true, std::memory_order_relaxed);
     set_renderer_label("VK/AHB (" + g_vk.gpuName + ")");
-    LOGI("Zero-copy Vulkan->AHB->GLES3 bridge ready (%ux%u, oes=%d)", w, h, g_vk.ahbUseExternalOes ? 1 : 0);
+    LOGI("Zero-copy Vulkan->AHB->GLES3 bridge ready (%ux%u, oes=%d, foreign=%d)",
+         w, h, g_vk.ahbUseExternalOes ? 1 : 0, g_vk.hasForeignExt ? 1 : 0);
     return true;
 }
 
@@ -1450,19 +1589,69 @@ bool vk_bridge_ensure_stage_target(uint32_t w, uint32_t h) {
     return g_vk.stageMapped != nullptr && g_vk.glStageTex != 0;
 }
 
+void query_fbo_dimensions(GLuint fbo, uint32_t fallbackW, uint32_t fallbackH, uint32_t& outW, uint32_t& outH) {
+    outW = fallbackW;
+    outH = fallbackH;
+    if (fbo == 0) return;
+    GLint attType = GL_NONE;
+    GLint attName = 0;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &attType);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &attName);
+    if (attName == 0) return;
+    if (attType == GL_TEXTURE) {
+        GLint prevTex = 0;
+        GLint tw = 0;
+        GLint th = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(attName));
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prevTex));
+        if (tw > 0 && th > 0) {
+            outW = static_cast<uint32_t>(tw);
+            outH = static_cast<uint32_t>(th);
+        }
+    } else if (attType == GL_RENDERBUFFER) {
+        GLint prevRb = 0;
+        GLint rw = 0;
+        GLint rh = 0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &prevRb);
+        glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(attName));
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &rw);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &rh);
+        glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(prevRb));
+        if (rw > 0 && rh > 0) {
+            outW = static_cast<uint32_t>(rw);
+            outH = static_cast<uint32_t>(rh);
+        }
+    }
+}
+
 void vk_bridge_draw_quad(GLuint texId, bool useOes, int swapRB, uint32_t w, uint32_t h) {
     GLint fbo = 0;
     if (g_vk.hostGetCurrentFramebuffer) {
         fbo = static_cast<GLint>(g_vk.hostGetCurrentFramebuffer());
     }
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fbo));
-    glViewport(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+    if (fbo != 0) {
+        const GLenum b = GL_COLOR_ATTACHMENT0;
+        glDrawBuffers(1, &b);
+    }
+    uint32_t vpW = w;
+    uint32_t vpH = h;
+    query_fbo_dimensions(static_cast<GLuint>(fbo), w, h, vpW, vpH);
+    glViewport(0, 0, static_cast<GLsizei>(vpW), static_cast<GLsizei>(vpH));
+    glBindProgramPipeline(0);
+    glDisable(GL_RASTERIZER_DISCARD);
+    glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
     const GLuint prog = useOes ? g_vk.glProgOes : g_vk.glProg2D;
     const GLint locTex = useOes ? g_vk.glLocTexOes : g_vk.glLocTex2D;
@@ -1481,12 +1670,37 @@ void vk_bridge_draw_quad(GLuint texId, bool useOes, int swapRB, uint32_t w, uint
     glBindVertexArray(0);
     glBindTexture(target, 0);
     glUseProgram(0);
+    glFlush();
 }
 
-void vk_bridge_present_frame(uint32_t width, uint32_t height) {
-    if (!g_vk.initialized || g_vk.device == VK_NULL_HANDLE) return;
+void vk_bridge_draw_blank(uint32_t w, uint32_t h) {
+    GLint fbo = g_vk.hostGetCurrentFramebuffer ? static_cast<GLint>(g_vk.hostGetCurrentFramebuffer()) : 0;
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fbo));
+    uint32_t vpW = w;
+    uint32_t vpH = h;
+    query_fbo_dimensions(static_cast<GLuint>(fbo), w, h, vpW, vpH);
+    glViewport(0, 0, static_cast<GLsizei>(vpW), static_cast<GLsizei>(vpH));
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+}
 
-    // Submit any command buffers queued by the core (e.g. paraLLEl-GS)
+struct VkPreparedFrame {
+    bool ready = false;
+    bool isBlank = false;
+    bool useOes = false;
+    int swapRB = 0;
+    GLuint texId = 0;
+    uint32_t copyW = 0;
+    uint32_t copyH = 0;
+};
+
+VkPreparedFrame vk_bridge_prepare_frame(uint32_t width, uint32_t height) {
+    VkPreparedFrame out{};
+    if (!g_vk.initialized || g_vk.device == VK_NULL_HANDLE) return out;
+
+    // Submit any command buffers queued by the core
     if (!g_vk.pendingCmds.empty()) {
         std::vector<VkPipelineStageFlags> stages(g_vk.waitSemaphores.size(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
         VkSubmitInfo si{};
@@ -1505,11 +1719,6 @@ void vk_bridge_present_frame(uint32_t width, uint32_t height) {
     }
 
     if (g_vk.blankFrame || !g_vk.hasSubmittedImage || g_vk.srcImage == VK_NULL_HANDLE || width == 0 || height == 0) {
-        GLint fbo = g_vk.hostGetCurrentFramebuffer ? static_cast<GLint>(g_vk.hostGetCurrentFramebuffer()) : 0;
-        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fbo));
-        glDisable(GL_SCISSOR_TEST);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
         if (g_vk.signalSemaphore != VK_NULL_HANDLE) {
             VkSubmitInfo ssi{};
             ssi.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1520,12 +1729,25 @@ void vk_bridge_present_frame(uint32_t width, uint32_t height) {
             g_vk.signalSemaphore = VK_NULL_HANDLE;
         }
         g_vk.syncIndex ^= 1u;
-        return;
+        out.ready = true;
+        out.isBlank = true;
+        return out;
     }
 
-    const bool useAhb = vk_bridge_ensure_ahb_target(width, height);
-    const bool useStage = !useAhb && vk_bridge_ensure_stage_target(width, height);
-    if (!useAhb && !useStage) return;
+    uint32_t copyW = width;
+    uint32_t copyH = height;
+    {
+        std::lock_guard<std::mutex> lk(g_vk.imageMetaMutex);
+        auto it = g_vk.imageMetas.find(reinterpret_cast<uint64_t>(g_vk.srcImage));
+        if (it != g_vk.imageMetas.end() && it->second.width > 0 && it->second.height > 0) {
+            copyW = std::min(width, it->second.width);
+            copyH = std::min(height, it->second.height);
+        }
+    }
+
+    const bool useAhb = vk_bridge_ensure_ahb_target(copyW, copyH);
+    const bool useStage = !useAhb && vk_bridge_ensure_stage_target(copyW, copyH);
+    if (!useAhb && !useStage) return out;
 
     g_vk.vkResetFences(g_vk.device, 1, &g_vk.fence);
     g_vk.vkResetCommandBuffer(g_vk.cmdBuf, 0);
@@ -1562,10 +1784,12 @@ void vk_bridge_present_frame(uint32_t width, uint32_t height) {
         ahbPre.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         ahbPre.srcAccessMask = 0;
         ahbPre.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        ahbPre.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ahbPre.oldLayout = g_vk.ahbVkLayout;
         ahbPre.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        ahbPre.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        ahbPre.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ahbPre.srcQueueFamilyIndex = (g_vk.ahbReleasedToForeign && g_vk.hasForeignExt)
+            ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED;
+        ahbPre.dstQueueFamilyIndex = (g_vk.ahbReleasedToForeign && g_vk.hasForeignExt)
+            ? g_vk.queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED;
         ahbPre.image = g_vk.ahbVkImage;
         ahbPre.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         g_vk.vkCmdPipelineBarrier(
@@ -1578,7 +1802,7 @@ void vk_bridge_present_frame(uint32_t width, uint32_t height) {
         VkImageCopy region{};
         region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.extent = {width, height, 1};
+        region.extent = {copyW, copyH, 1};
         g_vk.vkCmdCopyImage(
             g_vk.cmdBuf,
             g_vk.srcImage,
@@ -1591,11 +1815,11 @@ void vk_bridge_present_frame(uint32_t width, uint32_t height) {
         VkImageMemoryBarrier ahbPost{};
         ahbPost.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         ahbPost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        ahbPost.dstAccessMask = 0;
+        ahbPost.dstAccessMask = g_vk.hasForeignExt ? 0 : VK_ACCESS_SHADER_READ_BIT;
         ahbPost.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         ahbPost.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        ahbPost.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        ahbPost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ahbPost.srcQueueFamilyIndex = g_vk.hasForeignExt ? g_vk.queueFamilyIndex : VK_QUEUE_FAMILY_IGNORED;
+        ahbPost.dstQueueFamilyIndex = g_vk.hasForeignExt ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_IGNORED;
         ahbPost.image = g_vk.ahbVkImage;
         ahbPost.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         g_vk.vkCmdPipelineBarrier(
@@ -1604,10 +1828,12 @@ void vk_bridge_present_frame(uint32_t width, uint32_t height) {
             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
             0, 0, nullptr, 0, nullptr, 1, &ahbPost
         );
+        g_vk.ahbVkLayout = VK_IMAGE_LAYOUT_GENERAL;
+        g_vk.ahbReleasedToForeign = g_vk.hasForeignExt;
     } else {
         VkBufferImageCopy reg{};
         reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        reg.imageExtent = {width, height, 1};
+        reg.imageExtent = {copyW, copyH, 1};
         g_vk.vkCmdCopyImageToBuffer(
             g_vk.cmdBuf,
             g_vk.srcImage,
@@ -1661,17 +1887,28 @@ void vk_bridge_present_frame(uint32_t width, uint32_t height) {
     g_vk.syncIndex ^= 1u;
 
     const int swapRB = (g_vk.srcFormat == VK_FORMAT_B8G8R8A8_UNORM || g_vk.srcFormat == VK_FORMAT_B8G8R8A8_SRGB) ? 1 : 0;
+    out.ready = true;
+    out.isBlank = false;
+    out.swapRB = swapRB;
+    out.copyW = copyW;
+    out.copyH = copyH;
     if (useAhb) {
-        vk_bridge_draw_quad(g_vk.glAhbTex, g_vk.ahbUseExternalOes, swapRB, width, height);
+        out.texId = g_vk.glAhbTex;
+        out.useOes = g_vk.ahbUseExternalOes;
     } else {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, g_vk.glStageTex);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(copyW), static_cast<GLsizei>(copyH),
                         GL_RGBA, GL_UNSIGNED_BYTE, g_vk.stageMapped);
         glBindTexture(GL_TEXTURE_2D, 0);
-        vk_bridge_draw_quad(g_vk.glStageTex, false, swapRB, width, height);
+        out.texId = g_vk.glStageTex;
+        out.useOes = false;
     }
+    return out;
 }
 
 void vk_iface_set_image(
@@ -1748,6 +1985,7 @@ VkDevice vk_bridge_create_device_wrapper(
 ) {
     if (!pCreateInfo || !g_vk.vkCreateDevice || !g_vk.vkEnumDevExt) return VK_NULL_HANDLE;
     g_vk.ahbExtEnabled = false;
+    g_vk.hasForeignExt = false;
 
     uint32_t propCount = 0;
     std::vector<VkExtensionProperties> avail;
@@ -1793,6 +2031,7 @@ VkDevice vk_bridge_create_device_wrapper(
         VkDevice dev = VK_NULL_HANDLE;
         if (g_vk.vkCreateDevice(gpu, &modded, nullptr, &dev) == VK_SUCCESS && dev != VK_NULL_HANDLE) {
             g_vk.ahbExtEnabled = true;
+            g_vk.hasForeignExt = hasAvailExt("VK_EXT_queue_family_foreign");
             return dev;
         }
     }
@@ -1837,6 +2076,8 @@ bool vk_bridge_load_device_procs(VkDevice dev) {
     g_vk.vkDeviceWaitIdle = reinterpret_cast<PFN_vkDeviceWaitIdle>(dp(dev, "vkDeviceWaitIdle"));
     g_vk.vkCreateImage = reinterpret_cast<PFN_vkCreateImage>(dp(dev, "vkCreateImage"));
     g_vk.vkDestroyImage = reinterpret_cast<PFN_vkDestroyImage>(dp(dev, "vkDestroyImage"));
+    g_vk.coreVkCreateImage = g_vk.vkCreateImage;
+    g_vk.coreVkDestroyImage = g_vk.vkDestroyImage;
     g_vk.vkGetImageMemoryRequirements = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(dp(dev, "vkGetImageMemoryRequirements"));
     g_vk.vkAllocateMemory = reinterpret_cast<PFN_vkAllocateMemory>(dp(dev, "vkAllocateMemory"));
     g_vk.vkFreeMemory = reinterpret_cast<PFN_vkFreeMemory>(dp(dev, "vkFreeMemory"));
@@ -1871,6 +2112,12 @@ void vk_bridge_destroy_vulkan_device_instance() {
         g_vk.vkDestroyInstance(g_vk.instance, nullptr);
         g_vk.instance = VK_NULL_HANDLE;
     }
+    {
+        std::lock_guard<std::mutex> lk(g_vk.imageMetaMutex);
+        g_vk.imageMetas.clear();
+    }
+    g_vk.coreVkCreateImage = nullptr;
+    g_vk.coreVkDestroyImage = nullptr;
     g_vk.gpu = VK_NULL_HANDLE;
     g_vk.queue = VK_NULL_HANDLE;
     g_vk.initialized = false;
@@ -2011,7 +2258,7 @@ void vk_bridge_context_reset() {
     g_vk.iface.instance = g_vk.instance;
     g_vk.iface.gpu = g_vk.gpu;
     g_vk.iface.device = g_vk.device;
-    g_vk.iface.get_device_proc_addr = g_vk.vkGetDeviceProcAddr;
+    g_vk.iface.get_device_proc_addr = &hooked_vkGetDeviceProcAddr;
     g_vk.iface.get_instance_proc_addr = g_vk.vkGetInstanceProcAddr;
     g_vk.iface.queue = g_vk.queue;
     g_vk.iface.queue_index = g_vk.queueFamilyIndex;
@@ -2145,6 +2392,101 @@ Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeGetLastError(
 ) {
     std::lock_guard<std::mutex> lk(g_perf.metaMutex);
     return env->NewStringUTF(g_perf.lastError.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_garickbox_igruxa_core_UpscaleNativeBridge_nativeProbeHardwareProfile(
+    JNIEnv* env, jclass /*clazz*/
+) {
+    long ncpu = sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpu < 1) ncpu = 1;
+    if (ncpu > 32) ncpu = 32;
+    long freqs[32]{};
+    long maxKhz = 0;
+    for (long c = 0; c < ncpu; ++c) {
+        char path[96];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c);
+        FILE* fp = std::fopen(path, "r");
+        if (!fp) continue;
+        long khz = 0;
+        if (std::fscanf(fp, "%ld", &khz) == 1 && khz > 0) {
+            freqs[c] = khz;
+            if (khz > maxKhz) maxKhz = khz;
+        }
+        std::fclose(fp);
+    }
+    int bigCores = 0;
+    if (maxKhz > 0) {
+        const long bigThresh = (maxKhz * 85L) / 100L;
+        for (long c = 0; c < ncpu; ++c) {
+            if (freqs[c] >= bigThresh) bigCores++;
+        }
+    }
+    if (bigCores <= 0) bigCores = static_cast<int>(ncpu);
+
+    int vkOk = 0;
+    int vkMajor = 0;
+    int vkMinor = 0;
+    unsigned vkVendor = 0;
+    std::string gpuName;
+
+    if (ensure_vulkan_loader()) {
+        VkApplicationInfo app{};
+        app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+        app.pApplicationName = "IGRUXA_PROBE";
+        app.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+        app.apiVersion = VK_API_VERSION_1_1;
+
+        VkInstanceCreateInfo ici{};
+        ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        ici.pApplicationInfo = &app;
+
+        VkInstance inst = VK_NULL_HANDLE;
+        if (g_vk.vkCreateInstance(&ici, nullptr, &inst) != VK_SUCCESS || inst == VK_NULL_HANDLE) {
+            app.apiVersion = VK_API_VERSION_1_0;
+            if (g_vk.vkCreateInstance(&ici, nullptr, &inst) != VK_SUCCESS) {
+                inst = VK_NULL_HANDLE;
+            }
+        }
+        if (inst != VK_NULL_HANDLE) {
+            auto pDestroyInst = reinterpret_cast<PFN_vkDestroyInstance>(
+                g_vk.vkGetInstanceProcAddr(inst, "vkDestroyInstance")
+            );
+            auto pEnumDevs = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
+                g_vk.vkGetInstanceProcAddr(inst, "vkEnumeratePhysicalDevices")
+            );
+            auto pGetProps = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+                g_vk.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceProperties")
+            );
+            if (pEnumDevs && pGetProps) {
+                uint32_t count = 0;
+                if (pEnumDevs(inst, &count, nullptr) == VK_SUCCESS && count > 0) {
+                    std::vector<VkPhysicalDevice> gpus(count);
+                    if (pEnumDevs(inst, &count, gpus.data()) == VK_SUCCESS && count > 0) {
+                        VkPhysicalDeviceProperties props{};
+                        pGetProps(gpus[0], &props);
+                        vkOk = 1;
+                        vkMajor = static_cast<int>(VK_VERSION_MAJOR(props.apiVersion));
+                        vkMinor = static_cast<int>(VK_VERSION_MINOR(props.apiVersion));
+                        vkVendor = props.vendorID;
+                        gpuName = props.deviceName;
+                        for (char& ch : gpuName) {
+                            if (ch == '|') ch = ' ';
+                        }
+                    }
+                }
+            }
+            if (pDestroyInst) pDestroyInst(inst, nullptr);
+        }
+    }
+
+    char out[512];
+    std::snprintf(
+        out, sizeof(out),
+        "%ld|%d|%ld|%d|%d.%d|%u|%s",
+        ncpu, bigCores, maxKhz / 1000L, vkOk, vkMajor, vkMinor, vkVendor, gpuName.c_str()
+    );
+    return env->NewStringUTF(out);
 }
 #else
 namespace {
@@ -2924,8 +3266,15 @@ void proxy_video_refresh(const void* data, unsigned width, unsigned height, size
             const auto tGl0 = std::chrono::steady_clock::now();
 
             if (g_vk.active) {
-                vk_bridge_present_frame(width, height);
+                const VkPreparedFrame prep = vk_bridge_prepare_frame(width, height);
                 g_state.hostVideo(data, width, height, pitch);
+                if (prep.ready) {
+                    if (prep.isBlank) {
+                        vk_bridge_draw_blank(width, height);
+                    } else {
+                        vk_bridge_draw_quad(prep.texId, prep.useOes, prep.swapRB, prep.copyW, prep.copyH);
+                    }
+                }
             } else {
                 if (!g_perf.rendererCaptured.load(std::memory_order_acquire)) {
                     const GLubyte* r = glGetString(GL_RENDERER);
@@ -2942,6 +3291,7 @@ void proxy_video_refresh(const void* data, unsigned width, unsigned height, size
                 if (g_glGuard.enabled) {
                     GlesGuardContext::restore(midState);
                 } else {
+                    glBindProgramPipeline(0);
                     glBindVertexArray(0);
                     glUseProgram(0);
                     glActiveTexture(GL_TEXTURE0);

@@ -1129,7 +1129,7 @@ class MainActivity : AppCompatActivity() {
         if (::ps2CardMeta.isInitialized) {
             val effPs2Cat = if (ps2Cat > 0) ps2Cat else 37
             val ps2Bios = BiosManager.getPs2Status(this)
-            val rend = RetroHostHelper.shortPs2RendererLabel(RetroHostHelper.getPs2Renderer(this))
+            val rend = RetroHostHelper.shortPs2RendererLabel(RetroHostHelper.getPs2Renderer(this), this)
             val biosTag = if (ps2Bios.hasBios) "BIOS ✓" else "нужен BIOS"
             ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat\n$rend · $biosTag"
         }
@@ -1176,8 +1176,13 @@ class MainActivity : AppCompatActivity() {
             val rend = RetroHostHelper.getPs2Renderer(this)
             val resScale = RetroHostHelper.getPs2ResScale(this)
             val speedMode = RetroHostHelper.getPs2SpeedMode(this)
-            ps2RendererBtn.text = "Видео: ${RetroHostHelper.shortPs2RendererLabel(rend)}"
-            ps2PrefsBtn.text = "PS2: ${RetroHostHelper.shortPs2ResLabel(resScale).substringBefore(' ')} · ${RetroHostHelper.shortPs2SpeedLabel(speedMode)}"
+            ps2RendererBtn.text = "Видео: ${RetroHostHelper.shortPs2RendererLabel(rend, this)}"
+            val resBadge = if (resScale == "auto") {
+                if (RetroHostHelper.resolveEffectivePs2ResScale(this) == "2x") "Авто 2×" else "Авто 1×"
+            } else {
+                RetroHostHelper.shortPs2ResLabel(resScale).substringBefore(' ')
+            }
+            ps2PrefsBtn.text = "PS2: $resBadge · ${RetroHostHelper.shortPs2SpeedLabel(speedMode)}"
             if (::emptyBiosBtn.isInitialized) {
                 val ps2HasBios = BiosManager.getPs2Status(this).hasBios
                 emptyBiosBtn.visibility = if (ps2HasBios) View.GONE else View.VISIBLE
@@ -1437,9 +1442,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPs2RendererDialog() {
         val current = RetroHostHelper.getPs2Renderer(this)
+        val profile = RetroHostHelper.getPs2DeviceProfile(this)
+        val recLabel = RetroHostHelper.shortPs2RendererLabel(profile.recommendedRenderer)
         val options = listOf(
             RetroHostHelper.DarkMenuOption(
-                label = "Vulkan (Рекомендуется · быстрее на GPU)",
+                label = "Авто (Под устройство · реком. $recLabel)",
+                subtitle = "Автоподбор под ${profile.gpuName.ifBlank { "GPU устройства" }} + авто-переключение при сбое",
+                accentHex = UiKit.PS2_CYAN,
+                selected = current == "Auto"
+            ) {
+                RetroHostHelper.setPs2Renderer(this, "Auto")
+                updateShellHeaderAndControllers()
+                updateConsolePickerCounts()
+                Toast.makeText(
+                    this,
+                    "PS2 видео: ${RetroHostHelper.shortPs2RendererLabel("Auto", this)}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            RetroHostHelper.DarkMenuOption(
+                label = "Vulkan (Быстрый на GPU)",
                 subtitle = "Быстрый аппаратный рендер с zero-copy на Adreno / Mali",
                 accentHex = UiKit.PS2_CYAN,
                 selected = current == "Vulkan"
@@ -1476,7 +1498,7 @@ class MainActivity : AppCompatActivity() {
         RetroHostHelper.showDarkActionDialog(
             context = this,
             title = "Видеодвижок PS2 (до запуска)",
-            subtitle = "Выбери движок рендера до старта игры. Если начнутся сбои — можно сменить здесь же.",
+            subtitle = "Профиль: ${RetroHostHelper.formatPs2ProfileSummary(this)}",
             accentHex = UiKit.PS2_CYAN,
             options = options,
             initialFocusIndex = focusIdx
@@ -1490,8 +1512,8 @@ class MainActivity : AppCompatActivity() {
         val curWs = RetroHostHelper.isPs2Widescreen(this)
         val opts = listOf(
             RetroHostHelper.DarkMenuOption(
-                label = "Разрешение: ${RetroHostHelper.shortPs2ResLabel(curRes)}",
-                subtitle = "Нажми, чтобы переключить 1× → 2× (720p) → 4× (1440p)",
+                label = "Разрешение: ${RetroHostHelper.shortPs2ResLabel(curRes, this)}",
+                subtitle = "Нажми: Авто → 1× → 2× (720p) → 4× (1440p)",
                 accentHex = UiKit.PS2_CYAN
             ) {
                 RetroHostHelper.setPs2ResScale(this, RetroHostHelper.nextPs2ResScale(curRes))
@@ -1500,7 +1522,7 @@ class MainActivity : AppCompatActivity() {
             },
             RetroHostHelper.DarkMenuOption(
                 label = "Скорость / Точность: ${RetroHostHelper.shortPs2SpeedLabel(curSpeed)}",
-                subtitle = "Нажми, чтобы переключить Быстрый → Баланс → Точный",
+                subtitle = "Авто (безопасный старт + адаптивный FPS) → Быстрый → Баланс → Точный",
                 accentHex = UiKit.EMERALD
             ) {
                 RetroHostHelper.setPs2SpeedMode(this, RetroHostHelper.nextPs2SpeedMode(curSpeed))
@@ -1530,7 +1552,7 @@ class MainActivity : AppCompatActivity() {
         RetroHostHelper.showDarkActionDialog(
             context = this,
             title = "Настройки PS2 (PCSX2)",
-            subtitle = "Меняй параметры до запуска игры",
+            subtitle = "Профиль: ${RetroHostHelper.formatPs2ProfileSummary(this)}",
             accentHex = UiKit.PS2_CYAN,
             options = opts
         )

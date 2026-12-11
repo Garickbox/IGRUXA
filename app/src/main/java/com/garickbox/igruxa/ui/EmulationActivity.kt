@@ -114,9 +114,9 @@ class EmulationActivity : AppCompatActivity() {
     private var hideTouchWithPad = false
     private var fastForward = false
     private var menuVisible = false
-    private var ps2Renderer = "Vulkan"
-    private var ps2ResScale = "1x (Native)"
-    private var ps2SpeedMode = "fast"
+    private var ps2Renderer = "Auto"
+    private var ps2ResScale = "auto"
+    private var ps2SpeedMode = "auto"
     private var ps2Filter = "Bilinear (PS2)"
     private var ps2Widescreen = false
     private var showPerfHud = false
@@ -127,6 +127,10 @@ class EmulationActivity : AppCompatActivity() {
     private var lastSavedPerfLog = ""
     private var sramSavedThisPause = false
     private var ps2BootConfirmed = false
+    private var ps2BootConfirmedAtMs = 0L
+    private var ps2AutoGovLevel = 0
+    private var ps2AutoLowStreak = 0
+    private var ps2AutoHighStreak = 0
     private var prevPs1TouchMask = 0
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -1055,7 +1059,7 @@ class EmulationActivity : AppCompatActivity() {
             val ps2Row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val rendererBtn = UiKit.makeHardwareButton(
                 this,
-                "Рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer)}",
+                "Рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer, this@EmulationActivity)}",
                 fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD"
             ).apply {
                 tag = "ps2_renderer"
@@ -1064,7 +1068,7 @@ class EmulationActivity : AppCompatActivity() {
                     RetroHostHelper.setPs2Renderer(this@EmulationActivity, ps2Renderer)
                     Toast.makeText(
                         this@EmulationActivity,
-                        "PS2 рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer)} — перезапуск ядра...",
+                        "PS2 рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer, this@EmulationActivity)} — перезапуск ядра...",
                         Toast.LENGTH_SHORT
                     ).show()
                     recreate()
@@ -1072,7 +1076,7 @@ class EmulationActivity : AppCompatActivity() {
             }
             val resBtn = UiKit.makeHardwareButton(
                 this,
-                "Разреш.: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale)}",
+                "Разреш.: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale, this@EmulationActivity)}",
                 fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD"
             ).apply {
                 tag = "ps2_res"
@@ -1081,7 +1085,7 @@ class EmulationActivity : AppCompatActivity() {
                     RetroHostHelper.setPs2ResScale(this@EmulationActivity, ps2ResScale)
                     Toast.makeText(
                         this@EmulationActivity,
-                        "PS2: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale)} — перезапуск ядра...",
+                        "PS2: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale, this@EmulationActivity)} — перезапуск ядра...",
                         Toast.LENGTH_SHORT
                     ).show()
                     recreate()
@@ -1098,16 +1102,19 @@ class EmulationActivity : AppCompatActivity() {
                 this,
                 "Режим: ${RetroHostHelper.shortPs2SpeedLabel(ps2SpeedMode)}",
                 fillHex = when (ps2SpeedMode) {
+                    "auto" -> "#0E2D24"
                     "fast" -> "#2A1F0D"
                     "accurate" -> UiKit.SURFACE_KEY_ALT
                     else -> "#0F2922"
                 },
                 strokeHex = when (ps2SpeedMode) {
+                    "auto" -> UiKit.PS2_CYAN
                     "fast" -> UiKit.AMBER
                     "accurate" -> UiKit.BORDER_SUBTLE
                     else -> UiKit.EMERALD
                 },
                 textHex = when (ps2SpeedMode) {
+                    "auto" -> "#CFFAFE"
                     "fast" -> "#FDE68A"
                     "accurate" -> UiKit.TEXT_MUTED
                     else -> "#A7F3D0"
@@ -1116,8 +1123,23 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "ps2_speed_mode"
                 setOnClickListener {
                     ps2SpeedMode = RetroHostHelper.nextPs2SpeedMode(ps2SpeedMode)
+                    ps2AutoGovLevel = 0
+                    ps2AutoLowStreak = 0
+                    ps2AutoHighStreak = 0
                     RetroHostHelper.setPs2SpeedMode(this@EmulationActivity, ps2SpeedMode)
-                    RetroHostHelper.applyPs2RuntimeOptions(retroView, ps2SpeedMode, ps2Filter, ps2ResScale)
+                    RetroHostHelper.applyPs2RuntimeOptions(
+                        this@EmulationActivity,
+                        retroView,
+                        ps2SpeedMode,
+                        ps2Filter,
+                        ps2ResScale,
+                        ps2AutoGovLevel
+                    )
+                    if (ps2SpeedMode == "auto" && ps2BootConfirmed) {
+                        schedulePs2AutoGov(1500L)
+                    } else {
+                        perfHudHandler.removeCallbacks(ps2AutoGovRunnable)
+                    }
                     rebuildPauseButtons(activeRom, focusTag = "ps2_speed_mode")
                 }
             }
@@ -1130,7 +1152,14 @@ class EmulationActivity : AppCompatActivity() {
                 setOnClickListener {
                     ps2Filter = RetroHostHelper.nextPs2Filter(ps2Filter)
                     RetroHostHelper.setPs2Filter(this@EmulationActivity, ps2Filter)
-                    RetroHostHelper.applyPs2RuntimeOptions(retroView, ps2SpeedMode, ps2Filter, ps2ResScale)
+                    RetroHostHelper.applyPs2RuntimeOptions(
+                        this@EmulationActivity,
+                        retroView,
+                        ps2SpeedMode,
+                        ps2Filter,
+                        ps2ResScale,
+                        ps2AutoGovLevel
+                    )
                     rebuildPauseButtons(activeRom, focusTag = "ps2_filter")
                 }
             }
@@ -1391,6 +1420,15 @@ class EmulationActivity : AppCompatActivity() {
                     if (stats.cpuPinned) {
                         sb.append(" · PIN✓")
                     }
+                    if (sys == ConsoleSystem.PS2 && ps2SpeedMode == "auto") {
+                        val govSuffix = when (ps2AutoGovLevel) {
+                            1 -> " · Адапт -25%"
+                            2 -> " · Адапт -25%+"
+                            3 -> " · Адапт -40%"
+                            else -> " · Адапт"
+                        }
+                        sb.append(govSuffix)
+                    }
                     if (gpu.isNotBlank()) sb.append("\n").append(gpu) else sb.append("\n")
                     sb.append(if (gpu.isNotBlank()) " · " else "").append(bottleneck)
                     perfHudBadge.text = sb.toString()
@@ -1408,10 +1446,57 @@ class EmulationActivity : AppCompatActivity() {
             val stats = UpscaleNativeBridge.getPerfStats()
             if (stats != null && (stats.fps > 0.5f || stats.runHz > 0.5f)) {
                 ps2BootConfirmed = true
+                ps2BootConfirmedAtMs = System.currentTimeMillis()
                 RetroHostHelper.markPs2BootSucceeded(this@EmulationActivity)
+                if (ps2SpeedMode == "auto") {
+                    schedulePs2AutoGov(4000L)
+                }
                 return
             }
             perfHudHandler.postDelayed(this, 400L)
+        }
+    }
+
+    private val ps2AutoGovRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed || rom?.system != ConsoleSystem.PS2 || ps2SpeedMode != "auto" || !ps2BootConfirmed) {
+                return
+            }
+            if (!menuVisible && !isAnyPadInEditMode() && !fastForward &&
+                System.currentTimeMillis() - ps2BootConfirmedAtMs >= 4000L
+            ) {
+                val stats = UpscaleNativeBridge.getPerfStats()
+                if (stats != null && stats.fps > 1f) {
+                    if (stats.fps in 8f..47f && stats.emuAvgMs >= 15.5f) {
+                        ps2AutoLowStreak++
+                        ps2AutoHighStreak = 0
+                        if (ps2AutoLowStreak >= 2 && ps2AutoGovLevel < 3) {
+                            ps2AutoGovLevel++
+                            ps2AutoLowStreak = 0
+                            RetroHostHelper.applyPs2AutoGovernorLevel(retroView, ps2AutoGovLevel)
+                        }
+                    } else if (stats.fps >= 55f && stats.emuAvgMs <= 12.5f) {
+                        ps2AutoHighStreak++
+                        ps2AutoLowStreak = 0
+                        if (ps2AutoHighStreak >= 4 && ps2AutoGovLevel > 0) {
+                            ps2AutoGovLevel--
+                            ps2AutoHighStreak = 0
+                            RetroHostHelper.applyPs2AutoGovernorLevel(retroView, ps2AutoGovLevel)
+                        }
+                    } else {
+                        ps2AutoLowStreak = 0
+                        ps2AutoHighStreak = 0
+                    }
+                }
+            }
+            perfHudHandler.postDelayed(this, 1500L)
+        }
+    }
+
+    private fun schedulePs2AutoGov(delayMs: Long = 1500L) {
+        perfHudHandler.removeCallbacks(ps2AutoGovRunnable)
+        if (!isFinishing && !isDestroyed && rom?.system == ConsoleSystem.PS2 && ps2SpeedMode == "auto" && ps2BootConfirmed) {
+            perfHudHandler.postDelayed(ps2AutoGovRunnable, delayMs)
         }
     }
 
@@ -1425,15 +1510,20 @@ class EmulationActivity : AppCompatActivity() {
         sramSavedThisPause = false
         RetroHostHelper.enableImmersiveFullscreen(this)
         if (showPerfHud || perfLogActive) schedulePerfHudTick()
-        if (rom?.system == ConsoleSystem.PS2 && !ps2BootConfirmed) {
-            perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
-            perfHudHandler.postDelayed(ps2WatchdogRunnable, 400L)
+        if (rom?.system == ConsoleSystem.PS2) {
+            if (!ps2BootConfirmed) {
+                perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
+                perfHudHandler.postDelayed(ps2WatchdogRunnable, 400L)
+            } else if (ps2SpeedMode == "auto") {
+                schedulePs2AutoGov(1500L)
+            }
         }
     }
 
     override fun onPause() {
         perfHudHandler.removeCallbacks(perfHudTickRunnable)
         perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
+        perfHudHandler.removeCallbacks(ps2AutoGovRunnable)
         if (perfLogActive && perfLogLines.size >= 4) {
             finishPerfLogCapture(stoppedEarly = true)
         }
@@ -1447,6 +1537,7 @@ class EmulationActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
+        perfHudHandler.removeCallbacks(ps2AutoGovRunnable)
         displayManager?.unregisterDisplayListener(displayListener)
         detachPresentation()
         val terminateGameProcess = isFinishing && !isChangingConfigurations

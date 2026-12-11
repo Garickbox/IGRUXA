@@ -1246,7 +1246,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                 val ps2RendRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 ps2RendRow.addView(UiKit.makeHardwareButton(
                     this,
-                    "Рендер: ${RetroHostHelper.shortPs2RendererLabel(renderer)}",
+                    "Рендер: ${RetroHostHelper.shortPs2RendererLabel(renderer, this@TvServerActivity)}",
                     fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD", textSizeSp = 10f, padV = 8
                 ).apply {
                     setOnClickListener {
@@ -1254,7 +1254,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                         RetroHostHelper.setPs2Renderer(this@TvServerActivity, next)
                         Toast.makeText(
                             this@TvServerActivity,
-                            "PS2 рендер: ${RetroHostHelper.shortPs2RendererLabel(next)} (перезапуск на ТВ)",
+                            "PS2 рендер: ${RetroHostHelper.shortPs2RendererLabel(next, this@TvServerActivity)} (перезапуск на ТВ)",
                             Toast.LENGTH_SHORT
                         ).show()
                         host?.reloadCurrentGame()
@@ -1263,7 +1263,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
                 ps2RendRow.addView(UiKit.makeHardwareButton(
                     this,
-                    "Разреш.: ${RetroHostHelper.shortPs2ResLabel(resScale)}",
+                    "Разреш.: ${RetroHostHelper.shortPs2ResLabel(resScale, this@TvServerActivity)}",
                     fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD", textSizeSp = 10f, padV = 8
                 ).apply {
                     setOnClickListener {
@@ -1271,7 +1271,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                         RetroHostHelper.setPs2ResScale(this@TvServerActivity, next)
                         Toast.makeText(
                             this@TvServerActivity,
-                            "PS2: ${RetroHostHelper.shortPs2ResLabel(next)} (перезапуск на ТВ)",
+                            "PS2: ${RetroHostHelper.shortPs2ResLabel(next, this@TvServerActivity)} (перезапуск на ТВ)",
                             Toast.LENGTH_SHORT
                         ).show()
                         host?.reloadCurrentGame()
@@ -1691,14 +1691,17 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
 
     private fun showInTreePs2RendererModal() {
         val current = RetroHostHelper.getPs2Renderer(this)
+        val profile = RetroHostHelper.getPs2DeviceProfile(this)
+        val recLabel = RetroHostHelper.shortPs2RendererLabel(profile.recommendedRenderer)
         val gap = UiKit.dp(this, 6)
         openInTreeModal(
             title = "Видеодвижок PS2 (до запуска)",
-            subtitle = "Если какой-то режим вылетает в игре — переключи здесь заранее",
+            subtitle = "Профиль: ${RetroHostHelper.formatPs2ProfileSummary(this)}",
             accentHex = UiKit.PS2_CYAN
         ) { col ->
             val items = listOf(
-                Triple("Vulkan", "Vulkan (Быстрый · рекомендуется)", UiKit.PS2_CYAN),
+                Triple("Auto", "Авто (Реком. $recLabel · под устройство)", UiKit.PS2_CYAN),
+                Triple("Vulkan", "Vulkan (Быстрый на GPU)", UiKit.PS2_CYAN),
                 Triple("OpenGL", "OpenGL (Стабильный аппаратный)", UiKit.EMERALD),
                 Triple("Software (SW)", "Software (Безопасный CPU)", UiKit.AMBER)
             )
@@ -1721,7 +1724,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
                         closeInTreeModal()
                         Toast.makeText(
                             this@TvServerActivity,
-                            "PS2 видео: ${RetroHostHelper.shortPs2RendererLabel(value)}",
+                            "PS2 видео: ${RetroHostHelper.shortPs2RendererLabel(value, this@TvServerActivity)}",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -1743,11 +1746,11 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         val curWs = RetroHostHelper.isPs2Widescreen(this)
         openInTreeModal(
             title = "Настройки PS2 (PCSX2)",
-            subtitle = "Меняй параметры до запуска на ТВ",
+            subtitle = "Профиль: ${RetroHostHelper.formatPs2ProfileSummary(this)}",
             accentHex = UiKit.PS2_CYAN
         ) { col ->
             val b0 = UiKit.makeHardwareButton(
-                this, "Разрешение: ${RetroHostHelper.shortPs2ResLabel(curRes)}",
+                this, "Разрешение: ${RetroHostHelper.shortPs2ResLabel(curRes, this)}",
                 fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD", textSizeSp = 12f, padV = 9
             ).apply {
                 setOnClickListener {
@@ -2768,7 +2771,7 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
         if (::ps2CardMeta.isInitialized) {
             val effPs2Cat = if (ps2Cat > 0) ps2Cat else 37
             val ps2Bios = BiosManager.getPs2Status(this)
-            val rend = RetroHostHelper.shortPs2RendererLabel(RetroHostHelper.getPs2Renderer(this))
+            val rend = RetroHostHelper.shortPs2RendererLabel(RetroHostHelper.getPs2Renderer(this), this)
             val biosTag = if (ps2Bios.hasBios) "BIOS ✓" else "нужен BIOS"
             ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat · $rend · $biosTag"
         }
@@ -2816,8 +2819,13 @@ class TvServerActivity : AppCompatActivity(), MirrorRemoteHostListener {
             val rend = RetroHostHelper.getPs2Renderer(this)
             val resScale = RetroHostHelper.getPs2ResScale(this)
             val speedMode = RetroHostHelper.getPs2SpeedMode(this)
-            ps2RendererBtn.text = "Видео: ${RetroHostHelper.shortPs2RendererLabel(rend)}"
-            ps2PrefsBtn.text = "PS2: ${RetroHostHelper.shortPs2ResLabel(resScale).substringBefore(' ')} · ${RetroHostHelper.shortPs2SpeedLabel(speedMode)}"
+            ps2RendererBtn.text = "Видео: ${RetroHostHelper.shortPs2RendererLabel(rend, this)}"
+            val resBadge = if (resScale == "auto") {
+                if (RetroHostHelper.resolveEffectivePs2ResScale(this) == "2x") "Авто 2×" else "Авто 1×"
+            } else {
+                RetroHostHelper.shortPs2ResLabel(resScale).substringBefore(' ')
+            }
+            ps2PrefsBtn.text = "PS2: $resBadge · ${RetroHostHelper.shortPs2SpeedLabel(speedMode)}"
             if (::emptyBiosBtn.isInitialized) {
                 val ps2HasBios = BiosManager.getPs2Status(this).hasBios
                 emptyBiosBtn.visibility = if (ps2HasBios) View.GONE else View.VISIBLE
