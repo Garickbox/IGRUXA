@@ -24,7 +24,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -95,7 +94,7 @@ class EmulationActivity : AppCompatActivity() {
     private lateinit var pauseQuickContainer: LinearLayout
     private lateinit var pauseAdvancedContainer: LinearLayout
     private lateinit var pauseExitContainer: LinearLayout
-    private lateinit var pauseAdvancedToggle: Button
+    private lateinit var pauseAdvancedToggle: TextView
     private var pauseAdvancedExpanded = false
     private lateinit var pauseTitleText: TextView
     private lateinit var pauseSubtitleText: TextView

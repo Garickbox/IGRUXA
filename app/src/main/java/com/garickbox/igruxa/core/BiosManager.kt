@@ -24,28 +24,6 @@ data class BiosStatus(
     }
 }
 
-data class Ps2BiosStatus(
-    val hasBios: Boolean,
-    val files: List<String>,
-    val lastAutoMessage: String? = null
-) {
-    fun shortLabel(): String = if (hasBios) {
-        "PS2 BIOS ✓ (${files.firstOrNull() ?: "OK"})"
-    } else {
-        "PS2 BIOS не установлен"
-    }
-
-    fun compactLabel(): String = if (hasBios) {
-        "BIOS: ✓ OK"
-    } else {
-        "BIOS: Выбрать!"
-    }
-}
-
-data class AnyBiosInstallResult(
-    val message: String,
-    val system: ConsoleSystem
-)
 
 data class BiosValidation(
     val canonicalName: String,
@@ -56,7 +34,6 @@ data class BiosValidation(
 
 object BiosManager {
     private const val PREFS = "igruxa_ps1_bios_prefs"
-    private const val PREFS_PS2 = "igruxa_ps2_bios_prefs"
     private const val KEY_PREFER_HLE = "prefer_hle"
     private const val KEY_LAST_MSG = "last_msg"
     private const val KEY_CUSTOM_BIOS_URL = "custom_bios_url"
@@ -81,8 +58,6 @@ object BiosManager {
 
     fun getSystemDir(context: Context): File = File(context.filesDir, "system").apply { mkdirs() }
 
-    fun getPs2BiosDir(context: Context): File =
-        File(File(getSystemDir(context), "pcsx2"), "bios").apply { mkdirs() }
 
     fun getPreferHle(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PREFER_HLE, false)
@@ -97,28 +72,14 @@ object BiosManager {
             .getString(KEY_CUSTOM_BIOS_URL, "")
             .orEmpty()
 
-    fun getPs2CustomBiosUrl(context: Context): String =
-        context.getSharedPreferences(PREFS_PS2, Context.MODE_PRIVATE)
-            .getString(KEY_CUSTOM_BIOS_URL, "")
-            .orEmpty()
 
     private fun setCustomBiosUrl(context: Context, url: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_CUSTOM_BIOS_URL, url).apply()
     }
 
-    private fun setPs2CustomBiosUrl(context: Context, url: String) {
-        context.getSharedPreferences(PREFS_PS2, Context.MODE_PRIVATE)
-            .edit().putString(KEY_CUSTOM_BIOS_URL, url).apply()
-    }
-
     private fun setLastMessage(context: Context, msg: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_LAST_MSG, msg).apply()
-    }
-
-    private fun setPs2LastMessage(context: Context, msg: String) {
-        context.getSharedPreferences(PREFS_PS2, Context.MODE_PRIVATE)
             .edit().putString(KEY_LAST_MSG, msg).apply()
     }
 
@@ -133,30 +94,6 @@ object BiosManager {
         return BiosStatus(
             hasRealBios = present.isNotEmpty(),
             preferHle = getPreferHle(context),
-            files = present,
-            lastAutoMessage = msg
-        )
-    }
-
-    fun getPs2Status(context: Context): Ps2BiosStatus {
-        val dir = getPs2BiosDir(context)
-        val present = dir.listFiles()
-            ?.filter { f ->
-                f.isFile &&
-                    f.length() in (4L * 1024L * 1024L)..(8L * 1024L * 1024L) &&
-                    !f.name.lowercase().endsWith(".mec") &&
-                    !f.name.lowercase().endsWith(".nvm") &&
-                    runCatching {
-                        val b = f.readBytes()
-                        looksLikePs2Bios(b)
-                    }.getOrDefault(false)
-            }
-            ?.map { it.name }
-            ?.sorted()
-            .orEmpty()
-        val msg = context.getSharedPreferences(PREFS_PS2, Context.MODE_PRIVATE).getString(KEY_LAST_MSG, null)
-        return Ps2BiosStatus(
-            hasBios = present.isNotEmpty(),
             files = present,
             lastAutoMessage = msg
         )
