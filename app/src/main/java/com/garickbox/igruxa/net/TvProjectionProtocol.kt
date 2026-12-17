@@ -102,6 +102,7 @@ object TvProjectionProtocol {
     const val TCP_CONTROL_PORT = 7855
     const val UDP_INPUT_PORT = 7856
     const val UDP_REVERSE_INPUT_PORT = 7857
+    const val UDP_VIDEO_PORT = 7858
     const val REVERSE_UDP_MAGIC_0: Byte = 0x49 // 'I'
     const val REVERSE_UDP_MAGIC_1: Byte = 0x52 // 'R'
 
@@ -109,7 +110,7 @@ object TvProjectionProtocol {
     private const val MAGIC_PING = 0x49475049 // "IGPI"
     const val MAGIC_MIRROR = 0x49474D52 // "IGMR"
 
-    // Phone -> TV stream packets
+    // Phone -> TV stream packets (TCP control / UDP video)
     const val PKT_VIDEO_CONFIG: Byte = 1
     const val PKT_VIDEO_FRAME: Byte = 2
     const val PKT_AUDIO_PCM: Byte = 3
@@ -117,6 +118,13 @@ object TvProjectionProtocol {
     const val PKT_STATE_INFO: Byte = 5
     const val PKT_AUDIO_ADPCM: Byte = 6
     const val PKT_PING: Byte = 7
+
+    // UDP video packet header: MAGIC_UDP_VIDEO (2) + seq (4 LE) + flags (4 LE) + ptsUs (8 LE) + len (4 LE) + payload
+    const val MAGIC_UDP_VIDEO_0: Byte = 0x49 // 'I'
+    const val MAGIC_UDP_VIDEO_1: Byte = 0x56 // 'V'
+    const val UDP_VIDEO_HEADER_SIZE = 22
+    const val UDP_VIDEO_MAX_PAYLOAD = 1400
+    const val UDP_VIDEO_JITTER_FRAMES = 3
 
     // TV -> Phone reverse control commands over the mirror TCP connection
     const val CMD_CYCLE_SHADER: Byte = 11

@@ -65,6 +65,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -239,6 +240,18 @@ class ConsoleMirrorHostService : Service() {
     @Volatile
     private var reverseUdpSocket: DatagramSocket? = null
     private var reverseUdpThread: Thread? = null
+
+    // UDP video (phone -> TV), replaces TCP head-of-line blocking for media
+    @Volatile
+    private var videoUdpSocket: DatagramSocket? = null
+    @Volatile
+    private var tvVideoAddr: InetSocketAddress? = null
+    private val videoSeqCounter = AtomicInteger(0)
+    private val videoUdpQueue = ConcurrentLinkedQueue<VideoUdpFrame>()
+    private val videoUdpSignal = Object()
+    private var videoUdpThread: Thread? = null
+
+    private data class VideoUdpFrame(val seq: Int, val flags: Int, val ptsUs: Long, val data: ByteArray)
 
     // Menu mirror quad state (GLThread-owned GL resources + synchronized staging Bitmap)
     private val menuBitmapLock = Any()
@@ -464,6 +477,7 @@ class ConsoleMirrorHostService : Service() {
                 socket = sock
                 inStream = inp
                 outStream = out
+                tvVideoAddr = InetSocketAddress(sock.inetAddress, TvProjectionProtocol.UDP_VIDEO_PORT)
 
                 _status.value = _status.value.copy(
                     running = true,
@@ -481,6 +495,7 @@ class ConsoleMirrorHostService : Service() {
                 startEncoderDrainThread(myEpoch)
                 startReverseCommandThread()
                 startReverseUdpInputThread()
+                startVideoUdpSender(myEpoch)
                 if (audioReady) {
                     startAudioStreamThread()
                 }
@@ -523,14 +538,12 @@ class ConsoleMirrorHostService : Service() {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 3)
-                        runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
-                        if (prof.noBFramesAndLowLat && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
-                        }
-                        if (prof.lowLatOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
-                        }
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                    runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
+                    // Encoder-only low-latency: desired latency in frames (KEY_LATENCY),
+                    // NOT KEY_LOW_LATENCY which is decoder-only.
+                    runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
                     }
                     enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                     enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -635,6 +648,56 @@ class ConsoleMirrorHostService : Service() {
             isDaemon = true
             start()
         }
+    }
+
+    private fun startVideoUdpSender(myEpoch: Long) {
+        val thread = Thread {
+            var sock: DatagramSocket? = null
+            try {
+                val addr = tvVideoAddr ?: return@Thread
+                sock = DatagramSocket(null).apply { reuseAddress = true }
+                val buf = ByteArray(TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE + TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD)
+                while (streaming.get() && myEpoch == sessionEpoch.get()) {
+                    val frame = videoUdpQueue.poll()
+                    if (frame == null) {
+                        synchronized(videoUdpSignal) {
+                            if (videoUdpQueue.isEmpty() && streaming.get() && myEpoch == sessionEpoch.get()) {
+                                videoUdpSignal.wait(200L)
+                            }
+                        }
+                        continue
+                    }
+                    val total = frame.data.size
+                    val fragCount = maxOf(1, (total + TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD - 1) / TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD)
+                    for (i in 0 until fragCount) {
+                        val off = i * TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD
+                        val len = minOf(TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD, total - off)
+                        val bb = ByteBuffer.wrap(buf, 0, TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE + len)
+                            .order(ByteOrder.LITTLE_ENDIAN)
+                        bb.put(TvProjectionProtocol.MAGIC_UDP_VIDEO_0)
+                        bb.put(TvProjectionProtocol.MAGIC_UDP_VIDEO_1)
+                        bb.putInt(frame.seq)
+                        bb.putInt(frame.flags)
+                        bb.putLong(frame.ptsUs)
+                        bb.putInt(total)
+                        bb.putInt(i)
+                        bb.putInt(fragCount)
+                        frame.data.copyInto(buf, TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE, off, off + len)
+                        sock.send(DatagramPacket(buf, TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE + len, addr))
+                    }
+                    pendingVideoBytes.updateAndGet { (it - frame.data.size).coerceAtLeast(0) }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { sock?.close() }
+            }
+        }.apply {
+            name = "IgruxaMirrorUdpVideo"
+            isDaemon = true
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+        videoUdpThread = thread
     }
 
     private fun startSenderThread(myEpoch: Long) {
@@ -1028,6 +1091,9 @@ class ConsoleMirrorHostService : Service() {
                 return
             }
             pendingVideoBytes.addAndGet(length)
+            videoUdpQueue.offer(VideoUdpFrame(videoSeqCounter.getAndIncrement(), flags, ptsUs, data))
+            synchronized(videoUdpSignal) { videoUdpSignal.notify() }
+            return
         }
         txQueue.offer(OutboundPacket(type, flags, ptsUs, data, length))
         synchronized(senderSignal) {

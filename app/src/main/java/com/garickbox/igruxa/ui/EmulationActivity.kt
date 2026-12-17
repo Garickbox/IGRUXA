@@ -23,6 +23,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -90,7 +92,11 @@ class EmulationActivity : AppCompatActivity() {
     private lateinit var editSelectedText: TextView
     private lateinit var editAlphaBtn: TextView
     private lateinit var pauseOverlay: FrameLayout
-    private lateinit var pauseButtonsContainer: LinearLayout
+    private lateinit var pauseQuickContainer: LinearLayout
+    private lateinit var pauseAdvancedContainer: LinearLayout
+    private lateinit var pauseExitContainer: LinearLayout
+    private lateinit var pauseAdvancedToggle: Button
+    private var pauseAdvancedExpanded = false
     private lateinit var pauseTitleText: TextView
     private lateinit var pauseSubtitleText: TextView
 
@@ -757,7 +763,26 @@ class EmulationActivity : AppCompatActivity() {
         panel.addView(pauseTitleText)
         panel.addView(pauseSubtitleText)
 
-        pauseButtonsContainer = LinearLayout(this).apply {
+        pauseQuickContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusable = false
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        pauseAdvancedToggle = UiKit.makeHardwareButton(this, "Дополнительно").apply {
+            tag = "pause_adv_toggle"
+            setOnClickListener {
+                pauseAdvancedExpanded = !pauseAdvancedExpanded
+                pauseAdvancedContainer.visibility = if (pauseAdvancedExpanded) View.VISIBLE else View.GONE
+                text = if (pauseAdvancedExpanded) "Скрыть дополнительно" else "Дополнительно"
+            }
+        }
+        pauseAdvancedContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            isFocusable = false
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        pauseExitContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             isFocusable = false
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -765,7 +790,16 @@ class EmulationActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply {
             isFocusable = false
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-            addView(pauseButtonsContainer)
+            addView(pauseQuickContainer)
+            addView(
+                pauseAdvancedToggle,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = UiKit.dp(this@EmulationActivity, 7) }
+            )
+            addView(pauseAdvancedContainer)
+            addView(pauseExitContainer)
         }
         panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -838,17 +872,16 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     private fun rebuildPauseButtons(activeRom: RomEntry, focusTag: String? = null) {
-        pauseButtonsContainer.removeAllViews()
+        pauseQuickContainer.removeAllViews()
+        pauseAdvancedContainer.removeAllViews()
+        pauseExitContainer.removeAllViews()
         val gap = UiKit.dp(this, 7)
 
-        val resumeBtn = UiKit.makeHardwareButton(
-            this, "Продолжить игру",
-            fillHex = "#133528", strokeHex = UiKit.EMERALD, textHex = "#D1FAE5"
-        ).apply {
+        val resumeBtn = UiKit.makeHardwareButton(this, "Продолжить").apply {
             tag = "resume"
             setOnClickListener { hidePauseMenu() }
         }
-        pauseButtonsContainer.addView(resumeBtn, LinearLayout.LayoutParams(
+        pauseQuickContainer.addView(resumeBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
@@ -863,11 +896,11 @@ class EmulationActivity : AppCompatActivity() {
         }
         slRow.addView(saveBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         slRow.addView(loadBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = gap })
-        pauseButtonsContainer.addView(slRow, LinearLayout.LayoutParams(
+        pauseQuickContainer.addView(slRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        // Port 1 & Controller setup right inside pause menu
+        // Port 1 & Controller setup
         val portMode = HardwareControllerConfig.getPort1Priority(this)
         val portBtn = UiKit.makeHardwareButton(
             this, portMode.shortLabel + " (Настроить)",
@@ -881,7 +914,7 @@ class EmulationActivity : AppCompatActivity() {
                 }
             }
         }
-        pauseButtonsContainer.addView(portBtn, LinearLayout.LayoutParams(
+        pauseQuickContainer.addView(portBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
@@ -894,48 +927,13 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "edit"
                 setOnClickListener { startEditMode() }
             }
-            val hideTouchBtn = UiKit.makeHardwareButton(
-                this,
-                if (hideTouchWithPad) "Сенсор: Скрыт" else "Сенсор: Показан"
-            ).apply {
-                tag = "hide_touch"
-                setOnClickListener {
-                    toggleHideTouchWithPad()
-                    rebuildPauseButtons(activeRom, focusTag = "hide_touch")
-                }
-            }
             ctrlRow.addView(editBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            ctrlRow.addView(hideTouchBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = gap })
-            pauseButtonsContainer.addView(ctrlRow, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = gap })
-
-            val alphaAndVibRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val alphaBtn = UiKit.makeHardwareButton(
-                this, "Прозрачность: ${(padAlpha * 100).roundToInt()}%",
-                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE"
-            ).apply {
-                tag = "pad_alpha"
-                setOnClickListener {
-                    cyclePadAlpha()
-                    rebuildPauseButtons(activeRom, focusTag = "pad_alpha")
-                }
-            }
-            val vibBtn = UiKit.makeHardwareButton(this, "Вибро: ${hapticsLabel(hapticsLevel)}").apply {
-                tag = "haptics"
-                setOnClickListener {
-                    cycleHaptics()
-                    rebuildPauseButtons(activeRom, focusTag = "haptics")
-                }
-            }
-            alphaAndVibRow.addView(alphaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
-            alphaAndVibRow.addView(vibBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = gap })
-            pauseButtonsContainer.addView(alphaAndVibRow, LinearLayout.LayoutParams(
+            pauseQuickContainer.addView(ctrlRow, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = gap })
         }
 
-        // Filter & Aspect / Daisy trigger
+        // Filter & Aspect
         val useTvDisp = isTvDevice || tvPresentation != null
         val activeShader = if (useTvDisp) tvShaderPreset else shaderPreset
         val activeAspect = if (useTvDisp) tvAspectMode else aspectMode
@@ -967,26 +965,63 @@ class EmulationActivity : AppCompatActivity() {
         }
         dispRow.addView(shaderBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f))
         dispRow.addView(aspectBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = gap })
-        pauseButtonsContainer.addView(dispRow, LinearLayout.LayoutParams(
+        pauseQuickContainer.addView(dispRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
 
-        val daisyBtn = UiKit.makeHardwareButton(
-            this, "Открыть «Ромашку» (OK · Фильтр / Соотношение)",
-            fillHex = "#241D10", strokeHex = UiKit.AMBER, textHex = "#FDE68A"
-        ).apply {
-            tag = "daisy"
-            setOnClickListener {
-                hidePauseMenu()
-                toggleDaisyMenu()
-            }
-        }
-        pauseButtonsContainer.addView(daisyBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = gap })
-
-        val miscRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         if (!isTvDevice) {
+            val alphaAndVibRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val alphaBtn = UiKit.makeHardwareButton(
+                this, "Прозрачность: ${(padAlpha * 100).roundToInt()}%",
+                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE"
+            ).apply {
+                tag = "pad_alpha"
+                setOnClickListener {
+                    cyclePadAlpha()
+                    rebuildPauseButtons(activeRom, focusTag = "pad_alpha")
+                }
+            }
+            val vibBtn = UiKit.makeHardwareButton(this, "Вибро: ${hapticsLabel(hapticsLevel)}").apply {
+                tag = "haptics"
+                setOnClickListener {
+                    cycleHaptics()
+                    rebuildPauseButtons(activeRom, focusTag = "haptics")
+                }
+            }
+            alphaAndVibRow.addView(alphaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f))
+            alphaAndVibRow.addView(vibBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = gap })
+            pauseAdvancedContainer.addView(alphaAndVibRow, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
+
+            val hideTouchBtn = UiKit.makeHardwareButton(
+                this,
+                if (hideTouchWithPad) "Сенсор: Скрыт" else "Сенсор: Показан"
+            ).apply {
+                tag = "hide_touch"
+                setOnClickListener {
+                    toggleHideTouchWithPad()
+                    rebuildPauseButtons(activeRom, focusTag = "hide_touch")
+                }
+            }
+            pauseAdvancedContainer.addView(hideTouchBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
+
+            val daisyBtn = UiKit.makeHardwareButton(
+                this, "Открыть «Ромашку» (OK · Фильтр / Соотношение)",
+                fillHex = "#241D10", strokeHex = UiKit.AMBER, textHex = "#FDE68A"
+            ).apply {
+                tag = "daisy"
+                setOnClickListener {
+                    hidePauseMenu()
+                    toggleDaisyMenu()
+                }
+            }
+            pauseAdvancedContainer.addView(daisyBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
+
             val orientBtn = UiKit.makeHardwareButton(
                 this, if (lockLandscape) "Ориентация: Альбом" else "Ориентация: Авто"
             ).apply {
@@ -996,8 +1031,12 @@ class EmulationActivity : AppCompatActivity() {
                     rebuildPauseButtons(activeRom, focusTag = "orient")
                 }
             }
-            miscRow.addView(orientBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            pauseAdvancedContainer.addView(orientBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = gap })
         }
+
+        val miscRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val speedBtn = UiKit.makeHardwareButton(
             this, "Скорость: ${if (fastForward) "2x" else "1x"}"
         ).apply {
@@ -1051,194 +1090,9 @@ class EmulationActivity : AppCompatActivity() {
             }
         }
         miscRow.addView(hudBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply { marginStart = gap })
-        pauseButtonsContainer.addView(miscRow, LinearLayout.LayoutParams(
+        pauseQuickContainer.addView(miscRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = gap })
-
-        if (activeRom.system == ConsoleSystem.PS2) {
-            val ps2Row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val rendererBtn = UiKit.makeHardwareButton(
-                this,
-                "Рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer, this@EmulationActivity)}",
-                fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD"
-            ).apply {
-                tag = "ps2_renderer"
-                setOnClickListener {
-                    ps2Renderer = RetroHostHelper.nextPs2Renderer(ps2Renderer)
-                    RetroHostHelper.setPs2Renderer(this@EmulationActivity, ps2Renderer)
-                    Toast.makeText(
-                        this@EmulationActivity,
-                        "PS2 рендер: ${RetroHostHelper.shortPs2RendererLabel(ps2Renderer, this@EmulationActivity)} — перезапуск ядра...",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    recreate()
-                }
-            }
-            val resBtn = UiKit.makeHardwareButton(
-                this,
-                "Разреш.: ${RetroHostHelper.shortPs2ResLabel(ps2ResScale, this@EmulationActivity)}",
-                fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD"
-            ).apply {
-                tag = "ps2_res"
-                setOnClickListener {
-                    var chosenFlag = false
-                    RetroHostHelper.showPs2ResPickerDialog(
-                        context = this@EmulationActivity,
-                        current = ps2ResScale,
-                        onChosen = { chosen ->
-                            chosenFlag = true
-                            if (chosen != RetroHostHelper.normalizePs2ResScale(ps2ResScale)) {
-                                ps2ResScale = chosen
-                                RetroHostHelper.setPs2ResScale(this@EmulationActivity, chosen)
-                                Toast.makeText(
-                                    this@EmulationActivity,
-                                    "PS2: ${RetroHostHelper.shortPs2ResLabel(chosen, this@EmulationActivity)} — перезапуск ядра...",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                recreate()
-                            } else {
-                                rebuildPauseButtons(activeRom, focusTag = "ps2_res")
-                                RetroHostHelper.enableImmersiveFullscreen(this@EmulationActivity)
-                            }
-                        },
-                        onDismiss = {
-                            if (!chosenFlag) {
-                                RetroHostHelper.enableImmersiveFullscreen(this@EmulationActivity)
-                            }
-                        }
-                    )
-                }
-            }
-            ps2Row1.addView(rendererBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f))
-            ps2Row1.addView(resBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply { marginStart = gap })
-            pauseButtonsContainer.addView(ps2Row1, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = gap })
-
-            val ps2Row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val speedModeBtn = UiKit.makeHardwareButton(
-                this,
-                "Режим: ${RetroHostHelper.shortPs2SpeedLabel(ps2SpeedMode)}",
-                fillHex = when (ps2SpeedMode) {
-                    "auto" -> "#0E2D24"
-                    "fast" -> "#2A1F0D"
-                    "accurate" -> UiKit.SURFACE_KEY_ALT
-                    else -> "#0F2922"
-                },
-                strokeHex = when (ps2SpeedMode) {
-                    "auto" -> UiKit.PS2_CYAN
-                    "fast" -> UiKit.AMBER
-                    "accurate" -> UiKit.BORDER_SUBTLE
-                    else -> UiKit.EMERALD
-                },
-                textHex = when (ps2SpeedMode) {
-                    "auto" -> "#CFFAFE"
-                    "fast" -> "#FDE68A"
-                    "accurate" -> UiKit.TEXT_MUTED
-                    else -> "#A7F3D0"
-                }
-            ).apply {
-                tag = "ps2_speed_mode"
-                setOnClickListener {
-                    ps2SpeedMode = RetroHostHelper.nextPs2SpeedMode(ps2SpeedMode)
-                    ps2AutoGovLevel = 0
-                    ps2AutoLowStreak = 0
-                    ps2AutoHighStreak = 0
-                    RetroHostHelper.setPs2SpeedMode(this@EmulationActivity, ps2SpeedMode)
-                    RetroHostHelper.applyPs2RuntimeOptions(
-                        this@EmulationActivity,
-                        retroView,
-                        ps2SpeedMode,
-                        ps2Filter,
-                        ps2ResScale,
-                        ps2AutoGovLevel
-                    )
-                    if (ps2SpeedMode == "auto" && ps2BootConfirmed) {
-                        schedulePs2AutoGov(1500L)
-                    } else {
-                        perfHudHandler.removeCallbacks(ps2AutoGovRunnable)
-                    }
-                    rebuildPauseButtons(activeRom, focusTag = "ps2_speed_mode")
-                }
-            }
-            val filterBtn = UiKit.makeHardwareButton(
-                this,
-                "Текстуры: ${RetroHostHelper.shortPs2FilterLabel(ps2Filter)}",
-                fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN
-            ).apply {
-                tag = "ps2_filter"
-                setOnClickListener {
-                    ps2Filter = RetroHostHelper.nextPs2Filter(ps2Filter)
-                    RetroHostHelper.setPs2Filter(this@EmulationActivity, ps2Filter)
-                    RetroHostHelper.applyPs2RuntimeOptions(
-                        this@EmulationActivity,
-                        retroView,
-                        ps2SpeedMode,
-                        ps2Filter,
-                        ps2ResScale,
-                        ps2AutoGovLevel
-                    )
-                    rebuildPauseButtons(activeRom, focusTag = "ps2_filter")
-                }
-            }
-            val wsBtn = UiKit.makeHardwareButton(
-                this,
-                if (ps2Widescreen) "16:9: Вкл" else "16:9: Выкл",
-                fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN
-            ).apply {
-                tag = "ps2_ws"
-                setOnClickListener {
-                    ps2Widescreen = !ps2Widescreen
-                    RetroHostHelper.setPs2Widescreen(this@EmulationActivity, ps2Widescreen)
-                    Toast.makeText(this@EmulationActivity, "PS2 16:9: перезапуск ядра...", Toast.LENGTH_SHORT).show()
-                    recreate()
-                }
-            }
-            val logBtn = UiKit.makeHardwareButton(
-                this,
-                if (perfLogActive) "Стоп (${(perfLogTicksLeft + 1) / 2}с)" else "Лог 15с",
-                fillHex = if (perfLogActive) "#3A171C" else "#162033",
-                strokeHex = if (perfLogActive) "#F87171" else UiKit.PS2_CYAN,
-                textHex = if (perfLogActive) "#FECACA" else "#E0F2FE"
-            ).apply {
-                tag = "ps2_log"
-                setOnClickListener {
-                    if (perfLogActive) {
-                        finishPerfLogCapture(stoppedEarly = true)
-                        rebuildPauseButtons(activeRom, focusTag = "ps2_log")
-                    } else {
-                        startPerfLogCapture(activeRom)
-                        hidePauseMenu()
-                    }
-                }
-            }
-            ps2Row2.addView(speedModeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f))
-            ps2Row2.addView(filterBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f).apply { marginStart = gap })
-            ps2Row2.addView(wsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.78f).apply { marginStart = gap })
-            pauseButtonsContainer.addView(ps2Row2, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = gap })
-
-            val ps2DiagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            ps2DiagRow.addView(logBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (lastSavedPerfLog.isNotBlank() && !perfLogActive) {
-                val copyLogBtn = UiKit.makeHardwareButton(
-                    this,
-                    "Копир.",
-                    fillHex = "#132924", strokeHex = UiKit.EMERALD, textHex = "#A7F3D0"
-                ).apply {
-                    tag = "ps2_copy_log"
-                    setOnClickListener {
-                        copyTextToClipboard("igruxa_ps2_perf", lastSavedPerfLog)
-                        Toast.makeText(this@EmulationActivity, "Лог скопирован в буфер", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                ps2DiagRow.addView(copyLogBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f).apply { marginStart = gap })
-            }
-            pauseButtonsContainer.addView(ps2DiagRow, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = gap })
-        }
 
         if (activeRom.system == ConsoleSystem.PS1 && activeRom.discCount > 1) {
             val discBtn = UiKit.makeHardwareButton(
@@ -1248,7 +1102,7 @@ class EmulationActivity : AppCompatActivity() {
                 tag = "disc"
                 setOnClickListener { showDiscPicker(activeRom) }
             }
-            pauseButtonsContainer.addView(discBtn, LinearLayout.LayoutParams(
+            pauseAdvancedContainer.addView(discBtn, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = gap })
         }
@@ -1270,11 +1124,16 @@ class EmulationActivity : AppCompatActivity() {
         }
         exitRow.addView(resetBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         exitRow.addView(exitBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginStart = gap })
-        pauseButtonsContainer.addView(exitRow)
+        pauseExitContainer.addView(exitRow)
+
+        pauseAdvancedToggle.text = if (pauseAdvancedExpanded) "Скрыть дополнительно" else "Дополнительно"
+        pauseAdvancedContainer.visibility = if (pauseAdvancedExpanded) View.VISIBLE else View.GONE
 
         if (focusTag != null) {
-            val focusTarget = pauseButtonsContainer.findViewWithTag<View>(focusTag) ?: resumeBtn
-            focusTarget.post { focusTarget.requestFocus() }
+            val focusTarget = pauseQuickContainer.findViewWithTag<View>(focusTag)
+                ?: if (pauseAdvancedExpanded) pauseAdvancedContainer.findViewWithTag<View>(focusTag) else null
+            val target = focusTarget ?: resumeBtn
+            target.post { target.requestFocus() }
         }
     }
 

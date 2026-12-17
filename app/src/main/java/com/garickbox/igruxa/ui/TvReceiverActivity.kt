@@ -44,7 +44,9 @@ import java.io.Closeable
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -52,6 +54,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 /**
@@ -570,6 +573,7 @@ class TvReceiverActivity : AppCompatActivity() {
         }
 
         var decoder: MediaCodec? = null
+        val decoderRef = AtomicReference<MediaCodec?>(null)
         var decoderStarted = false
         var audioTrack: AudioTrack? = null
         var drainThread: Thread? = null
@@ -624,12 +628,10 @@ class TvReceiverActivity : AppCompatActivity() {
                     if (withPriority) {
                         runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
                     }
-                    if (withLatencyKey && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
-                    }
                     if (withLowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
                     }
+                    // KEY_LATENCY is encoder-only; it has no effect on a decoder.
                 }
             }
 
@@ -659,6 +661,7 @@ class TvReceiverActivity : AppCompatActivity() {
                 if (!configured) throw (lastErr ?: IllegalStateException("Decoder configure failed"))
                 dec.start()
                 decoderStarted = true
+                decoderRef.set(dec)
                 drainThread = Thread {
                     val info = MediaCodec.BufferInfo()
                     val nextInfo = MediaCodec.BufferInfo()
@@ -700,7 +703,82 @@ class TvReceiverActivity : AppCompatActivity() {
 
             val inp = session.input
             session.socket.soTimeout = 15000
-            var rxFrameBuf = ByteArray(131072)
+            val udpVideo = DatagramSocket(null).apply {
+                reuseAddress = true
+                soTimeout = 500
+                bind(InetSocketAddress(TvProjectionProtocol.UDP_VIDEO_PORT))
+            }
+            val udpBuf = ByteArray(TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE + TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD + 64)
+            val udpPacket = DatagramPacket(udpBuf, udpBuf.size)
+            val assembled = HashMap<Int, ByteArray>()
+            val fragTotal = HashMap<Int, Int>()
+            val fragGot = HashMap<Int, Int>()
+            Thread {
+                try {
+                    while (mirrorActive.get() && mySessionId == activeSessionId.get()) {
+                        try {
+                            udpVideo.receive(udpPacket)
+                        } catch (_: SocketTimeoutException) {
+                            continue
+                        } catch (_: Throwable) {
+                            break
+                        }
+                        val len = udpPacket.length
+                        if (len < TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE) continue
+                        val bb = ByteBuffer.wrap(udpBuf, 0, len).order(ByteOrder.LITTLE_ENDIAN)
+                        if (bb.get(0) != TvProjectionProtocol.MAGIC_UDP_VIDEO_0 ||
+                            bb.get(1) != TvProjectionProtocol.MAGIC_UDP_VIDEO_1
+                        ) continue
+                        val seq = bb.int
+                        val flags = bb.int
+                        val pts = bb.long
+                        val total = bb.int
+                        val idx = bb.int
+                        val count = bb.int
+                        if (total <= 0 || total > 8 * 1024 * 1024 || count <= 0 || idx < 0 || idx >= count) continue
+                        val payload = udpBuf.copyOfRange(TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE, len)
+                        var data = assembled[seq]
+                        if (data == null) {
+                            if (assembled.size > 64) assembled.clear()
+                            data = ByteArray(total)
+                            assembled[seq] = data
+                            fragTotal[seq] = count
+                            fragGot[seq] = 0
+                        }
+                        val off = idx * TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD
+                        payload.copyInto(data, off)
+                        fragGot[seq] = (fragGot[seq] ?: 0) + 1
+                        if (fragGot[seq] == count) {
+                            val frame = assembled.remove(seq) ?: continue
+                            fragTotal.remove(seq)
+                            fragGot.remove(seq)
+                            val dec = decoderRef.get() ?: continue
+                            val slot = dequeueInputSlotBlocking(dec)
+                            if (slot >= 0) {
+                                dec.getInputBuffer(slot)?.apply {
+                                    clear()
+                                    put(frame)
+                                }
+                                dec.queueInputBuffer(slot, 0, frame.size, pts, flags)
+                                synchronized(queueLock) {
+                                    if (queuedFrameTimes.size >= 32) queuedFrameTimes.removeFirst()
+                                    queuedFrameTimes.addLast(pts to System.currentTimeMillis())
+                                }
+                            } else {
+                                skippedFramesWindow.incrementAndGet()
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { udpVideo.close() }
+                }
+            }.apply {
+                name = "TvMirrorUdpVideoRx"
+                isDaemon = true
+                priority = Thread.MAX_PRIORITY
+                start()
+            }
             while (mirrorActive.get() && mySessionId == activeSessionId.get()) {
                 when (inp.readByte()) {
                     TvProjectionProtocol.PKT_VIDEO_CONFIG -> {
@@ -720,34 +798,6 @@ class TvReceiverActivity : AppCompatActivity() {
                                 }
                                 dec.queueInputBuffer(idx, 0, cfg.size, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
                             }
-                        }
-                    }
-                    TvProjectionProtocol.PKT_VIDEO_FRAME -> {
-                        val flags = inp.readInt()
-                        val ptsUs = inp.readLong()
-                        val len = inp.readInt().coerceIn(0, 8 * 1024 * 1024)
-                        if (len > rxFrameBuf.size) {
-                            rxFrameBuf = ByteArray(maxOf(len, rxFrameBuf.size * 2))
-                        }
-                        if (len > 0) inp.readFully(rxFrameBuf, 0, len)
-                        val arrivedMs = System.currentTimeMillis()
-                        val dec = ensureDecoderConfigured(null)
-                        val idx = dequeueInputSlotBlocking(dec)
-                        if (idx >= 0) {
-                            val buf = dec.getInputBuffer(idx)
-                            if (buf != null && buf.capacity() >= len) {
-                                buf.clear()
-                                buf.put(rxFrameBuf, 0, len)
-                                synchronized(queueLock) {
-                                    if (queuedFrameTimes.size >= 32) queuedFrameTimes.removeFirst()
-                                    queuedFrameTimes.addLast(ptsUs to arrivedMs)
-                                }
-                                dec.queueInputBuffer(idx, 0, len, ptsUs, flags)
-                            } else {
-                                dec.queueInputBuffer(idx, 0, 0, ptsUs, 0)
-                            }
-                        } else {
-                            skippedFramesWindow.incrementAndGet()
                         }
                     }
                     TvProjectionProtocol.PKT_AUDIO_PCM -> {
