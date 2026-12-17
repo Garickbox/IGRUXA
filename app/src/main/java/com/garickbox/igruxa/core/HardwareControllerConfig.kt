@@ -192,15 +192,10 @@ object HardwareControllerConfig {
         GamepadSlot("ps1_right", "Крестовина Вправо", "Доп. кнопка", KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_RIGHT)
     )
 
-    val PS2_SLOTS = PS1_SLOTS.map { slot ->
-        slot.copy(id = slot.id.replaceFirst("ps1_", "ps2_"))
-    }
-
     fun slotsFor(system: ConsoleSystem): List<GamepadSlot> = when (system) {
         ConsoleSystem.NES -> NES_SLOTS
         ConsoleSystem.SEGA_MD -> SEGA_SLOTS
         ConsoleSystem.PS1 -> PS1_SLOTS
-        ConsoleSystem.PS2 -> PS2_SLOTS
     }
 
     fun getBoundPhysicalKey(context: Context, system: ConsoleSystem, slot: GamepadSlot): Int {
@@ -254,7 +249,7 @@ object HardwareControllerConfig {
     }
 
     private fun resolveStandardKeyFallback(system: ConsoleSystem, keyCode: Int): Int? {
-        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
+        if (system == ConsoleSystem.PS1) {
             return when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> KeyEvent.KEYCODE_DPAD_UP
                 KeyEvent.KEYCODE_DPAD_DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
@@ -316,7 +311,7 @@ object HardwareControllerConfig {
     }
 
     private fun resolveScanCodeFallback(system: ConsoleSystem, scanCode: Int): Int? {
-        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
+        if (system == ConsoleSystem.PS1) {
             return when (scanCode) {
                 304 -> KeyEvent.KEYCODE_BUTTON_B // Cross
                 305 -> KeyEvent.KEYCODE_BUTTON_A // Circle

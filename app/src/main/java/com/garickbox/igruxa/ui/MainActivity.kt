@@ -68,7 +68,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nesCardMeta: TextView
     private lateinit var segaCardMeta: TextView
     private lateinit var ps1CardMeta: TextView
-    private lateinit var ps2CardMeta: TextView
     private lateinit var pickerGamepadStatus: TextView
     private lateinit var firstModeCard: LinearLayout
     private lateinit var firstConsoleCard: LinearLayout
@@ -77,9 +76,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var shellConsoleBadge: TextView
     private lateinit var shellConsoleTitle: TextView
     private lateinit var shellBiosBtn: TextView
-    private lateinit var ps2ConfigRow: LinearLayout
-    private lateinit var ps2RendererBtn: TextView
-    private lateinit var ps2PrefsBtn: TextView
     private lateinit var port1CycleBtn: TextView
     private lateinit var dualShockBtn: TextView
     private lateinit var padRemapBtn: TextView
@@ -93,7 +89,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var catalogStatusText: TextView
     private lateinit var emptyState: LinearLayout
     private lateinit var emptyStateDesc: TextView
-    private lateinit var emptyBiosBtn: TextView
     private lateinit var importOverlay: FrameLayout
     private lateinit var importStatusText: TextView
     private lateinit var recyclerView: RecyclerView
@@ -211,7 +206,6 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             BiosManager.ensureBiosReady(this@MainActivity)
-            BiosManager.ensurePs2BiosReady(this@MainActivity)
             withContext(Dispatchers.Main) {
                 updateConsolePickerCounts()
                 updateShellHeaderAndControllers()
@@ -288,11 +282,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!ConsoleMirrorHostService.isCurrentlyRunning()) {
-            RetroHostHelper.consumePendingPs2CrashFallback(this)?.let { msg ->
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            }
-        }
         refreshLibrary()
         updateConsolePickerCounts()
         updateShellHeaderAndControllers()
@@ -336,7 +325,7 @@ class MainActivity : AppCompatActivity() {
             val box = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                background = UiKit.makeCardDrawable(this@MainActivity, fillHex = UiKit.SURFACE_PANEL, accentHex = UiKit.PS2_CYAN, radiusDp = 12)
+                background = UiKit.makeCardDrawable(this@MainActivity, fillHex = UiKit.SURFACE_PANEL, accentHex = UiKit.SEGA_BLUE, radiusDp = 12)
                 setPadding(UiKit.dp(context, 22), UiKit.dp(context, 18), UiKit.dp(context, 22), UiKit.dp(context, 18))
                 addView(ProgressBar(context))
                 importStatusText = TextView(context).apply {
@@ -436,7 +425,7 @@ class MainActivity : AppCompatActivity() {
         ).apply { isClickable = false; isFocusable = false })
         phoneCard.addView(phoneTop)
         phoneCard.addView(TextView(this).apply {
-            text = "Локальная игра на смартфоне: Dendy 8-Bit, Sega 16-Bit, PS1 и PS2 с сенсорными кнопками или Bluetooth/USB геймпадами."
+            text = "Локальная игра на смартфоне: Dendy 8-Bit, Sega 16-Bit и PS1 с сенсорными кнопками или Bluetooth/USB геймпадами."
             setTextColor(Color.parseColor("#BFDBFE"))
             textSize = 12f
             setPadding(0, UiKit.dp(context, 8), 0, 0)
@@ -491,7 +480,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
-    // PHONE BRANCH ONLY: CONSOLE PICKER (8-BIT / 16-BIT / PS1 / PS2) — ZERO TV UI
+    // PHONE BRANCH ONLY: CONSOLE PICKER (8-BIT / 16-BIT / PS1) — ZERO TV UI
     // -------------------------------------------------------------------------
     private fun buildConsolePickerScreen(): ScrollView {
         val scroll = ScrollView(this).apply {
@@ -576,26 +565,14 @@ class MainActivity : AppCompatActivity() {
             accentHex = UiKit.PS_INDIGO,
             badgeText = "PS1",
             title = "PS1",
-            subtitle = "DualShock · .chd / .cue"
+            subtitle = "DualShock · 2× NEON · .chd / .cue / .iso"
         ) { enterConsoleShell(ConsoleSystem.PS1) }
         ps1CardMeta = ps1Meta
-
-        val (ps2Card, ps2Meta) = buildConsoleChoiceCard(
-            system = ConsoleSystem.PS2,
-            accentHex = UiKit.PS2_CYAN,
-            badgeText = "PS2",
-            title = "PS2",
-            subtitle = "PCSX2 · .iso / .chd / .zso"
-        ) { enterConsoleShell(ConsoleSystem.PS2) }
-        ps2CardMeta = ps2Meta
 
         val row2 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             isBaselineAligned = false
-            addView(ps1Card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                marginEnd = colGap
-            })
-            addView(ps2Card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            addView(ps1Card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         content.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = UiKit.dp(this@MainActivity, 10)
@@ -760,7 +737,7 @@ class MainActivity : AppCompatActivity() {
         }
         val addFolderBtn = UiKit.makeHardwareButton(
             this, "+ ПАПКА",
-            fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD",
+            fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE",
             textSizeSp = 11f, padH = 8, padV = 7
         ).apply {
             setOnClickListener { pickFolderLauncher.launch(null) }
@@ -770,13 +747,7 @@ class MainActivity : AppCompatActivity() {
             fillHex = "#1E1B4B", strokeHex = UiKit.PS_INDIGO, textHex = "#C7D2FE",
             textSizeSp = 11f, padH = 8, padV = 7
         ).apply {
-            setOnClickListener {
-                if (selectedConsole == ConsoleSystem.PS2) {
-                    showPs2BiosDialog()
-                } else {
-                    showPs1BiosDialog()
-                }
-            }
+            setOnClickListener { showPs1BiosDialog() }
         }
         shellActionsRow.addView(addFileBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         shellActionsRow.addView(addFolderBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -786,33 +757,6 @@ class MainActivity : AppCompatActivity() {
             marginStart = UiKit.dp(this@MainActivity, 6)
         })
         shell.addView(shellActionsRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = UiKit.dp(this@MainActivity, 6) })
-
-        ps2ConfigRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-        }
-        ps2RendererBtn = UiKit.makeHardwareButton(
-            this, "Видео: Vulkan",
-            fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD",
-            textSizeSp = 11f, padH = 8, padV = 7
-        ).apply {
-            setOnClickListener { showPs2RendererDialog() }
-        }
-        ps2PrefsBtn = UiKit.makeHardwareButton(
-            this, "PS2: 1× · Быстрый",
-            fillHex = UiKit.SURFACE_KEY, strokeHex = UiKit.BORDER_ACTIVE, textHex = UiKit.TEXT_MAIN,
-            textSizeSp = 11f, padH = 8, padV = 7
-        ).apply {
-            setOnClickListener { showPs2PreLaunchSettingsDialog() }
-        }
-        ps2ConfigRow.addView(ps2RendererBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f))
-        ps2ConfigRow.addView(ps2PrefsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
-            marginStart = UiKit.dp(this@MainActivity, 6)
-        })
-        shell.addView(ps2ConfigRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = UiKit.dp(this@MainActivity, 6) })
 
@@ -964,30 +908,14 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { switchMainTab(MainTab.CATALOG) }
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             emptyBtnRow.addView(UiKit.makeHardwareButton(
-                context, "+ ПАПКА / ISO",
-                fillHex = "#0E2235", strokeHex = UiKit.PS2_CYAN, textHex = "#BAE6FD", textSizeSp = 12f
+                context, "+ ПАПКА",
+                fillHex = "#142038", strokeHex = UiKit.SEGA_BLUE, textHex = "#DBEAFE", textSizeSp = 12f
             ).apply {
                 setOnClickListener { pickFolderLauncher.launch(null) }
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f).apply {
                 marginStart = UiKit.dp(context, 8)
             })
-            emptyBiosBtn = UiKit.makeHardwareButton(
-                context, "Выбрать BIOS (.bin / .zip)",
-                fillHex = "#2E1518", strokeHex = UiKit.AMBER, textHex = "#FDE68A", textSizeSp = 12f
-            ).apply {
-                visibility = View.GONE
-                setOnClickListener {
-                    if (selectedConsole == ConsoleSystem.PS2) {
-                        showPs2BiosDialog()
-                    } else {
-                        showPs1BiosDialog()
-                    }
-                }
-            }
             addView(emptyBtnRow)
-            addView(emptyBiosBtn, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = UiKit.dp(context, 8) })
         }
         shell.addView(emptyState, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1088,10 +1016,8 @@ class MainActivity : AppCompatActivity() {
             ConsoleSystem.NES -> "Поиск Dendy: Contra, Battle City, Mario, Chip 'n Dale..."
             ConsoleSystem.SEGA_MD -> "Поиск Sega: Mortal Kombat, Sonic, Hollow Knight, Streets of Rage..."
             ConsoleSystem.PS1 -> "Поиск PS1: Tekken 3, Resident Evil, Silent Hill, Diablo..."
-            ConsoleSystem.PS2 -> "Поиск PS2: .iso / .chd / .zso / .cso..."
         }
         emptyStateDesc.text = when (system) {
-            ConsoleSystem.PS2 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS2, либо открой свой образ (.iso, .chd, .zso, .cso, .bin, .zip) из проводника — игра добавится в список."
             ConsoleSystem.PS1 -> "Открой «КАТАЛОГ ИГР» и скачай игру PS1 в один клик, либо открой файл (.chd, .pbp, .cue, .bin, .iso, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.SEGA_MD -> "Открой «КАТАЛОГ ИГР» и скачай игру Sega в один клик, либо открой файл (.md, .gen, .smd, .bin, .zip) из проводника — он сразу добавится в список."
             ConsoleSystem.NES -> "Открой «КАТАЛОГ ИГР» и скачай игру Dendy в один клик, либо открой файл (.nes, .fds, .zip) из проводника — он сразу добавится в список."
@@ -1117,22 +1043,13 @@ class MainActivity : AppCompatActivity() {
         val nesLocal = allLocalRoms.count { it.system == ConsoleSystem.NES }
         val mdLocal = allLocalRoms.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Local = allLocalRoms.count { it.system == ConsoleSystem.PS1 }
-        val ps2Local = allLocalRoms.count { it.system == ConsoleSystem.PS2 }
         val nesCat = allCatalogGames.count { it.system == ConsoleSystem.NES }
         val mdCat = allCatalogGames.count { it.system == ConsoleSystem.SEGA_MD }
         val ps1Cat = allCatalogGames.count { it.system == ConsoleSystem.PS1 }
-        val ps2Cat = allCatalogGames.count { it.system == ConsoleSystem.PS2 }
         nesCardMeta.text = "Моих: $nesLocal · Каталог: ${if (nesCat > 0) nesCat else 69}"
         segaCardMeta.text = "Моих: $mdLocal · Каталог: ${if (mdCat > 0) mdCat else 105}"
         val bios = BiosManager.getStatus(this)
-        ps1CardMeta.text = "Моих: $ps1Local · Каталог: ${if (ps1Cat > 0) ps1Cat else 73}\n${bios.shortLabel()}"
-        if (::ps2CardMeta.isInitialized) {
-            val effPs2Cat = if (ps2Cat > 0) ps2Cat else 37
-            val ps2Bios = BiosManager.getPs2Status(this)
-            val rend = RetroHostHelper.shortPs2RendererLabel(RetroHostHelper.getPs2Renderer(this), this)
-            val biosTag = if (ps2Bios.hasBios) "BIOS ✓" else "нужен BIOS"
-            ps2CardMeta.text = "Моих: $ps2Local · Каталог: $effPs2Cat\n$rend · $biosTag"
-        }
+        ps1CardMeta.text = "Моих: $ps1Local · Каталог: ${if (ps1Cat > 0) ps1Cat else 73} · ${bios.shortLabel()}"
         pickerGamepadStatus.text = padSummary
     }
 
@@ -1142,23 +1059,13 @@ class MainActivity : AppCompatActivity() {
         shellConsoleBadge.background = makeSystemTagBg(this, sys)
         shellConsoleTitle.text = sys.displayName
 
-        if (sys == ConsoleSystem.PS1 || sys == ConsoleSystem.PS2) {
+        if (sys == ConsoleSystem.PS1) {
             shellBiosBtn.visibility = View.VISIBLE
-            if (sys == ConsoleSystem.PS2) {
-                val st = BiosManager.getPs2Status(this)
-                shellBiosBtn.text = st.compactLabel()
-                UiKit.styleHardwareButton(
-                    shellBiosBtn, st.hasBios,
-                    accentFill = "#0E2235", accentStroke = UiKit.PS2_CYAN, accentText = "#BAE6FD",
-                    idleFill = "#2E1518", idleStroke = UiKit.AMBER, idleText = "#FDE68A"
-                )
-            } else {
-                shellBiosBtn.text = BiosManager.getStatus(this).shortLabel()
-                UiKit.styleHardwareButton(
-                    shellBiosBtn, true,
-                    accentFill = "#1E1B4B", accentStroke = UiKit.PS_INDIGO, accentText = "#C7D2FE"
-                )
-            }
+            shellBiosBtn.text = BiosManager.getStatus(this).shortLabel()
+            UiKit.styleHardwareButton(
+                shellBiosBtn, true,
+                accentFill = "#1E1B4B", accentStroke = UiKit.PS_INDIGO, accentText = "#C7D2FE"
+            )
             dualShockBtn.visibility = View.VISIBLE
             val ds = HardwareControllerConfig.isPs1DualShockEnabled(this)
             dualShockBtn.text = if (ds) "DualShock ✓" else "Digital Pad"
@@ -1169,26 +1076,6 @@ class MainActivity : AppCompatActivity() {
         } else {
             shellBiosBtn.visibility = View.GONE
             dualShockBtn.visibility = View.GONE
-        }
-
-        if (sys == ConsoleSystem.PS2) {
-            ps2ConfigRow.visibility = View.VISIBLE
-            val rend = RetroHostHelper.getPs2Renderer(this)
-            val resScale = RetroHostHelper.getPs2ResScale(this)
-            val speedMode = RetroHostHelper.getPs2SpeedMode(this)
-            ps2RendererBtn.text = "Видео: ${RetroHostHelper.shortPs2RendererLabel(rend, this)}"
-            val resBadge = RetroHostHelper.compactPs2ResBadge(resScale, this)
-            ps2PrefsBtn.text = "PS2: $resBadge · ${RetroHostHelper.shortPs2SpeedLabel(speedMode)}"
-            if (::emptyBiosBtn.isInitialized) {
-                val ps2HasBios = BiosManager.getPs2Status(this).hasBios
-                emptyBiosBtn.visibility = if (ps2HasBios) View.GONE else View.VISIBLE
-                emptyBiosBtn.text = "Выбрать PS2 BIOS (.bin / .rom / .zip)"
-            }
-        } else {
-            ps2ConfigRow.visibility = View.GONE
-            if (::emptyBiosBtn.isInitialized) {
-                emptyBiosBtn.visibility = View.GONE
-            }
         }
 
         val priority = HardwareControllerConfig.getPort1Priority(this)
@@ -1223,7 +1110,6 @@ class MainActivity : AppCompatActivity() {
         val activeStroke = when (selectedConsole) {
             ConsoleSystem.NES -> UiKit.NES_RED
             ConsoleSystem.PS1 -> UiKit.PS_INDIGO
-            ConsoleSystem.PS2 -> UiKit.PS2_CYAN
             else -> UiKit.SEGA_BLUE
         }
         UiKit.styleHardwareButton(
@@ -1391,210 +1277,6 @@ class MainActivity : AppCompatActivity() {
             .let { urlDlg -> if (!isFinishing && !isDestroyed) runCatching { urlDlg.show() } }
     }
 
-    private fun showPs2BiosDialog() {
-        val status = BiosManager.getPs2Status(this)
-        val info = buildString {
-            appendLine("Папка BIOS: files/system/pcsx2/bios/")
-            appendLine("Состояние: ${if (status.hasBios) status.files.joinToString(", ") else "PS2 BIOS не установлен (обязателен для PCSX2)"}")
-            if (!status.lastAutoMessage.isNullOrBlank()) {
-                appendLine("Последнее действие: ${status.lastAutoMessage}")
-            }
-            append("\nПодходит любой оригинальный PS2 BIOS (.bin / .rom 4–8 МБ, например scph39001.bin или scph70012.bin, или .zip-архив).")
-        }
-
-        val actions = arrayOf(
-            "Автопоиск BIOS в Download / PCSX2 / AetherSX2",
-            "Выбрать .bin / .rom / .zip PS2 BIOS на телефоне",
-            "Скачать PS2 BIOS по прямой ссылке (URL)",
-            "Очистить PS2 BIOS"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("PS2 (PCSX2) BIOS Менеджер")
-            .setMessage(info)
-            .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> {
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            val st = BiosManager.ensurePs2BiosReady(this@MainActivity)
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(this@MainActivity, st.lastAutoMessage ?: st.shortLabel(), Toast.LENGTH_LONG).show()
-                                updateShellHeaderAndControllers()
-                                updateConsolePickerCounts()
-                            }
-                        }
-                    }
-                    1 -> pickBiosLauncher.launch(arrayOf("*/*"))
-                    2 -> promptPs2BiosUrlDialog()
-                    3 -> {
-                        BiosManager.clearPs2Bios(this)
-                        updateShellHeaderAndControllers()
-                        updateConsolePickerCounts()
-                    }
-                }
-            }
-            .setNegativeButton("Закрыть", null)
-            .let { dlg -> if (!isFinishing && !isDestroyed) runCatching { dlg.show() } }
-    }
-
-    private fun showPs2RendererDialog() {
-        val current = RetroHostHelper.getPs2Renderer(this)
-        val profile = RetroHostHelper.getPs2DeviceProfile(this)
-        val recLabel = RetroHostHelper.shortPs2RendererLabel(profile.recommendedRenderer)
-        val options = listOf(
-            RetroHostHelper.DarkMenuOption(
-                label = "Авто (Под устройство · реком. $recLabel)",
-                subtitle = "Автоподбор под ${profile.gpuName.ifBlank { "GPU устройства" }} + авто-переключение при сбое",
-                accentHex = UiKit.PS2_CYAN,
-                selected = current == "Auto"
-            ) {
-                RetroHostHelper.setPs2Renderer(this, "Auto")
-                updateShellHeaderAndControllers()
-                updateConsolePickerCounts()
-                Toast.makeText(
-                    this,
-                    "PS2 видео: ${RetroHostHelper.shortPs2RendererLabel("Auto", this)}",
-                    Toast.LENGTH_SHORT
-                ).show()
-            },
-            RetroHostHelper.DarkMenuOption(
-                label = "Vulkan (Быстрый на GPU)",
-                subtitle = "Быстрый аппаратный рендер с zero-copy на Adreno / Mali",
-                accentHex = UiKit.PS2_CYAN,
-                selected = current == "Vulkan"
-            ) {
-                RetroHostHelper.setPs2Renderer(this, "Vulkan")
-                updateShellHeaderAndControllers()
-                updateConsolePickerCounts()
-                Toast.makeText(this, "PS2 видео: Vulkan", Toast.LENGTH_SHORT).show()
-            },
-            RetroHostHelper.DarkMenuOption(
-                label = "OpenGL (Стабильный аппаратный)",
-                subtitle = "Надёжный аппаратный запасной вариант, если Vulkan вылетает в игре",
-                accentHex = UiKit.EMERALD,
-                selected = current == "OpenGL"
-            ) {
-                RetroHostHelper.setPs2Renderer(this, "OpenGL")
-                updateShellHeaderAndControllers()
-                updateConsolePickerCounts()
-                Toast.makeText(this, "PS2 видео: OpenGL", Toast.LENGTH_SHORT).show()
-            },
-            RetroHostHelper.DarkMenuOption(
-                label = "Software (Программный CPU)",
-                subtitle = "Безопасный режим на CPU без аппаратного GPU (если артефакты/вылеты)",
-                accentHex = UiKit.AMBER,
-                selected = current == "Software (SW)" || current == "Software (HW)"
-            ) {
-                RetroHostHelper.setPs2Renderer(this, "Software (SW)")
-                updateShellHeaderAndControllers()
-                updateConsolePickerCounts()
-                Toast.makeText(this, "PS2 видео: Software", Toast.LENGTH_SHORT).show()
-            }
-        )
-        val focusIdx = options.indexOfFirst { it.selected }.coerceAtLeast(0)
-        RetroHostHelper.showDarkActionDialog(
-            context = this,
-            title = "Видеодвижок PS2 (до запуска)",
-            subtitle = "Профиль: ${RetroHostHelper.formatPs2ProfileSummary(this)}",
-            accentHex = UiKit.PS2_CYAN,
-            options = options,
-            initialFocusIndex = focusIdx
-        )
-    }
-
-    private fun showPs2PreLaunchSettingsDialog() {
-        val curRes = RetroHostHelper.getPs2ResScale(this)
-        val curSpeed = RetroHostHelper.getPs2SpeedMode(this)
-        val curFilter = RetroHostHelper.getPs2Filter(this)
-        val curWs = RetroHostHelper.isPs2Widescreen(this)
-        val opts = listOf(
-            RetroHostHelper.DarkMenuOption(
-                label = "Разрешение: ${RetroHostHelper.shortPs2ResLabel(curRes, this)}",
-                subtitle = "Нажми для выбора: Авто, 1× (480p), 2× (720p), 3× (1080p), 4× (2K) … 8× (5K)",
-                accentHex = UiKit.PS2_CYAN
-            ) {
-                var picked = false
-                RetroHostHelper.showPs2ResPickerDialog(
-                    context = this,
-                    current = curRes,
-                    onChosen = { chosen ->
-                        picked = true
-                        RetroHostHelper.setPs2ResScale(this, chosen)
-                        updateShellHeaderAndControllers()
-                        showPs2PreLaunchSettingsDialog()
-                    },
-                    onDismiss = {
-                        if (!picked) showPs2PreLaunchSettingsDialog()
-                    }
-                )
-            },
-            RetroHostHelper.DarkMenuOption(
-                label = "Скорость / Точность: ${RetroHostHelper.shortPs2SpeedLabel(curSpeed)}",
-                subtitle = "Авто (безопасный старт + адаптивный FPS) → Быстрый → Баланс → Точный",
-                accentHex = UiKit.EMERALD
-            ) {
-                RetroHostHelper.setPs2SpeedMode(this, RetroHostHelper.nextPs2SpeedMode(curSpeed))
-                updateShellHeaderAndControllers()
-                showPs2PreLaunchSettingsDialog()
-            },
-            RetroHostHelper.DarkMenuOption(
-                label = "Фильтр текстур: ${RetroHostHelper.shortPs2FilterLabel(curFilter)}",
-                subtitle = "Нажми, чтобы переключить PS2 → Чётко → Билин.",
-                accentHex = UiKit.SEGA_BLUE
-            ) {
-                RetroHostHelper.setPs2Filter(this, RetroHostHelper.nextPs2Filter(curFilter))
-                updateShellHeaderAndControllers()
-                showPs2PreLaunchSettingsDialog()
-            },
-            RetroHostHelper.DarkMenuOption(
-                label = if (curWs) "Широкий экран 16:9: Вкл ✓" else "Широкий экран 16:9: Выкл (4:3)",
-                subtitle = "Патч соотношения сторон PCSX2",
-                accentHex = UiKit.AMBER,
-                selected = curWs
-            ) {
-                RetroHostHelper.setPs2Widescreen(this, !curWs)
-                updateShellHeaderAndControllers()
-                showPs2PreLaunchSettingsDialog()
-            }
-        )
-        RetroHostHelper.showDarkActionDialog(
-            context = this,
-            title = "Настройки PS2 (PCSX2)",
-            subtitle = "Профиль: ${RetroHostHelper.formatPs2ProfileSummary(this)}",
-            accentHex = UiKit.PS2_CYAN,
-            options = opts
-        )
-    }
-
-    private fun promptPs2BiosUrlDialog() {
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
-            setText(BiosManager.getPs2CustomBiosUrl(this@MainActivity))
-            hint = "https://.../scph39001.bin или ps2_bios.zip"
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Скачать PS2 BIOS по URL")
-            .setView(input)
-            .setPositiveButton("Скачать") { _, _ ->
-                val url = input.text.toString().trim()
-                if (url.isBlank()) return@setPositiveButton
-                Toast.makeText(this, "Загружаем PS2 BIOS...", Toast.LENGTH_SHORT).show()
-                lifecycleScope.launch(Dispatchers.IO) {
-                    val res = BiosManager.downloadPs2BiosFromUrl(this@MainActivity, url)
-                    withContext(Dispatchers.Main) {
-                        res.onSuccess { msg ->
-                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                            updateShellHeaderAndControllers()
-                            updateConsolePickerCounts()
-                        }.onFailure { err ->
-                            Toast.makeText(this@MainActivity, "Ошибка PS2 BIOS: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }
-            }
-            .setNegativeButton("Отмена", null)
-            .let { urlDlg -> if (!isFinishing && !isDestroyed) runCatching { urlDlg.show() } }
-    }
-
     private fun renderActiveList() {
         val sys = selectedConsole ?: return
         if (currentTab == MainTab.MY_GAMES) {
@@ -1690,11 +1372,7 @@ class MainActivity : AppCompatActivity() {
                 if (game.category == "bios") {
                     val biosRes = withContext(Dispatchers.IO) {
                         try {
-                            if (game.system == ConsoleSystem.PS2) {
-                                BiosManager.installPs2FromFile(this@MainActivity, downloadedFile)
-                            } else {
-                                BiosManager.installFromFile(this@MainActivity, downloadedFile)
-                            }
+                            BiosManager.installFromFile(this@MainActivity, downloadedFile)
                         } finally {
                             downloadedFile.delete()
                         }
@@ -1752,30 +1430,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchPhone(rom: RomEntry) {
-        if (rom.system == ConsoleSystem.PS2) {
-            RetroHostHelper.consumePendingPs2CrashFallback(this)?.let { msg ->
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                updateShellHeaderAndControllers()
-                updateConsolePickerCounts()
-            }
-            lifecycleScope.launch {
-                val st = withContext(Dispatchers.IO) { BiosManager.ensurePs2BiosReady(this@MainActivity) }
-                if (!st.hasBios) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Для PS2 (PCSX2) нужен файл BIOS (.bin / .rom 4 МБ)",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    showPs2BiosDialog()
-                    return@launch
-                }
-                startActivity(
-                    Intent(this@MainActivity, EmulationActivity::class.java)
-                        .putExtra(EmulationActivity.EXTRA_ROM_ID, rom.id)
-                )
-            }
-            return
-        }
         startActivity(
             Intent(this, EmulationActivity::class.java)
                 .putExtra(EmulationActivity.EXTRA_ROM_ID, rom.id)
@@ -1786,14 +1440,12 @@ class MainActivity : AppCompatActivity() {
         ConsoleSystem.NES -> UiKit.NES_RED
         ConsoleSystem.SEGA_MD -> UiKit.SEGA_BLUE
         ConsoleSystem.PS1 -> UiKit.PS_INDIGO
-        ConsoleSystem.PS2 -> UiKit.PS2_CYAN
     }
 
     private fun fillFor(sys: ConsoleSystem): String = when (sys) {
         ConsoleSystem.NES -> "#2C1416"
         ConsoleSystem.SEGA_MD -> "#132038"
         ConsoleSystem.PS1 -> "#1E1B4B"
-        ConsoleSystem.PS2 -> "#0B293D"
     }
 
     private fun makeSystemTagBg(ctx: android.content.Context, sys: ConsoleSystem): GradientDrawable {

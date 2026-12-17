@@ -1,9 +1,6 @@
 package com.garickbox.igruxa.ui
 
 import android.app.Presentation
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -11,12 +8,9 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
-import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
@@ -55,7 +49,6 @@ class EmulationActivity : AppCompatActivity() {
         private val exitHandler = Handler(Looper.getMainLooper())
         private const val PREFS = "igruxa_prefs"
         private const val KEY_SHADER = "phone_shader_preset_v2"
-        private const val KEY_PS2_SHADER = "ps2_shader_preset_v1"
         private const val KEY_TV_SHADER = "tv_shader_preset_v4"
         private const val KEY_TV_RENDER_SCALE = "tv_render_scale_v2"
         private const val KEY_ASPECT = "phone_aspect_mode_v1"
@@ -119,23 +112,8 @@ class EmulationActivity : AppCompatActivity() {
     private var hideTouchWithPad = false
     private var fastForward = false
     private var menuVisible = false
-    private var ps2Renderer = "Auto"
-    private var ps2ResScale = "auto"
-    private var ps2SpeedMode = "auto"
-    private var ps2Filter = "Bilinear (PS2)"
-    private var ps2Widescreen = false
     private var showPerfHud = false
-    private var perfLogActive = false
-    private var perfLogTicksLeft = 0
-    private var perfLogStartMs = 0L
-    private val perfLogLines = ArrayList<String>(40)
-    private var lastSavedPerfLog = ""
     private var sramSavedThisPause = false
-    private var ps2BootConfirmed = false
-    private var ps2BootConfirmedAtMs = 0L
-    private var ps2AutoGovLevel = 0
-    private var ps2AutoLowStreak = 0
-    private var ps2AutoHighStreak = 0
     private var prevPs1TouchMask = 0
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -165,12 +143,10 @@ class EmulationActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val defaultPhoneShader = when (activeRom.system) {
-            ConsoleSystem.PS2 -> ShaderPreset.SHARP
             ConsoleSystem.PS1 -> ShaderPreset.XBR2
             else -> ShaderPreset.CUT3
         }
-        val shaderPrefKey = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
-        shaderPreset = ShaderPreset.fromId(prefs.getString(shaderPrefKey, defaultPhoneShader.id), defaultPhoneShader)
+        shaderPreset = ShaderPreset.fromId(prefs.getString(KEY_SHADER, defaultPhoneShader.id), defaultPhoneShader)
         tvShaderPreset = ShaderPreset.fromId(prefs.getString(KEY_TV_SHADER, ShaderPreset.XBR2.id), ShaderPreset.XBR2)
         tvRenderScale = TvRenderScale.fromId(prefs.getString(KEY_TV_RENDER_SCALE, TvRenderScale.NATIVE.id), TvRenderScale.NATIVE)
         aspectMode = AspectMode.fromId(prefs.getString(KEY_ASPECT, AspectMode.AUTO.id))
@@ -186,16 +162,7 @@ class EmulationActivity : AppCompatActivity() {
             prefs.getBoolean(KEY_USE_EXTERNAL_PAD, true)
         }
         hideTouchWithPad = prefs.getBoolean(KEY_HIDE_TOUCH_WITH_PAD, false)
-        ps2Renderer = RetroHostHelper.getPs2Renderer(this)
-        ps2ResScale = RetroHostHelper.getPs2ResScale(this)
-        ps2SpeedMode = RetroHostHelper.getPs2SpeedMode(this)
-        ps2Filter = RetroHostHelper.getPs2Filter(this)
-        ps2Widescreen = RetroHostHelper.isPs2Widescreen(this)
-        showPerfHud = if (prefs.contains(KEY_SHOW_PERF_HUD)) {
-            prefs.getBoolean(KEY_SHOW_PERF_HUD, activeRom.system == ConsoleSystem.PS2)
-        } else {
-            activeRom.system == ConsoleSystem.PS2
-        }
+        showPerfHud = prefs.getBoolean(KEY_SHOW_PERF_HUD, false)
 
         if (!isTvDevice) {
             requestedOrientation = if (lockLandscape) {
@@ -345,8 +312,7 @@ class EmulationActivity : AppCompatActivity() {
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_SHADER, next.id).apply()
                 } else {
                     shaderPreset = next
-                    val key = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(key, next.id).apply()
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SHADER, next.id).apply()
                 }
                 RetroHostHelper.applyShaderPreset(retroView, next, activeRom.system)
                 val activeAspect = if (useTv) tvAspectMode else aspectMode
@@ -399,7 +365,7 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     private fun createGamepadForSystem(system: ConsoleSystem) {
-        if (system == ConsoleSystem.PS1 || system == ConsoleSystem.PS2) {
+        if (system == ConsoleSystem.PS1) {
             classicGamepad = null
             ps1Gamepad = Ps1MultiTouchGamepadView(this).apply {
                 analogVisible = dualShockMode
@@ -786,7 +752,8 @@ class EmulationActivity : AppCompatActivity() {
             isFocusable = false
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
-        val scroll = ScrollView(this).apply {
+        val scrollContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             isFocusable = false
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             addView(pauseQuickContainer)
@@ -799,6 +766,11 @@ class EmulationActivity : AppCompatActivity() {
             )
             addView(pauseAdvancedContainer)
             addView(pauseExitContainer)
+        }
+        val scroll = ScrollView(this).apply {
+            isFocusable = false
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            addView(scrollContent)
         }
         panel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -818,7 +790,7 @@ class EmulationActivity : AppCompatActivity() {
         menuVisible = true
         daisyMenu.hide()
         resetAllTouchInputState()
-        if (!sramSavedThisPause && activeRom.system != ConsoleSystem.PS2) {
+        if (!sramSavedThisPause) {
             RetroHostHelper.persistSramSafe(retroView, repo, activeRom.id)
             sramSavedThisPause = true
         }
@@ -840,7 +812,7 @@ class EmulationActivity : AppCompatActivity() {
         menuVisible = false
         pauseOverlay.visibility = View.GONE
         daisyMenu.hide()
-        if (!sramSavedThisPause && rom?.system != ConsoleSystem.PS2) {
+        if (!sramSavedThisPause) {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
             sramSavedThisPause = true
         }
@@ -1045,9 +1017,7 @@ class EmulationActivity : AppCompatActivity() {
                 rebuildPauseButtons(activeRom, focusTag = "speed")
             }
         }
-        miscRow.addView(speedBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f).apply {
-            if (!isTvDevice) marginStart = gap
-        })
+        miscRow.addView(speedBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f))
 
         when (activeRom.system) {
             ConsoleSystem.SEGA_MD -> {
@@ -1060,7 +1030,7 @@ class EmulationActivity : AppCompatActivity() {
                 }
                 miscRow.addView(segaBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f).apply { marginStart = gap })
             }
-            ConsoleSystem.PS1, ConsoleSystem.PS2 -> {
+            ConsoleSystem.PS1 -> {
                 val dsBtn = UiKit.makeHardwareButton(this, if (dualShockMode) "DualShock" else "Digital").apply {
                     tag = "ps1_ds"
                     setOnClickListener {
@@ -1083,8 +1053,8 @@ class EmulationActivity : AppCompatActivity() {
             setOnClickListener {
                 showPerfHud = !showPerfHud
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_SHOW_PERF_HUD, showPerfHud).apply()
-                perfHudBadge.visibility = if (showPerfHud || perfLogActive) View.VISIBLE else View.GONE
-                if (showPerfHud || perfLogActive) schedulePerfHudTick() else perfHudHandler.removeCallbacks(perfHudTickRunnable)
+                perfHudBadge.visibility = if (showPerfHud) View.VISIBLE else View.GONE
+                if (showPerfHud) schedulePerfHudTick() else perfHudHandler.removeCallbacks(perfHudTickRunnable)
                 rebuildPauseButtons(activeRom, focusTag = "perf_hud")
             }
         }
@@ -1156,87 +1126,16 @@ class EmulationActivity : AppCompatActivity() {
     private fun exitGameSafely() {
         menuVisible = false
         pauseOverlay.visibility = View.GONE
-        if (!sramSavedThisPause && rom?.system != ConsoleSystem.PS2) {
+        if (!sramSavedThisPause) {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
             sramSavedThisPause = true
         }
         finish()
     }
 
-    private fun copyTextToClipboard(label: String, text: String) {
-        runCatching {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText(label, text))
-        }
-    }
-
-    private fun savePerfLogToDownloads(text: String) {
-        val fileName = "igruxa_ps2_perf.txt"
-        runCatching { java.io.File(filesDir, fileName).writeText(text) }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                val resolver = contentResolver
-                val where = "${MediaStore.Downloads.DISPLAY_NAME}=?"
-                resolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, where, arrayOf(fileName))
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                }
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        out.write(text.toByteArray(Charsets.UTF_8))
-                    }
-                }
-            }
-        } else {
-            runCatching {
-                @Suppress("DEPRECATION")
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (!dir.exists()) dir.mkdirs()
-                java.io.File(dir, fileName).writeText(text)
-            }
-        }
-    }
-
-    private fun startPerfLogCapture(activeRom: RomEntry) {
-        perfLogLines.clear()
-        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-        val gpu = UpscaleNativeBridge.getRendererName().ifBlank { "?" }
-        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "?"
-        perfLogLines.add("# IGRUXA PCSX2 PERF ($stamp) | ${Build.MANUFACTURER} ${Build.MODEL} | SDK ${Build.VERSION.SDK_INT} $abi")
-        perfLogLines.add("# Game: ${activeRom.title} | rend=$ps2Renderer | res=$ps2ResScale | speed=$ps2SpeedMode | filt=$ps2Filter | 16:9=$ps2Widescreen | GPU=$gpu")
-        perfLogLines.add("# Columns: T+s | live perf & /proc thread-CPU snapshot")
-        perfLogActive = true
-        perfLogTicksLeft = 30
-        perfLogStartMs = System.currentTimeMillis()
-        perfHudBadge.visibility = View.VISIBLE
-        schedulePerfHudTick()
-        Toast.makeText(this, "Запись лога 15с: играйте в тяжёлой 3D-сцене", Toast.LENGTH_LONG).show()
-    }
-
-    private fun finishPerfLogCapture(stoppedEarly: Boolean) {
-        if (!perfLogActive) return
-        perfLogActive = false
-        perfLogTicksLeft = 0
-        perfHudBadge.visibility = if (showPerfHud) View.VISIBLE else View.GONE
-        val footer = if (stoppedEarly) "# Stopped early" else "# Finished 15s capture"
-        perfLogLines.add(footer)
-        val fullText = perfLogLines.joinToString("\n")
-        lastSavedPerfLog = fullText
-        copyTextToClipboard("igruxa_ps2_perf", fullText)
-        savePerfLogToDownloads(fullText)
-        Toast.makeText(
-            this,
-            "Лог готов (${perfLogLines.size} стр): скопирован в буфер и Downloads/igruxa_ps2_perf.txt",
-            Toast.LENGTH_LONG
-        ).show()
-    }
-
     private val perfHudTickRunnable = object : Runnable {
         override fun run() {
-            if (isFinishing || isDestroyed || (!showPerfHud && !perfLogActive)) return
+            if (isFinishing || isDestroyed || !showPerfHud) return
             val stats = UpscaleNativeBridge.getPerfStats()
             val sys = rom?.system ?: ConsoleSystem.NES
             if (stats != null) {
@@ -1246,165 +1145,50 @@ class EmulationActivity : AppCompatActivity() {
                     .take(18)
                 val bottleneck = when {
                     stats.fps >= 54f -> "Норма"
-                    stats.emuAvgMs >= 13f && stats.emuAvgMs >= stats.glAvgMs * 1.4f -> "Упор: CPU/EE+GS"
+                    stats.emuAvgMs >= 13f && stats.emuAvgMs >= stats.glAvgMs * 1.4f -> "Упор: CPU"
                     stats.glAvgMs >= 10f -> "Упор: GPU/GLES"
-                    else -> "Упор: 3D/VRAM"
+                    else -> "Упор: Кадр"
                 }
-                if (perfLogActive) {
-                    val elapsedSec = ((System.currentTimeMillis() - perfLogStartMs) / 100L) / 10f
-                    val snap = UpscaleNativeBridge.getDebugSnapshot()
-                    val line = if (snap.isNotBlank()) {
-                        String.format(java.util.Locale.US, "T+%.1fs | %s", elapsedSec, snap)
-                    } else {
-                        String.format(
-                            java.util.Locale.US,
-                            "T+%.1fs | fps=%.1f hz=%.1f wall=%.1f cpu=%.1f pre=%.1f gpu=%.1f vk=%d ahb=%d",
-                            elapsedSec, stats.fps, stats.runHz, stats.emuAvgMs, stats.threadCpuAvgMs,
-                            stats.prePresentAvgMs, stats.glAvgMs,
-                            if (stats.vulkanActive) 1 else 0,
-                            if (stats.ahbZeroCopy) 1 else 0
-                        )
-                    }
-                    perfLogLines.add(line)
-                    perfLogTicksLeft -= 1
-                    if (perfLogTicksLeft <= 0) {
-                        finishPerfLogCapture(stoppedEarly = false)
-                    }
-                }
-                if (showPerfHud || perfLogActive) {
-                    val backendTag = when {
-                        sys != ConsoleSystem.PS2 -> ""
-                        stats.vulkanActive && stats.ahbZeroCopy -> " · VK-AHB"
-                        stats.vulkanActive -> " · VK-RB"
-                        stats.hwActive -> " · GL3"
-                        else -> " · SW"
-                    }
-                    val sb = StringBuilder()
-                    if (perfLogActive) {
-                        sb.append("● LOG ").append((perfLogTicksLeft + 1) / 2).append("с · ")
-                    }
-                    sb.append(
-                        String.format(
-                            java.util.Locale.US,
-                            "%s%s %.1f FPS · Emu %.1f (CPU %.1f) · пик %.1f",
-                            sys.badge, backendTag, stats.fps, stats.emuAvgMs, stats.threadCpuAvgMs, stats.emuMaxMs
-                        )
+                val sb = StringBuilder()
+                sb.append(
+                    String.format(
+                        java.util.Locale.US,
+                        "%s %.1f FPS · Emu %.1f (CPU %.1f) · пик %.1f",
+                        sys.badge, stats.fps, stats.emuAvgMs, stats.threadCpuAvgMs, stats.emuMaxMs
                     )
-                    if (stats.hwActive || stats.glAvgMs >= 0.4f) {
-                        sb.append(String.format(java.util.Locale.US, " · GPU %.1fмс", stats.glAvgMs))
-                    }
-                    if (stats.cpuPinned) {
-                        sb.append(" · PIN✓")
-                    }
-                    if (sys == ConsoleSystem.PS2 && ps2SpeedMode == "auto") {
-                        val govSuffix = when (ps2AutoGovLevel) {
-                            1 -> " · Адапт -25%"
-                            2 -> " · Адапт -25%+"
-                            3 -> " · Адапт -40%"
-                            else -> " · Адапт"
-                        }
-                        sb.append(govSuffix)
-                    }
-                    if (gpu.isNotBlank()) sb.append("\n").append(gpu) else sb.append("\n")
-                    sb.append(if (gpu.isNotBlank()) " · " else "").append(bottleneck)
-                    perfHudBadge.text = sb.toString()
+                )
+                if (stats.hwActive || stats.glAvgMs >= 0.4f) {
+                    sb.append(String.format(java.util.Locale.US, " · GPU %.1fмс", stats.glAvgMs))
                 }
+                if (stats.cpuPinned) {
+                    sb.append(" · PIN✓")
+                }
+                if (gpu.isNotBlank()) sb.append("\n").append(gpu) else sb.append("\n")
+                sb.append(if (gpu.isNotBlank()) " · " else "").append(bottleneck)
+                perfHudBadge.text = sb.toString()
             }
-            if (showPerfHud || perfLogActive) {
+            if (showPerfHud) {
                 perfHudHandler.postDelayed(this, 500L)
             }
         }
     }
 
-    private val ps2WatchdogRunnable = object : Runnable {
-        override fun run() {
-            if (isFinishing || isDestroyed || ps2BootConfirmed || rom?.system != ConsoleSystem.PS2) return
-            val stats = UpscaleNativeBridge.getPerfStats()
-            if (stats != null && (stats.fps > 0.5f || stats.runHz > 0.5f)) {
-                ps2BootConfirmed = true
-                ps2BootConfirmedAtMs = System.currentTimeMillis()
-                RetroHostHelper.markPs2BootSucceeded(this@EmulationActivity)
-                if (ps2SpeedMode == "auto") {
-                    schedulePs2AutoGov(4000L)
-                }
-                return
-            }
-            perfHudHandler.postDelayed(this, 400L)
-        }
-    }
-
-    private val ps2AutoGovRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (isFinishing || isDestroyed || rom?.system != ConsoleSystem.PS2 || ps2SpeedMode != "auto" || !ps2BootConfirmed) {
-                return
-            }
-            if (!menuVisible && !isAnyPadInEditMode() && !fastForward &&
-                System.currentTimeMillis() - ps2BootConfirmedAtMs >= 4000L
-            ) {
-                val stats = UpscaleNativeBridge.getPerfStats()
-                if (stats != null && stats.fps > 1f) {
-                    if (stats.fps in 8f..47f && stats.emuAvgMs >= 15.5f) {
-                        ps2AutoLowStreak++
-                        ps2AutoHighStreak = 0
-                        if (ps2AutoLowStreak >= 2 && ps2AutoGovLevel < 3) {
-                            ps2AutoGovLevel++
-                            ps2AutoLowStreak = 0
-                            RetroHostHelper.applyPs2AutoGovernorLevel(retroView, ps2AutoGovLevel)
-                        }
-                    } else if (stats.fps >= 55f && stats.emuAvgMs <= 12.5f) {
-                        ps2AutoHighStreak++
-                        ps2AutoLowStreak = 0
-                        if (ps2AutoHighStreak >= 4 && ps2AutoGovLevel > 0) {
-                            ps2AutoGovLevel--
-                            ps2AutoHighStreak = 0
-                            RetroHostHelper.applyPs2AutoGovernorLevel(retroView, ps2AutoGovLevel)
-                        }
-                    } else {
-                        ps2AutoLowStreak = 0
-                        ps2AutoHighStreak = 0
-                    }
-                }
-            }
-            perfHudHandler.postDelayed(this, 1500L)
-        }
-    }
-
-    private fun schedulePs2AutoGov(delayMs: Long = 1500L) {
-        perfHudHandler.removeCallbacks(ps2AutoGovRunnable)
-        if (!isFinishing && !isDestroyed && rom?.system == ConsoleSystem.PS2 && ps2SpeedMode == "auto" && ps2BootConfirmed) {
-            perfHudHandler.postDelayed(ps2AutoGovRunnable, delayMs)
-        }
-    }
-
     private fun schedulePerfHudTick() {
         perfHudHandler.removeCallbacks(perfHudTickRunnable)
-        if (showPerfHud || perfLogActive) perfHudHandler.post(perfHudTickRunnable)
+        if (showPerfHud) perfHudHandler.post(perfHudTickRunnable)
     }
 
     override fun onResume() {
         super.onResume()
         sramSavedThisPause = false
         RetroHostHelper.enableImmersiveFullscreen(this)
-        if (showPerfHud || perfLogActive) schedulePerfHudTick()
-        if (rom?.system == ConsoleSystem.PS2) {
-            if (!ps2BootConfirmed) {
-                perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
-                perfHudHandler.postDelayed(ps2WatchdogRunnable, 400L)
-            } else if (ps2SpeedMode == "auto") {
-                schedulePs2AutoGov(1500L)
-            }
-        }
+        if (showPerfHud) schedulePerfHudTick()
     }
 
     override fun onPause() {
         perfHudHandler.removeCallbacks(perfHudTickRunnable)
-        perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
-        perfHudHandler.removeCallbacks(ps2AutoGovRunnable)
-        if (perfLogActive && perfLogLines.size >= 4) {
-            finishPerfLogCapture(stoppedEarly = true)
-        }
         resetAllTouchInputState()
-        if (!sramSavedThisPause && rom?.system != ConsoleSystem.PS2) {
+        if (!sramSavedThisPause) {
             rom?.let { RetroHostHelper.persistSramSafe(retroView, repo, it.id) }
             sramSavedThisPause = true
         }
@@ -1412,8 +1196,6 @@ class EmulationActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        perfHudHandler.removeCallbacks(ps2WatchdogRunnable)
-        perfHudHandler.removeCallbacks(ps2AutoGovRunnable)
         displayManager?.unregisterDisplayListener(displayListener)
         detachPresentation()
         val terminateGameProcess = isFinishing && !isChangingConfigurations
@@ -1514,8 +1296,7 @@ class EmulationActivity : AppCompatActivity() {
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_TV_SHADER, chosen.id).apply()
                 } else {
                     shaderPreset = chosen
-                    val key = if (activeRom.system == ConsoleSystem.PS2) KEY_PS2_SHADER else KEY_SHADER
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(key, chosen.id).apply()
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_SHADER, chosen.id).apply()
                 }
                 RetroHostHelper.applyShaderPreset(retroView, chosen, activeRom.system)
                 rebuildPauseButtons(activeRom, focusTag = "shader")
@@ -1532,9 +1313,7 @@ class EmulationActivity : AppCompatActivity() {
         runCatching {
             val bytes = rv.serializeState()
             repo.getStateFile(activeRom.id, slot).writeBytes(bytes)
-            if (activeRom.system != ConsoleSystem.PS2) {
-                RetroHostHelper.persistSramSafe(rv, repo, activeRom.id)
-            }
+            RetroHostHelper.persistSramSafe(rv, repo, activeRom.id)
             Toast.makeText(this, "Сохранено в слот $slot", Toast.LENGTH_SHORT).show()
         }.onFailure {
             Toast.makeText(this, "Ошибка сохранения: ${it.message}", Toast.LENGTH_SHORT).show()
@@ -1581,15 +1360,8 @@ class EmulationActivity : AppCompatActivity() {
         dualShockMode = !dualShockMode
         HardwareControllerConfig.setPs1DualShockEnabled(this, dualShockMode)
         ps1Gamepad?.analogVisible = dualShockMode
-        val sys = rom?.system ?: ConsoleSystem.PS1
-        val targetSys = if (sys == ConsoleSystem.PS2) ConsoleSystem.PS2 else ConsoleSystem.PS1
-        RetroHostHelper.applyControllerMode(retroView, targetSys, sixButtonSega, dualShockMode)
-        val label = when {
-            targetSys == ConsoleSystem.PS2 && dualShockMode -> "DualShock 2 Analog ✓"
-            targetSys == ConsoleSystem.PS2 -> "PS2 Digital ✓"
-            dualShockMode -> "DualShock Analog ✓"
-            else -> "PS1 Digital ✓"
-        }
+        RetroHostHelper.applyControllerMode(retroView, ConsoleSystem.PS1, sixButtonSega, dualShockMode)
+        val label = if (dualShockMode) "DualShock Analog ✓" else "PS1 Digital ✓"
         Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
     }
 

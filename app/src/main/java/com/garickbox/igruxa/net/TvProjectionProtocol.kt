@@ -119,10 +119,10 @@ object TvProjectionProtocol {
     const val PKT_AUDIO_ADPCM: Byte = 6
     const val PKT_PING: Byte = 7
 
-    // UDP video packet header: MAGIC_UDP_VIDEO (2) + seq (4 LE) + flags (4 LE) + ptsUs (8 LE) + len (4 LE) + payload
+    // UDP video packet header: MAGIC_UDP_VIDEO (2) + seq (4 LE) + flags (4 LE) + ptsUs (8 LE) + totalLen (4 LE) + fragIdx (4 LE) + fragCount (4 LE)
     const val MAGIC_UDP_VIDEO_0: Byte = 0x49 // 'I'
     const val MAGIC_UDP_VIDEO_1: Byte = 0x56 // 'V'
-    const val UDP_VIDEO_HEADER_SIZE = 22
+    const val UDP_VIDEO_HEADER_SIZE = 30
     const val UDP_VIDEO_MAX_PAYLOAD = 1400
     const val UDP_VIDEO_JITTER_FRAMES = 3
 
@@ -135,6 +135,7 @@ object TvProjectionProtocol {
     const val CMD_REMOTE_KEY: Byte = 16
     const val CMD_REMOTE_MOTION: Byte = 17
     const val CMD_TOGGLE_PAUSE_MENU: Byte = 18
+    const val CMD_REQUEST_SYNC_FRAME: Byte = 19
 
     private const val NSD_TYPE = "_igruxa._tcp."
     private const val DISCOVERY_QUERY = "IGRUXA_DISCOVER_V1"

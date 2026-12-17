@@ -124,12 +124,6 @@ object UpscaleNativeBridge {
         if (raw.isBlank()) return ""
         val lower = raw.lowercase()
         return when {
-            "valid ps2 bios" in lower || "bios" in lower ->
-                "PCSX2 не нашёл подходящий BIOS PlayStation 2 в system/pcsx2/bios/ ($raw)."
-            "system.cnf" in lower ->
-                "В образе не найден файл SYSTEM.CNF (не PS2-диск или повреждена структура ISO9660)."
-            "boot2" in lower ->
-                "В SYSTEM.CNF нет параметра BOOT2= (вероятно, это диск PS1 или неполная сборка)."
             "failed to open chd" in lower || "chd" in lower && "fail" in lower ->
                 "Не удалось открыть сжатый .chd образ ($raw)."
             "vulkan" in lower ->

@@ -539,16 +539,10 @@ void cpu_affinity_tick(uint64_t frameTick) {
 
         if (
             std::strncmp(comm, "CPU Thread", 10) == 0 ||
-            std::strncmp(comm, "EE", 2) == 0 ||
-            std::strncmp(comm, "PS2VM", 5) == 0
+            std::strncmp(comm, "retro", 5) == 0 ||
+            std::strncmp(comm, "Retro", 5) == 0
         ) {
             sched_setaffinity(tid, sizeof(cpu_set_t), &g_cpuAff.emuBigSet);
-        } else if (
-            std::strncmp(comm, "MTVU", 4) == 0 ||
-            std::strncmp(comm, "GS", 2) == 0 ||
-            std::strncmp(comm, "VU", 2) == 0
-        ) {
-            sched_setaffinity(tid, sizeof(cpu_set_t), &g_cpuAff.gsRenderSet);
         } else if (
             std::strncmp(comm, "RenderThread", 12) == 0 ||
             std::strncmp(comm, "hwui", 4) == 0 ||
@@ -2216,7 +2210,7 @@ void vk_bridge_context_reset() {
     defaultApp.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     defaultApp.pApplicationName = "IGRUXA";
     defaultApp.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-    defaultApp.pEngineName = "PCSX2";
+    defaultApp.pEngineName = "IGRUXA";
     defaultApp.engineVersion = VK_MAKE_VERSION(1, 0, 0);
     defaultApp.apiVersion = VK_API_VERSION_1_1;
 
@@ -2272,7 +2266,7 @@ void vk_bridge_context_reset() {
         );
     }
     if (!created || vkCtx.device == VK_NULL_HANDLE || vkCtx.queue == VK_NULL_HANDLE) {
-        set_last_error("Failed to initialize Vulkan logical device for PS2");
+        set_last_error("Failed to initialize Vulkan logical device");
         vk_bridge_destroy_vulkan_device_instance();
         return;
     }
@@ -3044,7 +3038,6 @@ struct ProxyState {
     enum retro_pixel_format srcPixelFormat = RETRO_PIXEL_FORMAT_RGB565;
     int upscaleScale = 2; // 1 = off, 2 = 2xBR, 3 = 3xBR
     bool passthrough = false;
-    bool isPcsx2 = false;
     bool coreFailed = false;
     uint32_t frameTick = 0;
 
@@ -3172,28 +3165,6 @@ bool proxy_environment(unsigned cmd, void* data) {
     }
 
     if (cmd == RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER && data != nullptr) {
-        if (g_state.isPcsx2) {
-            unsigned pref = RETRO_HW_CONTEXT_OPENGLES_VERSION;
-            if (g_state.hostEnv) {
-                struct retro_variable rv { "pcsx2_renderer", nullptr };
-                if (g_state.hostEnv(RETRO_ENVIRONMENT_GET_VARIABLE, &rv) && rv.value != nullptr) {
-                    if (std::strcmp(rv.value, "OpenGL") == 0) {
-                        pref = RETRO_HW_CONTEXT_OPENGLES_VERSION;
-                    } else if (std::strcmp(rv.value, "Software (HW)") == 0 ||
-                               std::strcmp(rv.value, "Software (SW)") == 0) {
-                        pref = RETRO_HW_CONTEXT_NONE;
-                    } else if (ensure_vulkan_loader()) {
-                        pref = RETRO_HW_CONTEXT_VULKAN;
-                    }
-                } else if (ensure_vulkan_loader()) {
-                    pref = RETRO_HW_CONTEXT_VULKAN;
-                }
-            } else if (ensure_vulkan_loader()) {
-                pref = RETRO_HW_CONTEXT_VULKAN;
-            }
-            *static_cast<unsigned*>(data) = pref;
-            return true;
-        }
         return g_state.hostEnv ? g_state.hostEnv(cmd, data) : false;
     }
 
@@ -3235,11 +3206,6 @@ bool proxy_environment(unsigned cmd, void* data) {
     }
 
     if (cmd == RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT) {
-        if (g_state.isPcsx2 && !g_vk.active) {
-            g_glGuard.enabled = true;
-            g_perf.glesSharedGuard.store(true, std::memory_order_relaxed);
-            return true;
-        }
         return g_state.hostEnv ? g_state.hostEnv(cmd, data) : false;
     }
 #endif
@@ -3247,8 +3213,8 @@ bool proxy_environment(unsigned cmd, void* data) {
     if (cmd == RETRO_ENVIRONMENT_SET_HW_RENDER && data != nullptr) {
         auto* cb = static_cast<struct retro_hw_render_callback*>(data);
 #ifdef __ANDROID__
-        // Desktop GL / Direct3D do not exist on Android EGL; reject cleanly so PCSX2
-        // tries OpenGL ES 3.1 next instead of LibretroDroid blindly accepting desktop GL.
+        // Desktop GL / Direct3D do not exist on Android EGL; reject cleanly so the core
+        // tries OpenGL ES next instead of LibretroDroid blindly accepting desktop GL.
         if (cb->context_type != RETRO_HW_CONTEXT_VULKAN &&
             cb->context_type != RETRO_HW_CONTEXT_OPENGLES2 &&
             cb->context_type != RETRO_HW_CONTEXT_OPENGLES3 &&
@@ -3407,11 +3373,7 @@ void proxy_video_refresh(const void* data, unsigned width, unsigned height, size
         (void)tGl1;
 #endif
         if (data != nullptr && width > 0 && height > 0) {
-#ifdef __ANDROID__
-            if (g_state.isPcsx2 && !g_perf.rendererCaptured.load(std::memory_order_acquire)) {
-                set_renderer_label("Software (CPU)");
-            }
-#endif
+
             perf_on_video_presented(false);
         }
         return;
@@ -3496,11 +3458,6 @@ void ensure_core_loaded() {
         corePath = "libfceumm.so";
     }
     refresh_upscale_mode();
-    if (corePath.find("libpcsx2") != std::string::npos || corePath.find("pcsx2") != std::string::npos) {
-        g_state.isPcsx2 = true;
-        g_state.passthrough = true;
-        g_state.upscaleScale = 1;
-    }
 
     g_state.handle = dlopen(corePath.c_str(), RTLD_LOCAL | RTLD_LAZY);
     if (!g_state.handle) {

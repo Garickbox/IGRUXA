@@ -16,7 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class CatalogSource(val label: String) {
-    GITHUB_CATALOG("Каталог IGRUXA (284)"),
+    GITHUB_CATALOG("Каталог IGRUXA (247)"),
     GAMEROMS_PS1("GameROMs PS1 Live"),
     CUSTOM("Свой GitHub / URL")
 }
@@ -50,7 +50,6 @@ object GameCatalogClient {
     const val GAMEROMS_PS1_URL = "https://gameroms.ru/platforms/ps1"
 
     private val PS1_RELEASE_EXTS = setOf("chd", "pbp", "iso", "img", "cue", "m3u", "exe", "rom")
-    private val PS2_RELEASE_EXTS = setOf("cso", "isz", "elf")
 
     suspend fun fetchCatalog(
         context: Context,
@@ -261,9 +260,9 @@ object GameCatalogClient {
             val fileName = obj.optString("fileName", url.substringAfterLast('/').substringBefore('?'))
                 .ifBlank { "game.bin" }
             val sysRaw = obj.optString("system", "").trim()
+            if (sysRaw.equals("ps2", ignoreCase = true) || sysRaw.equals("pcsx2", ignoreCase = true)) continue
             val sys = when {
                 sysRaw.isNotEmpty() -> ConsoleSystem.fromId(sysRaw)
-                fileName.substringAfterLast('.', "").lowercase() in PS2_RELEASE_EXTS -> ConsoleSystem.PS2
                 url.contains("GAMES-PS1", ignoreCase = true) ||
                     obj.optString("id").startsWith("gr_") ||
                     fileName.substringAfterLast('.', "").lowercase() in setOf("chd", "pbp", "cue", "iso", "img") -> ConsoleSystem.PS1
@@ -310,8 +309,6 @@ object GameCatalogClient {
                 val size = a.optLong("size", 0L)
                 val detectedSys = when {
                     isBios -> ConsoleSystem.PS1
-                    ext in PS2_RELEASE_EXTS -> ConsoleSystem.PS2
-                    (ext == "iso" || ext == "chd") && size > 760L * 1024L * 1024L -> ConsoleSystem.PS2
                     ext in PS1_RELEASE_EXTS -> ConsoleSystem.PS1
                     ext == "zip" && size > 12L * 1024L * 1024L -> ConsoleSystem.PS1
                     else -> ConsoleSystem.fromExtension(ext, size) ?: continue

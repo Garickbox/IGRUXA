@@ -192,9 +192,6 @@ class ConsoleMirrorHostService : Service() {
     private var gameLoaded: Boolean = false
     @Volatile
     private var gamePaused: Boolean = false
-    @Volatile
-    private var ps2ConfirmedForCurrentGame: Boolean = false
-    private var ps2StepCount: Int = 0
 
     private var hostIp = ""
     private var hostPort = TvProjectionProtocol.TCP_CONTROL_PORT
@@ -343,6 +340,8 @@ class ConsoleMirrorHostService : Service() {
         dropDeltaUntilKeyframe = false
         healthyStreak = 0
         lastConfigSent = null
+        videoSeqCounter.set(0)
+        videoUdpQueue.clear()
         startSafeForeground(found, withProjection = false)
 
         _status.value = MirrorHostStatus(
@@ -532,18 +531,19 @@ class ConsoleMirrorHostService : Service() {
                 var enc: MediaCodec? = null
                 try {
                     currentBitrate = initialBitrateTarget.coerceIn(MIN_BITRATE, MAX_BITRATE)
-                    // Build 23 encoder profile: default VBR + 3s IDR + KEY_LOW_LATENCY without KEY_LATENCY=1
-                    // (KEY_LATENCY=1 forces aggressive single-frame QP spikes on scrolling scenes)
                     val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate)
                         setInteger(MediaFormat.KEY_FRAME_RATE, 60)
                         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                    runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
-                    runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
-                    // Encoder-only low-latency: desired latency in frames (KEY_LATENCY),
-                    // NOT KEY_LOW_LATENCY which is decoder-only.
-                    runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
+                        if (prof.lowLatOnly) {
+                            runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                        }
+                        if (prof.noBFramesAndLowLat && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
+                            // Encoder-only low-latency: desired latency in frames (KEY_LATENCY)
+                            runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
+                        }
                     }
                     enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                     enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -656,6 +656,7 @@ class ConsoleMirrorHostService : Service() {
             try {
                 val addr = tvVideoAddr ?: return@Thread
                 sock = DatagramSocket(null).apply { reuseAddress = true }
+                videoUdpSocket = sock
                 val buf = ByteArray(TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE + TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD)
                 while (streaming.get() && myEpoch == sessionEpoch.get()) {
                     val frame = videoUdpQueue.poll()
@@ -689,6 +690,9 @@ class ConsoleMirrorHostService : Service() {
                 }
             } catch (_: Throwable) {
             } finally {
+                if (videoUdpSocket === sock) {
+                    videoUdpSocket = null
+                }
                 runCatching { sock?.close() }
             }
         }.apply {
@@ -954,6 +958,9 @@ class ConsoleMirrorHostService : Service() {
                         TvProjectionProtocol.CMD_TOGGLE_PAUSE_MENU -> {
                             remoteListener?.onRemoteTogglePauseMenu()
                         }
+                        TvProjectionProtocol.CMD_REQUEST_SYNC_FRAME -> {
+                            requestSyncFrame()
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -1180,13 +1187,6 @@ class ConsoleMirrorHostService : Service() {
                     } else {
                         GLES20.glViewport(0, 0, streamW, streamH)
                         LibretroDroid.step(activeView!!)
-                        if (activeSystem == ConsoleSystem.PS2 && !ps2ConfirmedForCurrentGame) {
-                            ps2StepCount++
-                            if (ps2StepCount >= 12) {
-                                ps2ConfirmedForCurrentGame = true
-                                RetroHostHelper.markPs2BootSucceeded(this@ConsoleMirrorHostService)
-                            }
-                        }
                         // Drain any button presses that arrived during core step immediately
                         while (true) {
                             val task = controlQueue.poll() ?: break
@@ -1241,8 +1241,6 @@ class ConsoleMirrorHostService : Service() {
     private fun loadGameOnGlThread(rom: RomEntry, hasAudio: Boolean = _status.value.hasAudio) {
         val localRepo = repo ?: return
         unloadActiveGameOnGlThread()
-        ps2ConfirmedForCurrentGame = false
-        ps2StepCount = 0
 
         val mainPrefs = getSharedPreferences("igruxa_prefs", MODE_PRIVATE)
         sixButtonSega = mainPrefs.getBoolean("sega_6btn", true)
@@ -1506,11 +1504,6 @@ class ConsoleMirrorHostService : Service() {
                 LibretroDroid.setControllerType(0, t)
                 LibretroDroid.setControllerType(1, t)
             }
-            ConsoleSystem.PS2 -> {
-                // PCSX2 libretro only accepts device ID 1 (DualShock 2) for gamepads; ID 5 unplugs the port.
-                LibretroDroid.setControllerType(0, 1)
-                LibretroDroid.setControllerType(1, 1)
-            }
             ConsoleSystem.NES -> Unit
         }
     }
@@ -1581,7 +1574,7 @@ class ConsoleMirrorHostService : Service() {
     private fun saveSramBlockingOnGlThread() {
         val r = repo ?: return
         val rom = currentRom ?: return
-        if (!gameLoaded || rom.system == ConsoleSystem.PS2) return
+        if (!gameLoaded) return
         runCatching {
             val bytes = LibretroDroid.serializeSRAM()
             if (bytes.isNotEmpty()) {
@@ -1700,24 +1693,14 @@ class ConsoleMirrorHostService : Service() {
         dualShockMode = !dualShockMode
         HardwareControllerConfig.setPs1DualShockEnabled(this, dualShockMode)
         val sys = currentRom?.system
-        if (gameLoaded && (sys == ConsoleSystem.PS1 || sys == ConsoleSystem.PS2)) {
+        if (gameLoaded && sys == ConsoleSystem.PS1) {
             controlQueue.offer(Runnable {
                 applyControllerTypeOnGlThread(sys)
-                if (sys == ConsoleSystem.PS2) {
-                    RetroHostHelper.applyPs2AnalogMode(callbackView, dualShockMode)
-                }
             })
         }
         _status.value = _status.value.copy(dualShockMode = dualShockMode)
         sendStateInfoToTv()
         return dualShockMode
-    }
-
-    fun applyPs2RuntimeOptions(speedMode: String, filter: String, resScale: String) {
-        if (!gameLoaded || currentRom?.system != ConsoleSystem.PS2) return
-        controlQueue.offer(Runnable {
-            RetroHostHelper.applyPs2RuntimeOptions(this, callbackView, speedMode, filter, resScale)
-        })
     }
 
     fun reloadCurrentGame() {
@@ -1836,6 +1819,14 @@ class ConsoleMirrorHostService : Service() {
         streaming.set(false)
         gameLoaded = false
         gamePaused = false
+        videoUdpQueue.clear()
+        synchronized(videoUdpSignal) {
+            videoUdpSignal.notifyAll()
+        }
+        runCatching { videoUdpSocket?.close() }
+        videoUdpSocket = null
+        tvVideoAddr = null
+        pendingVideoBytes.set(0)
         txQueue.clear()
         synchronized(senderSignal) {
             senderSignal.notifyAll()

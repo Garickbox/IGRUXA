@@ -48,6 +48,7 @@ import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.TreeMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -112,6 +113,10 @@ class TvReceiverActivity : AppCompatActivity() {
     @Volatile
     private var activeMirrorThread: Thread? = null
     private val activeSessionId = AtomicLong(0L)
+    @Volatile
+    private var activeVideoUdpSocket: DatagramSocket? = null
+    @Volatile
+    private var activeVideoUdpThread: Thread? = null
     @Volatile
     private var reverseUdpSocket: DatagramSocket? = null
     @Volatile
@@ -621,7 +626,27 @@ class TvReceiverActivity : AppCompatActivity() {
                 }
             }
 
-            fun buildDecFormat(csd: ByteArray?, withLatencyKey: Boolean, withLowLatency: Boolean, withPriority: Boolean): MediaFormat {
+            val initialKeyframeLock = Any()
+            var pendingInitialKeyframe: Triple<ByteArray, Long, Int>? = null
+
+            fun submitFrameToDecoder(dec: MediaCodec, frameData: ByteArray, ptsUs: Long, flags: Int) {
+                val slot = dequeueInputSlotBlocking(dec)
+                if (slot >= 0) {
+                    dec.getInputBuffer(slot)?.apply {
+                        clear()
+                        put(frameData)
+                    }
+                    dec.queueInputBuffer(slot, 0, frameData.size, ptsUs, flags)
+                    synchronized(queueLock) {
+                        if (queuedFrameTimes.size >= 32) queuedFrameTimes.removeFirst()
+                        queuedFrameTimes.addLast(ptsUs to System.currentTimeMillis())
+                    }
+                } else {
+                    skippedFramesWindow.incrementAndGet()
+                }
+            }
+
+            fun buildDecFormat(csd: ByteArray?, withLowLatency: Boolean, withPriority: Boolean): MediaFormat {
                 return MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, session.width, session.height).apply {
                     if (csd != null && csd.isNotEmpty()) {
                         setByteBuffer("csd-0", ByteBuffer.wrap(csd))
@@ -632,7 +657,6 @@ class TvReceiverActivity : AppCompatActivity() {
                     if (withLowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
                     }
-                    // KEY_LATENCY is encoder-only; it has no effect on a decoder.
                 }
             }
 
@@ -643,10 +667,9 @@ class TvReceiverActivity : AppCompatActivity() {
                     decoder = it
                 }
                 val candidates = listOf(
-                    buildDecFormat(csd, withLatencyKey = true, withLowLatency = true, withPriority = true),
-                    buildDecFormat(csd, withLatencyKey = false, withLowLatency = true, withPriority = true),
-                    buildDecFormat(csd, withLatencyKey = false, withLowLatency = false, withPriority = true),
-                    buildDecFormat(csd, withLatencyKey = false, withLowLatency = false, withPriority = false)
+                    buildDecFormat(csd, withLowLatency = true, withPriority = true),
+                    buildDecFormat(csd, withLowLatency = false, withPriority = true),
+                    buildDecFormat(csd, withLowLatency = false, withPriority = false)
                 )
                 var configured = false
                 var lastErr: Throwable? = null
@@ -663,6 +686,14 @@ class TvReceiverActivity : AppCompatActivity() {
                 dec.start()
                 decoderStarted = true
                 decoderRef.set(dec)
+                val cachedKey = synchronized(initialKeyframeLock) {
+                    val k = pendingInitialKeyframe
+                    pendingInitialKeyframe = null
+                    k
+                }
+                if (cachedKey != null) {
+                    runCatching { submitFrameToDecoder(dec, cachedKey.first, cachedKey.second, cachedKey.third) }
+                }
                 drainThread = Thread {
                     val info = MediaCodec.BufferInfo()
                     val nextInfo = MediaCodec.BufferInfo()
@@ -706,72 +737,218 @@ class TvReceiverActivity : AppCompatActivity() {
             session.socket.soTimeout = 15000
             val udpVideo = DatagramSocket(null).apply {
                 reuseAddress = true
+                receiveBufferSize = 512 * 1024
                 soTimeout = 500
                 bind(InetSocketAddress(TvProjectionProtocol.UDP_VIDEO_PORT))
             }
+            activeVideoUdpSocket = udpVideo
+            class FragSlot(
+                val data: ByteArray,
+                val flags: Int,
+                val ptsUs: Long,
+                val count: Int,
+                val createdMs: Long
+            ) {
+                val seen = BooleanArray(count)
+                var got = 0
+            }
+            class ReadyVideoFrame(
+                val seq: Int,
+                val data: ByteArray,
+                val flags: Int,
+                val ptsUs: Long,
+                val readyMs: Long
+            )
             val udpBuf = ByteArray(TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE + TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD + 64)
             val udpPacket = DatagramPacket(udpBuf, udpBuf.size)
-            val assembled = HashMap<Int, ByteArray>()
-            val fragTotal = HashMap<Int, Int>()
-            val fragGot = HashMap<Int, Int>()
-            Thread {
+            val inflight = HashMap<Int, FragSlot>()
+            val readyFrames = TreeMap<Int, ReadyVideoFrame>()
+            var lastSubmittedSeq = -1
+            var waitingForKeyframe = true
+            var lastSyncReqMs = 0L
+
+            fun flushReadyFrames(nowMs: Long) {
+                val dec = decoderRef.get()
+                if (dec == null) {
+                    val keyEntry = readyFrames.entries.lastOrNull {
+                        (it.value.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                    }?.value
+                    if (keyEntry != null) {
+                        synchronized(initialKeyframeLock) {
+                            pendingInitialKeyframe = Triple(keyEntry.data, keyEntry.ptsUs, keyEntry.flags)
+                        }
+                        lastSubmittedSeq = keyEntry.seq
+                        waitingForKeyframe = false
+                    }
+                    readyFrames.clear()
+                    return
+                }
+                while (readyFrames.isNotEmpty()) {
+                    val firstEntry = readyFrames.firstEntry() ?: break
+                    val frame = firstEntry.value
+                    val isKey = (frame.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                    if (lastSubmittedSeq >= 0 && frame.seq <= lastSubmittedSeq) {
+                        readyFrames.remove(frame.seq)
+                        continue
+                    }
+                    if (waitingForKeyframe) {
+                        if (isKey) {
+                            readyFrames.remove(frame.seq)
+                            submitFrameToDecoder(dec, frame.data, frame.ptsUs, frame.flags)
+                            lastSubmittedSeq = frame.seq
+                            waitingForKeyframe = false
+                            continue
+                        } else {
+                            val newerKey = readyFrames.values.firstOrNull {
+                                (it.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                            }
+                            if (newerKey != null) {
+                                val dropped = readyFrames.headMap(newerKey.seq, false).size
+                                if (dropped > 0) skippedFramesWindow.addAndGet(dropped)
+                                readyFrames.headMap(newerKey.seq, false).clear()
+                                continue
+                            }
+                            if (nowMs - frame.readyMs >= 40L) {
+                                readyFrames.remove(frame.seq)
+                                skippedFramesWindow.incrementAndGet()
+                                if (nowMs - lastSyncReqMs >= 250L) {
+                                    lastSyncReqMs = nowMs
+                                    sendReverseCommand(TvProjectionProtocol.CMD_REQUEST_SYNC_FRAME)
+                                }
+                                continue
+                            }
+                            break
+                        }
+                    }
+                    val expectedSeq = lastSubmittedSeq + 1
+                    if (frame.seq == expectedSeq) {
+                        readyFrames.remove(frame.seq)
+                        submitFrameToDecoder(dec, frame.data, frame.ptsUs, frame.flags)
+                        lastSubmittedSeq = frame.seq
+                        continue
+                    }
+                    val jumpKey = readyFrames.values.lastOrNull {
+                        (it.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                    }
+                    if (jumpKey != null) {
+                        val dropped = readyFrames.headMap(jumpKey.seq, false).size
+                        if (dropped > 0) skippedFramesWindow.addAndGet(dropped)
+                        readyFrames.headMap(jumpKey.seq, false).clear()
+                        readyFrames.remove(jumpKey.seq)
+                        submitFrameToDecoder(dec, jumpKey.data, jumpKey.ptsUs, jumpKey.flags)
+                        lastSubmittedSeq = jumpKey.seq
+                        waitingForKeyframe = false
+                        continue
+                    }
+                    val waitedMs = nowMs - frame.readyMs
+                    if (readyFrames.size > TvProjectionProtocol.UDP_VIDEO_JITTER_FRAMES || waitedMs >= 18L) {
+                        val droppedCount = maxOf(1, frame.seq - expectedSeq)
+                        skippedFramesWindow.addAndGet(droppedCount)
+                        waitingForKeyframe = true
+                        if (nowMs - lastSyncReqMs >= 250L) {
+                            lastSyncReqMs = nowMs
+                            sendReverseCommand(TvProjectionProtocol.CMD_REQUEST_SYNC_FRAME)
+                        }
+                        if (readyFrames.size > TvProjectionProtocol.UDP_VIDEO_JITTER_FRAMES) {
+                            readyFrames.remove(frame.seq)
+                        }
+                        continue
+                    }
+                    break
+                }
+            }
+
+            val udpVideoThread = Thread {
                 try {
                     while (mirrorActive.get() && mySessionId == activeSessionId.get()) {
-                        try {
+                        udpVideo.soTimeout = if (readyFrames.isNotEmpty()) 12 else 500
+                        val received = try {
                             udpVideo.receive(udpPacket)
+                            true
                         } catch (_: SocketTimeoutException) {
-                            continue
+                            false
                         } catch (_: Throwable) {
                             break
                         }
-                        val len = udpPacket.length
-                        if (len < TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE) continue
-                        val bb = ByteBuffer.wrap(udpBuf, 0, len).order(ByteOrder.LITTLE_ENDIAN)
-                        if (bb.get(0) != TvProjectionProtocol.MAGIC_UDP_VIDEO_0 ||
-                            bb.get(1) != TvProjectionProtocol.MAGIC_UDP_VIDEO_1
-                        ) continue
-                        val seq = bb.int
-                        val flags = bb.int
-                        val pts = bb.long
-                        val total = bb.int
-                        val idx = bb.int
-                        val count = bb.int
-                        if (total <= 0 || total > 8 * 1024 * 1024 || count <= 0 || idx < 0 || idx >= count) continue
-                        val payload = udpBuf.copyOfRange(TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE, len)
-                        var data = assembled[seq]
-                        if (data == null) {
-                            if (assembled.size > 64) assembled.clear()
-                            data = ByteArray(total)
-                            assembled[seq] = data
-                            fragTotal[seq] = count
-                            fragGot[seq] = 0
-                        }
-                        val off = idx * TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD
-                        payload.copyInto(data, off)
-                        fragGot[seq] = (fragGot[seq] ?: 0) + 1
-                        if (fragGot[seq] == count) {
-                            val frame = assembled.remove(seq) ?: continue
-                            fragTotal.remove(seq)
-                            fragGot.remove(seq)
-                            val dec = decoderRef.get() ?: continue
-                            val slot = dequeueInputSlotBlocking(dec)
-                            if (slot >= 0) {
-                                dec.getInputBuffer(slot)?.apply {
-                                    clear()
-                                    put(frame)
+                        val nowMs = System.currentTimeMillis()
+                        if (received) {
+                            val len = udpPacket.length
+                            if (len >= TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE) {
+                                val bb = ByteBuffer.wrap(udpBuf, 0, len).order(ByteOrder.LITTLE_ENDIAN)
+                                val m0 = bb.get()
+                                val m1 = bb.get()
+                                if (m0 == TvProjectionProtocol.MAGIC_UDP_VIDEO_0 &&
+                                    m1 == TvProjectionProtocol.MAGIC_UDP_VIDEO_1
+                                ) {
+                                    val seq = bb.int
+                                    val flags = bb.int
+                                    val pts = bb.long
+                                    val total = bb.int
+                                    val idx = bb.int
+                                    val count = bb.int
+                                    val expectedCount = maxOf(
+                                        1,
+                                        (total + TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD - 1) / TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD
+                                    )
+                                    val payloadLen = len - TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE
+                                    val off = idx.toLong() * TvProjectionProtocol.UDP_VIDEO_MAX_PAYLOAD.toLong()
+                                    if (total in 1..(8 * 1024 * 1024) &&
+                                        count == expectedCount &&
+                                        idx in 0 until count &&
+                                        payloadLen > 0 &&
+                                        off >= 0L &&
+                                        off + payloadLen <= total.toLong() &&
+                                        !(lastSubmittedSeq >= 0 && seq <= lastSubmittedSeq)
+                                    ) {
+                                        var slot = inflight[seq]
+                                        if (slot == null || slot.data.size != total || slot.count != count) {
+                                            if (inflight.size >= 48) {
+                                                val it = inflight.entries.iterator()
+                                                while (it.hasNext()) {
+                                                    val e = it.next()
+                                                    if (nowMs - e.value.createdMs > 120L || e.key < seq - 16) {
+                                                        it.remove()
+                                                    }
+                                                }
+                                                if (inflight.size >= 64) inflight.clear()
+                                            }
+                                            slot = FragSlot(ByteArray(total), flags, pts, count, nowMs)
+                                            inflight[seq] = slot
+                                        }
+                                        if (!slot.seen[idx]) {
+                                            slot.seen[idx] = true
+                                            udpBuf.copyInto(
+                                                slot.data,
+                                                destinationOffset = off.toInt(),
+                                                startIndex = TvProjectionProtocol.UDP_VIDEO_HEADER_SIZE,
+                                                endIndex = len
+                                            )
+                                            slot.got++
+                                            if (slot.got == slot.count) {
+                                                inflight.remove(seq)
+                                                readyFrames[seq] = ReadyVideoFrame(seq, slot.data, slot.flags, slot.ptsUs, nowMs)
+                                            }
+                                        }
+                                    }
                                 }
-                                dec.queueInputBuffer(slot, 0, frame.size, pts, flags)
-                                synchronized(queueLock) {
-                                    if (queuedFrameTimes.size >= 32) queuedFrameTimes.removeFirst()
-                                    queuedFrameTimes.addLast(pts to System.currentTimeMillis())
-                                }
-                            } else {
-                                skippedFramesWindow.incrementAndGet()
                             }
                         }
+                        if (inflight.isNotEmpty() && !received) {
+                            val it = inflight.entries.iterator()
+                            while (it.hasNext()) {
+                                val e = it.next()
+                                if (nowMs - e.value.createdMs > 120L) {
+                                    it.remove()
+                                }
+                            }
+                        }
+                        flushReadyFrames(nowMs)
                     }
                 } catch (_: Throwable) {
                 } finally {
+                    if (activeVideoUdpSocket === udpVideo) {
+                        activeVideoUdpSocket = null
+                    }
                     runCatching { udpVideo.close() }
                 }
             }.apply {
@@ -780,6 +957,7 @@ class TvReceiverActivity : AppCompatActivity() {
                 priority = Thread.MAX_PRIORITY
                 start()
             }
+            activeVideoUdpThread = udpVideoThread
             while (mirrorActive.get() && mySessionId == activeSessionId.get()) {
                 when (inp.readByte()) {
                     TvProjectionProtocol.PKT_VIDEO_CONFIG -> {
@@ -869,6 +1047,15 @@ class TvReceiverActivity : AppCompatActivity() {
         } finally {
             if (mySessionId == activeSessionId.get()) {
                 mirrorActive.set(false)
+            }
+            runCatching { activeVideoUdpSocket?.close() }
+            val vThread = activeVideoUdpThread
+            if (vThread != null && vThread !== Thread.currentThread()) {
+                runCatching { vThread.interrupt() }
+                runCatching { vThread.join(300L) }
+            }
+            if (activeVideoUdpThread === vThread) {
+                activeVideoUdpThread = null
             }
             runCatching { drainThread?.interrupt() }
             runCatching { drainThread?.join(250L) }
@@ -1009,6 +1196,8 @@ class TvReceiverActivity : AppCompatActivity() {
 
     private fun stopCurrentMirrorSession() {
         mirrorActive.set(false)
+        runCatching { activeVideoUdpSocket?.close() }
+        activeVideoUdpSocket = null
         runCatching { activeMirrorSession?.socket?.close() }
         activeMirrorSession = null
     }

@@ -130,15 +130,11 @@ object ControllerRemapDialog {
         val nesTab = UiKit.makeHardwareButton(context, "8-Bit", textSizeSp = 11f, padV = 7)
         val segaTab = UiKit.makeHardwareButton(context, "16-Bit", textSizeSp = 11f, padV = 7)
         val ps1Tab = UiKit.makeHardwareButton(context, "PS1", textSizeSp = 11f, padV = 7)
-        val ps2Tab = UiKit.makeHardwareButton(context, "PS2", textSizeSp = 11f, padV = 7)
         sysRow.addView(nesTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         sysRow.addView(segaTab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = UiKit.dp(context, 5)
         })
-        sysRow.addView(ps1Tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
-            marginStart = UiKit.dp(context, 5)
-        })
-        sysRow.addView(ps2Tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+        sysRow.addView(ps1Tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = UiKit.dp(context, 5)
         })
         container.addView(sysRow)
@@ -158,7 +154,6 @@ object ControllerRemapDialog {
             UiKit.styleHardwareButton(nesTab, currentSys == ConsoleSystem.NES, "#2C1416", UiKit.NES_RED, "#FCA5A5")
             UiKit.styleHardwareButton(segaTab, currentSys == ConsoleSystem.SEGA_MD, "#132038", UiKit.SEGA_BLUE, "#BFDBFE")
             UiKit.styleHardwareButton(ps1Tab, currentSys == ConsoleSystem.PS1, "#1E1B4B", UiKit.PS_INDIGO, "#E0E7FF")
-            UiKit.styleHardwareButton(ps2Tab, currentSys == ConsoleSystem.PS2, "#0B293D", UiKit.PS2_CYAN, "#BAE6FD")
 
             listContainer.removeAllViews()
             val gap = UiKit.dp(context, 6)
@@ -210,7 +205,6 @@ object ControllerRemapDialog {
         nesTab.setOnClickListener { currentSys = ConsoleSystem.NES; refreshList(0) }
         segaTab.setOnClickListener { currentSys = ConsoleSystem.SEGA_MD; refreshList(0) }
         ps1Tab.setOnClickListener { currentSys = ConsoleSystem.PS1; refreshList(0) }
-        ps2Tab.setOnClickListener { currentSys = ConsoleSystem.PS2; refreshList(0) }
 
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
