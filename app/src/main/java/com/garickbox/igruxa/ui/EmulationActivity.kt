@@ -87,7 +87,7 @@ class EmulationActivity : AppCompatActivity() {
     private lateinit var pauseQuickContainer: LinearLayout
     private lateinit var pauseAdvancedContainer: LinearLayout
     private lateinit var pauseExitContainer: LinearLayout
-    private lateinit var pauseAdvancedToggle: TextView
+    private lateinit var pauseAdvancedToggle: Button
     private var pauseAdvancedExpanded = false
     private lateinit var pauseTitleText: TextView
     private lateinit var pauseSubtitleText: TextView
