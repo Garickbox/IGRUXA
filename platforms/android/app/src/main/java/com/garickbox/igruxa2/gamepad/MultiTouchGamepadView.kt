@@ -31,9 +31,18 @@ class MultiTouchGamepadView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     enum class ControllerMode {
+        
         NES,
         SEGA_3BTN,
-        SEGA_6BTN
+        SEGA_6BTN,
+        SNES,
+        GBA,
+        N64,
+        NDS,
+        PSP,
+        ARCADE,
+        PS2
+    
     }
 
     private data class ControlOverride(
