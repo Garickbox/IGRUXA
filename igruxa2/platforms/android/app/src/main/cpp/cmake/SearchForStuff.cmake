@@ -9,8 +9,28 @@ find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 
 # --- Always-vendored deps (no system packages available or version too new) ---
-# These must be present under 3rdparty/ — cloned by the CI step "Clone missing 3rdparty dependencies".
-# If missing locally, CMake fails fast with a clear message instead of cryptic target_link_libraries errors.
+# Prefer local 3rdparty/ (cloned by CI step). If missing, fetch via FetchContent so the build
+# never dies with cryptic target_link_libraries errors about missing targets.
+include(FetchContent)
+
+function(armsx2_vendored_dep DEP_NAME GIT_URL GIT_TAG SOURCE_SUBDIR ALIAS_TARGET ALIAS_OF)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/${SOURCE_SUBDIR}/CMakeLists.txt")
+        message(STATUS "${DEP_NAME}: using local 3rdparty/${SOURCE_SUBDIR}")
+        add_subdirectory(3rdparty/${SOURCE_SUBDIR} EXCLUDE_FROM_ALL)
+    else()
+        message(STATUS "${DEP_NAME}: not local, fetching ${GIT_URL}@${GIT_TAG}")
+        FetchContent_Declare(
+            ${DEP_NAME}
+            GIT_REPOSITORY ${GIT_URL}
+            GIT_TAG ${GIT_TAG}
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(${DEP_NAME})
+    endif()
+    if(NOT TARGET ${ALIAS_TARGET})
+        add_library(${ALIAS_TARGET} ALIAS ${ALIAS_OF})
+    endif()
+endfunction()
 
 # zstd — builds libzstd_static, we alias to Zstd::Zstd
 set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
@@ -22,10 +42,14 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/zstd/build/cmake/CMakeLists.txt")
 elseif(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/zstd/CMakeLists.txt")
     add_subdirectory(3rdparty/zstd EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/zstd not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(zstd_fetch "https://github.com/facebook/zstd.git" "v1.5.6" "zstd/build/cmake" Zstd::Zstd libzstd_static)
 endif()
 if(NOT TARGET Zstd::Zstd)
-    add_library(Zstd::Zstd ALIAS libzstd_static)
+    if(TARGET libzstd_static)
+        add_library(Zstd::Zstd ALIAS libzstd_static)
+    elseif(TARGET zstd::libzstd_static)
+        add_library(Zstd::Zstd ALIAS zstd::libzstd_static)
+    endif()
 endif()
 
 # freetype — builds 'freetype' target, we alias to Freetype::Freetype
@@ -37,24 +61,26 @@ set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
 if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/freetype/CMakeLists.txt")
     add_subdirectory(3rdparty/freetype EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/freetype not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(freetype_fetch "https://github.com/freetype/freetype.git" "VER-2-13-2" "freetype" Freetype::Freetype freetype)
 endif()
 if(NOT TARGET Freetype::Freetype)
-    add_library(Freetype::Freetype ALIAS freetype)
+    if(TARGET freetype)
+        add_library(Freetype::Freetype ALIAS freetype)
+    endif()
 endif()
 
 # plutovg — builds plutovg::plutovg alias natively
 if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/plutovg/CMakeLists.txt")
     add_subdirectory(3rdparty/plutovg EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/plutovg not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(plutovg_fetch "https://github.com/sammycage/plutovg.git" "v1.1.0" "plutovg" plutovg::plutovg plutovg)
 endif()
 
 # plutosvg — builds plutosvg::plutosvg alias natively, links plutovg
 if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/plutosvg/CMakeLists.txt")
     add_subdirectory(3rdparty/plutosvg EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/plutosvg not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(plutosvg_fetch "https://github.com/sammycage/plutosvg.git" "v0.0.7" "plutosvg" plutosvg::plutosvg plutosvg)
 endif()
 
 # SDL3
@@ -64,10 +90,14 @@ set(SDL_TEST OFF CACHE BOOL "" FORCE)
 if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/sdl3/CMakeLists.txt")
     add_subdirectory(3rdparty/sdl3 EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/sdl3 not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(sdl3_fetch "https://github.com/libsdl-org/SDL.git" "release-3.2.6" "sdl3" SDL3::SDL3 SDL3-static)
 endif()
 if(NOT TARGET SDL3::SDL3)
-    add_library(SDL3::SDL3 ALIAS SDL3-static)
+    if(TARGET SDL3-static)
+        add_library(SDL3::SDL3 ALIAS SDL3-static)
+    elseif(TARGET SDL3::SDL3-static)
+        add_library(SDL3::SDL3 ALIAS SDL3::SDL3-static)
+    endif()
 endif()
 
 # libjpeg-turbo — builds jpeg-static, we alias to JPEG::JPEG
@@ -77,15 +107,26 @@ set(WITH_TURBOJPEG OFF CACHE BOOL "" FORCE)
 if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/libjpeg-turbo/CMakeLists.txt")
     add_subdirectory(3rdparty/libjpeg-turbo EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/libjpeg-turbo not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(libjpeg_turbo_fetch "https://github.com/libjpeg-turbo/libjpeg-turbo.git" "3.0.0" "libjpeg-turbo" JPEG::JPEG jpeg-static)
 endif()
 # libjpeg-turbo doesn't set public include dirs; headers are in src/, config in build dir
-target_include_directories(jpeg-static PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/3rdparty/libjpeg-turbo/src>
-    $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/3rdparty/libjpeg-turbo>
-)
+if(TARGET jpeg-static)
+    target_include_directories(jpeg-static PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/3rdparty/libjpeg-turbo/src>
+        $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/3rdparty/libjpeg-turbo>
+    )
+elseif(TARGET jpeg)
+    target_include_directories(jpeg PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/3rdparty/libjpeg-turbo/src>
+        $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/3rdparty/libjpeg-turbo>
+    )
+endif()
 if(NOT TARGET JPEG::JPEG)
-    add_library(JPEG::JPEG ALIAS jpeg-static)
+    if(TARGET jpeg-static)
+        add_library(JPEG::JPEG ALIAS jpeg-static)
+    elseif(TARGET jpeg)
+        add_library(JPEG::JPEG ALIAS jpeg)
+    endif()
 endif()
 
 # libpng — builds png_static, we alias to PNG::PNG
@@ -96,10 +137,14 @@ set(PNG_TOOLS OFF CACHE BOOL "" FORCE)
 if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/libpng/CMakeLists.txt")
     add_subdirectory(3rdparty/libpng EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/libpng not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(libpng_fetch "https://github.com/pnggroup/libpng.git" "v1.6.43" "libpng" PNG::PNG png_static)
 endif()
 if(NOT TARGET PNG::PNG)
-    add_library(PNG::PNG ALIAS png_static)
+    if(TARGET png_static)
+        add_library(PNG::PNG ALIAS png_static)
+    elseif(TARGET png)
+        add_library(PNG::PNG ALIAS png)
+    endif()
 endif()
 
 # libwebp — builds webp, we alias to WebP::libwebp
@@ -115,10 +160,12 @@ set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
 if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/libwebp/CMakeLists.txt")
     add_subdirectory(3rdparty/libwebp EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/libwebp not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(libwebp_fetch "https://github.com/webmproject/libwebp.git" "v1.3.2" "libwebp" WebP::libwebp webp)
 endif()
 if(NOT TARGET WebP::libwebp)
-    add_library(WebP::libwebp ALIAS webp)
+    if(TARGET webp)
+        add_library(WebP::libwebp ALIAS webp)
+    endif()
 endif()
 
 # lz4
@@ -129,10 +176,14 @@ set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
 if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/lz4/build/cmake/CMakeLists.txt")
     add_subdirectory(3rdparty/lz4/build/cmake EXCLUDE_FROM_ALL)
 else()
-    message(FATAL_ERROR "3rdparty/lz4 not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+    armsx2_vendored_dep(lz4_fetch "https://github.com/lz4/lz4.git" "v1.10.0" "lz4/build/cmake" LZ4::LZ4 lz4_static)
 endif()
 if(NOT TARGET LZ4::LZ4)
-    add_library(LZ4::LZ4 ALIAS lz4_static)
+    if(TARGET lz4_static)
+        add_library(LZ4::LZ4 ALIAS lz4_static)
+    elseif(TARGET lz4::lz4_static)
+        add_library(LZ4::LZ4 ALIAS lz4::lz4_static)
+    endif()
 endif()
 
 # --- Platform-specific deps ---
