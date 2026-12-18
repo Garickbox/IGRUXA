@@ -3845,3 +3845,4 @@ echo "========================================="
 echo "  ГОТОВО! IGRUXA 2.0 успешно собрана."
 echo "  Дальше: git add -A && git commit -m 'feat: IGRUXA 2.0' && git push origin main"
 echo "========================================="
+# Trigger CI Fri Dec 18 14:52:59 MSK 2026
