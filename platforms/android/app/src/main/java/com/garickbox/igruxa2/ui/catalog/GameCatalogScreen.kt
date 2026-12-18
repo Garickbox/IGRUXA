@@ -83,7 +83,7 @@ fun GameCatalogScreen(onBack: () -> Unit) {
                 leading = { RoundAction("←", "Назад", onClick = onBack, controllerId = "catalog.back") },
                 horizontalPadding = 0.dp,
             )
-            RgPackBar(packs = packs, onChanged = { refresh++ })
+            RgPackBar(packs = packs, onSelectSystem = { selectedSystem = it }, onChanged = { refresh++ })
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -102,7 +102,14 @@ fun GameCatalogScreen(onBack: () -> Unit) {
             if (installed.isNotEmpty()) {
                 Text("Установленные ROM (${installed.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 installed.forEach { rom ->
-                    InstalledRomCard(rom = rom, onPlay = { RetroEmulationActivity.launch(ctx, rom.id) })
+                    InstalledRomCard(
+                        rom = rom,
+                        onPlay = { RetroEmulationActivity.launch(ctx, rom.id, returnHomeOnExit = false) },
+                        onDelete = {
+                            repo.deleteRom(rom.id); refresh++
+                            Toast.makeText(ctx, "Удалено: ${rom.title}", Toast.LENGTH_SHORT).show()
+                        },
+                    )
                 }
             }
 
@@ -122,7 +129,13 @@ fun GameCatalogScreen(onBack: () -> Unit) {
                         isBusy = downloadingId == game.id,
                         anyBusy = downloadingId != null,
                         progress = progress,
-                        onPlayExisting = { existing?.let { RetroEmulationActivity.launch(ctx, it.id) } },
+                        onPlayExisting = { existing?.let { RetroEmulationActivity.launch(ctx, it.id, returnHomeOnExit = false) } },
+                        onDeleteExisting = {
+                            existing?.let {
+                                repo.deleteRom(it.id); refresh++
+                                Toast.makeText(ctx, "Удалено: ${it.title}", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onInstall = {
                             if (downloadingId == null) {
                                 downloadingId = game.id; progress = 0

@@ -4,11 +4,13 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -27,8 +29,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.garickbox.igruxa2.catalog.ConsoleSystem
 import com.garickbox.igruxa2.rgpack.InstalledRgPack
 import com.garickbox.igruxa2.rgpack.RgPackInstaller
+import com.garickbox.igruxa2.rgpack.RgPackPresets
 import com.garickbox.igruxa2.rgpack.RgPackStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -37,6 +41,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun RgPackBar(
     packs: List<InstalledRgPack>,
+    onSelectSystem: (ConsoleSystem?) -> Unit,
     onChanged: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -74,12 +79,28 @@ fun RgPackBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Библиотеки .rgpack (${packs.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Text("Импорт сборок игр и BIOS одним файлом", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Библиотеки .rgpack (${3 + packs.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("3 встроенные библиотеки + импорт своих .rgpack", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Файл") }
                     Button(onClick = { expanded = !expanded }, enabled = !busy) { Text(if (expanded) "Скрыть" else "URL") }
+                }
+            }
+
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RgPackPresets.ALL_THREE.forEach { lib ->
+                    Surface(
+                        onClick = { onSelectSystem(lib.filterSystem) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text("📦 ${lib.title}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text(lib.subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
 

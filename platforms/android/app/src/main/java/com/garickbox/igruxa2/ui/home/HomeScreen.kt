@@ -1076,7 +1076,19 @@ fun HomeScreen(
             onDismiss = { menuGame = null },
             alignment = Alignment.BottomCenter,
         ) {
-          Surface(
+          if (game.platform == GamePlatform.PS1) {
+              val isHiddenPs1 = com.garickbox.igruxa2.HiddenGames.isHidden(game)
+              Ps1GameMenuSheet(
+                  game = game,
+                  isHidden = isHiddenPs1,
+                  onPlay = { viewModel.launch(game) },
+                  onToggleHidden = { viewModel.setHidden(game, !isHiddenPs1) },
+                  onDismiss = { menuGame = null },
+                  actionRow = { glyph, label, id, trailing, onClick ->
+                      GameMenuAction(glyph, label, id, trailing, onClick)
+                  },
+              )
+          } else Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = MaterialTheme.colorScheme.surface,

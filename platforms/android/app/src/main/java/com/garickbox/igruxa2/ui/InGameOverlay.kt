@@ -119,6 +119,16 @@ object InGameOverlay {
                     NativeApp.renderUpscalemultiplier(updated.output.upscaleFloat.coerceIn(0.25f, 8.0f))
                     MainActivityRuntime.upscale.value = updated.output.upscaleFloat.coerceIn(0.25f, 8.0f)
                 }
+                if (previous.graphics.tvShader != updated.graphics.tvShader &&
+                    MainActivityRuntime.eState.value != EmuState.STOPPED
+                ) {
+                    NativeApp.renderTvShader(updated.graphics.tvShader.coerceIn(0, 7))
+                }
+                if (previous.output.aspectRatio != updated.output.aspectRatio &&
+                    MainActivityRuntime.eState.value != EmuState.STOPPED
+                ) {
+                    NativeApp.setAspectRatio(updated.output.aspectRatio.coerceIn(0, 8))
+                }
                 if (MainActivityRuntime.eState.value != EmuState.STOPPED) {
                     val serial = currentSerial.value
                     if (!serial.isNullOrBlank()) {

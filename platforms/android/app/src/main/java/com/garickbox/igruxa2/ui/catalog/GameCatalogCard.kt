@@ -28,16 +28,15 @@ import com.garickbox.igruxa2.ui.common.StatusChip
 import com.garickbox.igruxa2.ui.settings.controllerFocusable
 
 @Composable
-fun InstalledRomCard(rom: RomEntry, onPlay: () -> Unit) {
+fun InstalledRomCard(rom: RomEntry, onPlay: () -> Unit, onDelete: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             StatusChip(rom.system.badge)
-            Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text(rom.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -46,8 +45,11 @@ fun InstalledRomCard(rom: RomEntry, onPlay: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            OutlinedButton(onClick = onDelete, modifier = Modifier.controllerFocusable("rom.del.${rom.id}", onConfirm = onDelete)) {
+                Text("🗑")
+            }
             Button(onClick = onPlay, modifier = Modifier.controllerFocusable("rom.play.${rom.id}", onConfirm = onPlay)) {
-                Text("▶ Играть")
+                Text("▶")
             }
         }
     }
@@ -61,6 +63,7 @@ fun CatalogGameCard(
     anyBusy: Boolean,
     progress: Int,
     onPlayExisting: () -> Unit,
+    onDeleteExisting: () -> Unit,
     onInstall: () -> Unit,
 ) {
     Surface(
@@ -69,9 +72,9 @@ fun CatalogGameCard(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusChip(game.system.badge)
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(2.dp))
                 Column(Modifier.weight(1f)) {
                     Text(game.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
@@ -81,8 +84,11 @@ fun CatalogGameCard(
                     )
                 }
                 if (existing != null) {
+                    OutlinedButton(onClick = onDeleteExisting, modifier = Modifier.controllerFocusable("cat.del.${game.id}", onConfirm = onDeleteExisting)) {
+                        Text("Удалить")
+                    }
                     Button(onClick = onPlayExisting, modifier = Modifier.controllerFocusable("cat.play.${game.id}", onConfirm = onPlayExisting)) {
-                        Text("Играть")
+                        Text("▶")
                     }
                 } else {
                     OutlinedButton(

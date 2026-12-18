@@ -1263,6 +1263,10 @@ open class MainActivityRuntime : ComponentActivity() {
                 println("@@ANDROID_LAUNCH_REJECT@@ reason=blank_uri title=${info?.title ?: ""}")
                 return
             }
+            val hostCtx = instance
+            if (hostCtx != null && com.garickbox.igruxa2.rom.Ps1LibraryBridge.tryLaunchFromLibrary(hostCtx, uri, info)) {
+                return
+            }
             // Remember the game for a post-exit re-launch from the Save Manager (#374).
             if (info != null) contextGame.value = info
             println(

@@ -247,6 +247,10 @@ android {
                     //   <unset>  -> normal release, LTO ON (unchanged).
                     val pgo = armsx2Pgo.get()
                     arguments += if (pgo == "generate") "-DLTO_PCSX2_CORE=OFF" else "-DLTO_PCSX2_CORE=ON"
+                    if (providers.gradleProperty("armsx2.ccache").orNull == "true") {
+                        arguments += "-DCMAKE_C_COMPILER_LAUNCHER=ccache"
+                        arguments += "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+                    }
                     val march = armsx2March.get().let { if (it.isBlank()) "" else " -march=$it" } +
                         armsx2MarchExtra.get().let { if (it.isBlank()) "" else " $it" }
                     arguments += "-DCMAKE_C_FLAGS=-O3 -g$march"

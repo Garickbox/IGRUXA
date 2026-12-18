@@ -35,12 +35,12 @@ import kotlin.math.abs
 
 class RetroEmulationActivity : ComponentActivity() {
     private lateinit var repo: RetroRomRepository
+    private var rootView: FrameLayout? = null
     private var rom: RomEntry? = null
     private var retroView: GLRetroView? = null
     private var touchBridge: RetroTouchBridge? = null
     private var quickMenu: RetroQuickMenu? = null
     private var layoutToolbar: RetroLayoutToolbar? = null
-    private var shaderIdx = 0
     private var ffActive = false
     private var muted = false
 
@@ -50,25 +50,28 @@ class RetroEmulationActivity : ComponentActivity() {
         val activeRom = repo.listRoms().firstOrNull { it.id == intent.getStringExtra(EXTRA_ROM_ID) }
         if (activeRom == null) {
             Toast.makeText(this, "ROM не найден в библиотеке", Toast.LENGTH_LONG).show()
-            finish(); return
+            exitToAppHome(); return
         }
         val issue = RetroDiagnostics.validateBeforeLaunch(this, activeRom)
         if (issue != null) {
             Toast.makeText(this, issue, Toast.LENGTH_LONG).show()
-            finish(); return
+            exitToAppHome(); return
         }
         rom = activeRom
         repo.markPlayed(activeRom.id)
         Ps1BiosManager.ensureRegionFallbacks(repo.getSystemDirectory())
         applyFullscreen()
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val rv = GLRetroView(this, RetroHostConfig.buildData(this, repo, activeRom, shaderIdx)).also {
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }.also { rootView = it }
+        val rv = GLRetroView(this, RetroHostConfig.buildData(this, repo, activeRom)).also {
             retroView = it
             lifecycle.addObserver(it)
         }
-        observeErrors(rv, activeRom)
-        root.addView(rv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        observeStreams(rv, activeRom)
+        root.addView(rv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+            RetroDisplayController.applyAspectLayout(rv, r - l, b - t, RetroDisplayController.getAspect(this))
+        }
 
         val isTv = (getSystemService(UI_MODE_SERVICE) as? UiModeManager)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
         val toolbar = RetroLayoutToolbar(
@@ -113,26 +116,36 @@ class RetroEmulationActivity : ComponentActivity() {
         setContentView(root)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                when {
-                    layoutToolbar?.visibility == View.VISIBLE -> touchBridge?.exitEditMode(save = true)
-                    else -> quickMenu?.toggle()
-                }
+                if (layoutToolbar?.visibility == View.VISIBLE) touchBridge?.exitEditMode(save = true)
+                else quickMenu?.toggle()
             }
         })
     }
 
-    private fun observeErrors(rv: GLRetroView, activeRom: RomEntry) {
+    private fun observeStreams(rv: GLRetroView, activeRom: RomEntry) {
+        lifecycleScope.launch {
+            rv.getGLRetroEvents().collectLatest { ev ->
+                if (ev is GLRetroView.GLRetroEvents.SurfaceCreated) {
+                    runOnUiThread {
+                        RetroDisplayController.applyShaderLive(rv, RetroDisplayController.getShader(this@RetroEmulationActivity))
+                        rootView?.let { root ->
+                            RetroDisplayController.applyAspectLayout(rv, root.width, root.height, RetroDisplayController.getAspect(this@RetroEmulationActivity))
+                        }
+                    }
+                }
+            }
+        }
         lifecycleScope.launch {
             rv.getGLRetroErrors().collectLatest { code ->
                 runOnUiThread {
                     val coreName = RetroDiagnostics.resolveCoreSoName(this@RetroEmulationActivity, activeRom.system)
                     val msg = when (code) {
                         LibretroDroid.ERROR_LOAD_LIBRARY -> "Не удалось загрузить ядро $coreName"
-                        LibretroDroid.ERROR_LOAD_GAME -> "Ошибка чтения ${activeRom.title}. Для PS1 проверьте .chd/.pbp или наличие .bin рядом с .cue."
+                        LibretroDroid.ERROR_LOAD_GAME -> "Ошибка чтения ${activeRom.title}. Для PS1 проверьте .chd/.pbp или .bin рядом с .cue."
                         else -> "Ошибка эмуляции (код $code)"
                     }
                     Toast.makeText(this@RetroEmulationActivity, msg, Toast.LENGTH_LONG).show()
-                    finish()
+                    exitToAppHome()
                 }
             }
         }
@@ -143,7 +156,7 @@ class RetroEmulationActivity : ComponentActivity() {
         val active = rom ?: return
         when (action) {
             RetroQuickMenu.Action.SAVE -> {
-                rv.serializeState()?.let { repo.saveStateBytes(active.id, 0, it) }
+                rv.serializeState().let { if (it.isNotEmpty()) repo.saveStateBytes(active.id, 0, it) }
                 Toast.makeText(this, "Сохранено в слот 1", Toast.LENGTH_SHORT).show()
             }
             RetroQuickMenu.Action.LOAD -> {
@@ -152,10 +165,26 @@ class RetroEmulationActivity : ComponentActivity() {
                 else Toast.makeText(this, "Слот 1 пуст", Toast.LENGTH_SHORT).show()
             }
             RetroQuickMenu.Action.SHADER -> {
-                shaderIdx = (shaderIdx + 1) % RetroHostConfig.shaders.size
-                rv.shader = RetroHostConfig.shaders[shaderIdx].second
+                val next = RetroDisplayController.getShader(this).next()
+                RetroDisplayController.setShader(this, next)
+                RetroDisplayController.applyShaderLive(rv, next)
                 refreshMenuLabels()
-                Toast.makeText(this, "Фильтр: ${RetroHostConfig.shaders[shaderIdx].first}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Фильтр: ${next.label}", Toast.LENGTH_SHORT).show()
+            }
+            RetroQuickMenu.Action.ASPECT -> {
+                val next = RetroDisplayController.getAspect(this).next()
+                RetroDisplayController.setAspect(this, next)
+                rootView?.let { RetroDisplayController.applyAspectLayout(rv, it.width, it.height, next) }
+                refreshMenuLabels()
+                Toast.makeText(this, "Экран: ${next.label}", Toast.LENGTH_SHORT).show()
+            }
+            RetroQuickMenu.Action.PRESET -> {
+                val next = RetroDisplayController.getPreset(this).next()
+                RetroDisplayController.applyPresetToRetro(this, next)
+                RetroDisplayController.applyShaderLive(rv, RetroDisplayController.getShader(this))
+                rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system))
+                refreshMenuLabels()
+                Toast.makeText(this, "Режим: ${next.label}", Toast.LENGTH_SHORT).show()
             }
             RetroQuickMenu.Action.TURBO -> {
                 ffActive = !ffActive; rv.frameSpeed = if (ffActive) 2 else 1; refreshMenuLabels()
@@ -172,13 +201,31 @@ class RetroEmulationActivity : ComponentActivity() {
                 saveSram(); recreate()
             }
             RetroQuickMenu.Action.RESUME -> Unit
-            RetroQuickMenu.Action.EXIT -> { saveSram(); finish() }
+            RetroQuickMenu.Action.EXIT -> exitToAppHome()
         }
+    }
+
+    private fun exitToAppHome() {
+        saveSram()
+        if (isTaskRoot || intent.getBooleanExtra(EXTRA_RETURN_HOME, false)) {
+            runCatching {
+                val mainCls = Class.forName("com.garickbox.igruxa2.Main")
+                startActivity(Intent(this, mainCls).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        finish()
     }
 
     private fun refreshMenuLabels() {
         val coreLabel = if (rom?.system == ConsoleSystem.PS1) RetroDiagnostics.getPs1CoreChoice(this).label else ""
-        quickMenu?.updateState(RetroHostConfig.shaders[shaderIdx].first, ffActive, muted, coreLabel)
+        quickMenu?.updateState(
+            shader = RetroDisplayController.getShader(this).label,
+            aspect = RetroDisplayController.getAspect(this).label,
+            preset = RetroDisplayController.getPreset(this).shortLabel,
+            turbo = ffActive,
+            muted = muted,
+            core = coreLabel,
+        )
     }
 
     private fun applyFullscreen() {
@@ -229,8 +276,11 @@ class RetroEmulationActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_ROM_ID = "rom_id"
-        fun launch(context: Context, romId: String) {
-            val intent = Intent(context, RetroEmulationActivity::class.java).putExtra(EXTRA_ROM_ID, romId)
+        private const val EXTRA_RETURN_HOME = "return_home"
+        fun launch(context: Context, romId: String, returnHomeOnExit: Boolean = false) {
+            val intent = Intent(context, RetroEmulationActivity::class.java)
+                .putExtra(EXTRA_ROM_ID, romId)
+                .putExtra(EXTRA_RETURN_HOME, returnHomeOnExit)
             if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         }

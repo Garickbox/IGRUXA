@@ -11,19 +11,11 @@ import com.garickbox.igruxa2.rgpack.RgPackInstaller
 import com.garickbox.igruxa2.rom.RetroRomRepository
 import com.garickbox.igruxa2.rom.RomEntry
 import com.swordfish.libretrodroid.GLRetroViewData
-import com.swordfish.libretrodroid.ShaderConfig
 import com.swordfish.libretrodroid.Variable
 import java.util.Locale
 import kotlin.concurrent.thread
 
 object RetroHostConfig {
-    val shaders = listOf(
-        "CUT3 (HD)" to ShaderConfig.CUT3(),
-        "Sharp 1×" to ShaderConfig.Sharp,
-        "CRT 90-х" to ShaderConfig.CRT,
-        "Стандарт" to ShaderConfig.Default,
-    )
-
     fun coreVariables(context: Context, system: ConsoleSystem): Array<Variable> = when (system) {
         ConsoleSystem.NES -> arrayOf(
             Variable("fceumm_nospritelimit", "enabled"),
@@ -35,21 +27,32 @@ object RetroHostConfig {
         )
         ConsoleSystem.PS1 -> {
             val core = RetroDiagnostics.getPs1CoreChoice(context)
+            val preset = RetroDisplayController.getPreset(context)
             val useHle = Ps1BiosManager.isPreferHle(context) || !Ps1BiosManager.hasValidBios(context)
             if (core == Ps1CoreChoice.SWANSTATION) {
+                val scale = when (preset) {
+                    EnginePreset.GRAPHICS -> "2"
+                    EnginePreset.BALANCED -> "1"
+                    EnginePreset.PERFORMANCE -> "1"
+                }
+                val pgxp = if (preset == EnginePreset.GRAPHICS) "true" else "false"
                 arrayOf(
                     Variable("duckstation_BIOS.PatchFastBoot", "true"),
-                    Variable("duckstation_GPU.ResolutionScale", "2"),
-                    Variable("duckstation_GPU.PGXPEnable", "true"),
+                    Variable("duckstation_GPU.ResolutionScale", scale),
+                    Variable("duckstation_GPU.PGXPEnable", pgxp),
                     Variable("duckstation_GPU.Renderer", "OpenGL"),
                 )
             } else {
+                val frameSkip = if (preset == EnginePreset.PERFORMANCE) "1" else "0"
+                val neonEnh = if (preset == EnginePreset.GRAPHICS) "enabled" else "disabled"
+                val dither = if (preset == EnginePreset.PERFORMANCE) "disabled" else "enabled"
                 arrayOf(
                     Variable("pcsx_rearmed_bios", if (useHle) "HLE" else "auto"),
                     Variable("pcsx_rearmed_drc", "enabled"),
-                    Variable("pcsx_rearmed_frameskip", "0"),
+                    Variable("pcsx_rearmed_frameskip", frameSkip),
+                    Variable("pcsx_rearmed_neon_enhancement_enable", neonEnh),
                     Variable("pcsx_rearmed_neon_interlace_enable", "disabled"),
-                    Variable("pcsx_rearmed_dithering", "enabled"),
+                    Variable("pcsx_rearmed_dithering", dither),
                     Variable("pcsx_rearmed_spu_interpolation", "gaussian"),
                 )
             }
@@ -63,15 +66,16 @@ object RetroHostConfig {
         ConsoleSystem.PS2 -> emptyArray()
     }
 
-    fun buildData(context: Context, repo: RetroRomRepository, rom: RomEntry, shaderIdx: Int): GLRetroViewData {
+    fun buildData(context: Context, repo: RetroRomRepository, rom: RomEntry): GLRetroViewData {
         val coreFile = RetroDiagnostics.resolveCoreFile(context, rom.system)
+        val shaderMode = RetroDisplayController.getShader(context)
         return GLRetroViewData(context).apply {
             coreFilePath = coreFile.absolutePath
             gameFilePath = rom.filePath
             systemDirectory = repo.getSystemDirectory().absolutePath
             savesDirectory = repo.getSavesDirectory().absolutePath
             saveRAMState = repo.loadSram(rom.id)
-            shader = shaders[shaderIdx.coerceIn(shaders.indices)].second
+            shader = shaderMode.toConfig()
             variables = coreVariables(context, rom.system)
             preferLowLatencyAudio = true
             rumbleEventsEnabled = rom.system in setOf(ConsoleSystem.PS1, ConsoleSystem.N64, ConsoleSystem.GBA)
@@ -89,11 +93,8 @@ object RetroHostConfig {
             thread(name = "rgpack-import", isDaemon = true) {
                 val res = RgPackInstaller.installFromUri(context, uri)
                 main.post {
-                    res.onSuccess {
-                        Toast.makeText(context, it.message, Toast.LENGTH_LONG).show()
-                    }.onFailure {
-                        Toast.makeText(context, "Ошибка .rgpack: ${it.message}", Toast.LENGTH_LONG).show()
-                    }
+                    res.onSuccess { Toast.makeText(context, it.message, Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(context, "Ошибка .rgpack: ${it.message}", Toast.LENGTH_LONG).show() }
                 }
             }
             return true
@@ -113,11 +114,8 @@ object RetroHostConfig {
             main.post {
                 res.onSuccess { entry ->
                     val err = RetroDiagnostics.validateBeforeLaunch(context, entry)
-                    if (err != null) {
-                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                    } else {
-                        RetroEmulationActivity.launch(context, entry.id)
-                    }
+                    if (err != null) Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    else RetroEmulationActivity.launch(context, entry.id, returnHomeOnExit = true)
                 }.onFailure { err ->
                     Toast.makeText(context, "Ошибка открытия файла: ${err.message}", Toast.LENGTH_LONG).show()
                 }

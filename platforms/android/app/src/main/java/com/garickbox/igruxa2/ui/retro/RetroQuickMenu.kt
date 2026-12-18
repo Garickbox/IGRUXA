@@ -19,13 +19,15 @@ class RetroQuickMenu(
     private val onAction: (Action) -> Unit,
 ) : FrameLayout(context) {
 
-    enum class Action { SAVE, LOAD, SHADER, TURBO, MUTE, EDIT_LAYOUT, CORE_SWITCH, RESUME, EXIT }
+    enum class Action { SAVE, LOAD, SHADER, ASPECT, PRESET, TURBO, MUTE, EDIT_LAYOUT, CORE_SWITCH, RESUME, EXIT }
 
     private data class Item(val action: Action, val icon: String, val label: String)
 
     private val buttons = mutableListOf<TextView>()
     private var selectedIndex = 0
-    private var shaderLabel = "CUT3 (HD)"
+    private var shaderLabel = "Sharp"
+    private var aspectLabel = "Авто"
+    private var presetLabel = "Баланс"
     private var turboOn = false
     private var muted = false
     private var coreLabel = "PCSX-ReARMed"
@@ -40,23 +42,22 @@ class RetroQuickMenu(
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 28, 36, 28)
+            setPadding(32, 24, 32, 24)
             background = GradientDrawable().apply {
-                setColor(Color.argb(242, 15, 23, 42))
-                cornerRadius = 36f
+                setColor(Color.argb(244, 15, 23, 42))
+                cornerRadius = 34f
                 setStroke(3, Color.argb(150, 56, 189, 248))
             }
             isClickable = true
         }
 
-        val header = TextView(context).apply {
+        card.addView(TextView(context).apply {
             text = "✿ $title"
-            textSize = 17f
+            textSize = 16f
             setTextColor(Color.parseColor("#E0F2FE"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 20)
-        }
-        card.addView(header)
+            setPadding(0, 0, 0, 14)
+        })
 
         grid = GridLayout(context).apply {
             columnCount = 3
@@ -67,8 +68,10 @@ class RetroQuickMenu(
         rebuildItems()
     }
 
-    fun updateState(shader: String, turbo: Boolean, muted: Boolean, core: String) {
+    fun updateState(shader: String, aspect: String, preset: String, turbo: Boolean, muted: Boolean, core: String) {
         shaderLabel = shader
+        aspectLabel = aspect
+        presetLabel = preset
         turboOn = turbo
         this.muted = muted
         coreLabel = core
@@ -82,13 +85,8 @@ class RetroQuickMenu(
         requestFocus()
     }
 
-    fun hide() {
-        visibility = View.GONE
-    }
-
-    fun toggle() {
-        if (visibility == View.VISIBLE) hide() else show()
-    }
+    fun hide() { visibility = View.GONE }
+    fun toggle() { if (visibility == View.VISIBLE) hide() else show() }
 
     fun handlePadKey(keyCode: Int): Boolean {
         if (visibility != View.VISIBLE) return false
@@ -100,13 +98,9 @@ class RetroQuickMenu(
             KeyEvent.KEYCODE_DPAD_DOWN -> selectedIndex = (selectedIndex + 3) % total
             KeyEvent.KEYCODE_DPAD_UP -> selectedIndex = (selectedIndex - 3 + total) % total
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                buttons[selectedIndex].performClick()
-                return true
+                buttons[selectedIndex].performClick(); return true
             }
-            KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK -> {
-                hide()
-                return true
-            }
+            KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK -> { hide(); return true }
             else -> return false
         }
         highlightSelection()
@@ -117,35 +111,35 @@ class RetroQuickMenu(
         val items = buildList {
             add(Item(Action.SAVE, "💾", "Сохранить"))
             add(Item(Action.LOAD, "📂", "Загрузить"))
-            add(Item(Action.SHADER, "🎨", shaderLabel))
-            add(Item(Action.TURBO, "⚡", if (turboOn) "Турбо 2× ВКЛ" else "Турбо 2×"))
+            add(Item(Action.PRESET, "⚡", "Режим:\n$presetLabel"))
+            add(Item(Action.SHADER, "🎨", "Фильтр:\n$shaderLabel"))
+            add(Item(Action.ASPECT, "📐", "Экран:\n$aspectLabel"))
+            add(Item(Action.TURBO, "⏩", if (turboOn) "Турбо 2× ВКЛ" else "Турбо 2×"))
             add(Item(Action.MUTE, if (muted) "🔇" else "🔊", if (muted) "Звук ВЫКЛ" else "Звук ВКЛ"))
             add(Item(Action.EDIT_LAYOUT, "🎛", "Макет"))
             if (showPs1CoreSwitch) add(Item(Action.CORE_SWITCH, "⚙", coreLabel))
             add(Item(Action.RESUME, "▶", "Играть"))
-            add(Item(Action.EXIT, "■", "Выход"))
+            add(Item(Action.EXIT, "■", "На главную"))
         }
         grid.removeAllViews()
         buttons.clear()
-        items.forEachIndexed { idx, item ->
+        items.forEach { item ->
             val tv = TextView(context).apply {
                 text = "${item.icon}\n${item.label}"
-                textSize = 13f
+                textSize = 12f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                setPadding(24, 20, 24, 20)
-                minWidth = 220
-                minHeight = 140
+                setPadding(18, 16, 18, 16)
+                minWidth = 210
+                minHeight = 126
                 setOnClickListener {
-                    hide()
+                    val keepOpen = item.action in setOf(Action.SHADER, Action.ASPECT, Action.PRESET, Action.TURBO, Action.MUTE)
+                    if (!keepOpen) hide()
                     onAction(item.action)
                 }
             }
-            grid.addView(tv, GridLayout.LayoutParams().apply {
-                setMargins(10, 10, 10, 10)
-            })
+            grid.addView(tv, GridLayout.LayoutParams().apply { setMargins(8, 8, 8, 8) })
             buttons += tv
-            if (idx == selectedIndex) selectedIndex = idx
         }
         if (selectedIndex >= buttons.size) selectedIndex = 0
         highlightSelection()
@@ -156,7 +150,7 @@ class RetroQuickMenu(
             val active = i == selectedIndex
             tv.background = GradientDrawable().apply {
                 setColor(if (active) Color.parseColor("#0284C7") else Color.parseColor("#1E293B"))
-                cornerRadius = 22f
+                cornerRadius = 20f
                 setStroke(if (active) 3 else 1, if (active) Color.parseColor("#BAE6FD") else Color.parseColor("#475569"))
             }
         }

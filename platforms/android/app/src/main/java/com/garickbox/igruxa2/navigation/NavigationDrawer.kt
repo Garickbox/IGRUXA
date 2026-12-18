@@ -223,30 +223,10 @@ private fun DrawerContent(selected: AppRoute, onNavigate: (AppRoute) -> Unit, on
         DrawerItem("renderer.section.texturePacks", "🖌️", AppRoute.TextureManager),
         // Namco System 246/256 arcade games: their folder, boot files, BIOS and imports.
         DrawerItem("arcade.title", "👾", AppRoute.Arcade, glyphIcon = com.garickbox.igruxa2.R.drawable.ic_arcade),
-    )
-    // Link-out rows: they reuse the existing onAction path (like Boot BIOS) rather than a
-    // destination, so they leave the drawer via startActivity and close it behind them.
-    val about = listOf(
-        DrawerItem("about.discord", "💬", iconRes = com.garickbox.igruxa2.R.drawable.ic_discord,
-            onAction = { openExternalUrl(context, DiscordUrl); onDismiss() }),
-        DrawerItem("about.github", "🐙", iconRes = com.garickbox.igruxa2.R.drawable.ic_github,
-            onAction = { openExternalUrl(context, GithubUrl); onDismiss() }),
-        DrawerItem("about.website", "🌐", onAction = { openExternalUrl(context, WebsiteUrl); onDismiss() }),
-        // In-app release notes. A destination rather than a link-out because the point is to read
-        // what changed without leaving for a browser — the GitHub row above is still there for
-        // anyone who wants the repo itself.
-        DrawerItem("news.title", "📰", AppRoute.News),
-        DrawerItem("friends.title", "👥", AppRoute.Friends, friendsBadge = true),
         DrawerItem("remoteplay.title", "📡", AppRoute.RemotePlay),
-        // About left the settings tab strip: it is a read-only page, not a setting, and it sat in
-        // the tab row costing a slot on every settings visit.
-        // Underclocking and TV mode: a page of its own, as in ARMSX3, not split across settings tabs.
         DrawerItem("underclock.title", "\uD83C\uDF21\uFE0F", AppRoute.Underclocking),
-        DrawerItem("about.title", "ℹ️", AppRoute.About),
-        // Problems outside a game (or with the one running behind the library). In-game reports
-        // start from the pause menu, where the scene can be captured.
-        DrawerItem("bugreport.menu.title", "⚑",
-            onAction = { com.garickbox.igruxa2.ui.bugreport.BugReportFlow.openGeneral(context); onDismiss() }),
+        DrawerItem("friends.title", "👥", AppRoute.Friends, friendsBadge = true),
+        DrawerItem("news.title", "📰", AppRoute.News),
     )
     // Exit gets its own trailing section. It was briefly filed under ABOUT, next to the Discord and
     // GitHub links, where nobody would think to look for "quit".
@@ -276,10 +256,7 @@ private fun DrawerContent(selected: AppRoute, onNavigate: (AppRoute) -> Unit, on
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         Spacer(Modifier.height(14.dp))
         DrawerSection(str("ra.options.header"), managers, selected, onNavigate)
-        Spacer(Modifier.height(14.dp))
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-        Spacer(Modifier.height(14.dp))
-        DrawerSection(str("about.section.header"), about, selected, onNavigate)
+
         Spacer(Modifier.height(14.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         Spacer(Modifier.height(14.dp))
