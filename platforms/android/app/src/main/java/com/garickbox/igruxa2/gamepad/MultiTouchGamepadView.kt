@@ -452,7 +452,10 @@ class MultiTouchGamepadView @JvmOverloads constructor(
                 )
             }
 
-            ControllerMode.SEGA_3BTN, ControllerMode.SEGA_6BTN -> {
+            ControllerMode.SEGA_3BTN, ControllerMode.SEGA_6BTN,
+            ControllerMode.SNES, ControllerMode.GBA, ControllerMode.N64,
+            ControllerMode.NDS, ControllerMode.PSP, ControllerMode.ARCADE,
+            ControllerMode.PS2 -> {
                 val segaR = actionR * 0.89f
                 val aCx = clusterRight - segaR * 4.35f
                 val aCy = clusterBottom - segaR * 1.05f
