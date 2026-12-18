@@ -9,38 +9,23 @@ find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 
 # --- Always-vendored deps (no system packages available or version too new) ---
-# If local 3rdparty/ dirs are missing (e.g. CI without build_igruxa2.sh), fetch them.
-
-include(FetchContent)
-
-function(armsx2_fetch_or_add_subdir DEP_NAME GIT_URL GIT_TAG SOURCE_SUBDIR)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/${SOURCE_SUBDIR}/CMakeLists.txt")
-        message(STATUS "${DEP_NAME}: using local 3rdparty/${SOURCE_SUBDIR}")
-        add_subdirectory(3rdparty/${SOURCE_SUBDIR} EXCLUDE_FROM_ALL)
-    else()
-        message(STATUS "${DEP_NAME}: fetching from ${GIT_URL}@${GIT_TAG}")
-        FetchContent_Declare(
-            ${DEP_NAME}
-            GIT_REPOSITORY ${GIT_URL}
-            GIT_TAG ${GIT_TAG}
-            GIT_SHALLOW TRUE
-        )
-        FetchContent_MakeAvailable(${DEP_NAME})
-    endif()
-endfunction()
+# These must be present under 3rdparty/ — cloned by the CI step "Clone missing 3rdparty dependencies".
+# If missing locally, CMake fails fast with a clear message instead of cryptic target_link_libraries errors.
 
 # zstd — builds libzstd_static, we alias to Zstd::Zstd
 set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
-armsx2_fetch_or_add_subdir(zstd_fetch "https://github.com/facebook/zstd.git" "v1.5.6" "zstd/build/cmake")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/zstd/build/cmake/CMakeLists.txt")
+    add_subdirectory(3rdparty/zstd/build/cmake EXCLUDE_FROM_ALL)
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/zstd/CMakeLists.txt")
+    add_subdirectory(3rdparty/zstd EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/zstd not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 if(NOT TARGET Zstd::Zstd)
-    if(TARGET libzstd_static)
-        add_library(Zstd::Zstd ALIAS libzstd_static)
-    elseif(TARGET zstd::libzstd_static)
-        add_library(Zstd::Zstd ALIAS zstd::libzstd_static)
-    endif()
+    add_library(Zstd::Zstd ALIAS libzstd_static)
 endif()
 
 # freetype — builds 'freetype' target, we alias to Freetype::Freetype
@@ -49,54 +34,58 @@ set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
 set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
 set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
 set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
-armsx2_fetch_or_add_subdir(freetype_fetch "https://github.com/freetype/freetype.git" "VER-2-13-2" "freetype")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/freetype/CMakeLists.txt")
+    add_subdirectory(3rdparty/freetype EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/freetype not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 if(NOT TARGET Freetype::Freetype)
-    if(TARGET freetype)
-        add_library(Freetype::Freetype ALIAS freetype)
-    endif()
+    add_library(Freetype::Freetype ALIAS freetype)
 endif()
 
 # plutovg — builds plutovg::plutovg alias natively
-armsx2_fetch_or_add_subdir(plutovg_fetch "https://github.com/sammycage/plutovg.git" "v1.1.0" "plutovg")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/plutovg/CMakeLists.txt")
+    add_subdirectory(3rdparty/plutovg EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/plutovg not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 
 # plutosvg — builds plutosvg::plutosvg alias natively, links plutovg
-armsx2_fetch_or_add_subdir(plutosvg_fetch "https://github.com/sammycage/plutosvg.git" "v0.0.7" "plutosvg")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/plutosvg/CMakeLists.txt")
+    add_subdirectory(3rdparty/plutosvg EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/plutosvg not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 
 # SDL3
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
-armsx2_fetch_or_add_subdir(sdl3_fetch "https://github.com/libsdl-org/SDL.git" "release-3.2.6" "sdl3")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/sdl3/CMakeLists.txt")
+    add_subdirectory(3rdparty/sdl3 EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/sdl3 not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 if(NOT TARGET SDL3::SDL3)
-    if(TARGET SDL3-static)
-        add_library(SDL3::SDL3 ALIAS SDL3-static)
-    elseif(TARGET SDL3::SDL3-static)
-        add_library(SDL3::SDL3 ALIAS SDL3::SDL3-static)
-    endif()
+    add_library(SDL3::SDL3 ALIAS SDL3-static)
 endif()
 
 # libjpeg-turbo — builds jpeg-static, we alias to JPEG::JPEG
 set(ENABLE_SHARED OFF CACHE BOOL "" FORCE)
 set(ENABLE_STATIC ON CACHE BOOL "" FORCE)
 set(WITH_TURBOJPEG OFF CACHE BOOL "" FORCE)
-armsx2_fetch_or_add_subdir(libjpeg_turbo_fetch "https://github.com/libjpeg-turbo/libjpeg-turbo.git" "3.0.0" "libjpeg-turbo")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/libjpeg-turbo/CMakeLists.txt")
+    add_subdirectory(3rdparty/libjpeg-turbo EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/libjpeg-turbo not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 # libjpeg-turbo doesn't set public include dirs; headers are in src/, config in build dir
-if(TARGET jpeg-static)
-    target_include_directories(jpeg-static PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/3rdparty/libjpeg-turbo/src>
-        $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/3rdparty/libjpeg-turbo>
-    )
-    if(NOT TARGET JPEG::JPEG)
-        add_library(JPEG::JPEG ALIAS jpeg-static)
-    endif()
-elseif(TARGET jpeg)
-    target_include_directories(jpeg PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/3rdparty/libjpeg-turbo/src>
-        $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/3rdparty/libjpeg-turbo>
-    )
-    if(NOT TARGET JPEG::JPEG)
-        add_library(JPEG::JPEG ALIAS jpeg)
-    endif()
+target_include_directories(jpeg-static PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/3rdparty/libjpeg-turbo/src>
+    $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/3rdparty/libjpeg-turbo>
+)
+if(NOT TARGET JPEG::JPEG)
+    add_library(JPEG::JPEG ALIAS jpeg-static)
 endif()
 
 # libpng — builds png_static, we alias to PNG::PNG
@@ -104,13 +93,13 @@ set(PNG_SHARED OFF CACHE BOOL "" FORCE)
 set(PNG_STATIC ON CACHE BOOL "" FORCE)
 set(PNG_TESTS OFF CACHE BOOL "" FORCE)
 set(PNG_TOOLS OFF CACHE BOOL "" FORCE)
-armsx2_fetch_or_add_subdir(libpng_fetch "https://github.com/pnggroup/libpng.git" "v1.6.43" "libpng")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/libpng/CMakeLists.txt")
+    add_subdirectory(3rdparty/libpng EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/libpng not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 if(NOT TARGET PNG::PNG)
-    if(TARGET png_static)
-        add_library(PNG::PNG ALIAS png_static)
-    elseif(TARGET png)
-        add_library(PNG::PNG ALIAS png)
-    endif()
+    add_library(PNG::PNG ALIAS png_static)
 endif()
 
 # libwebp — builds webp, we alias to WebP::libwebp
@@ -123,11 +112,13 @@ set(WEBP_BUILD_VWEBP OFF CACHE BOOL "" FORCE)
 set(WEBP_BUILD_WEBPINFO OFF CACHE BOOL "" FORCE)
 set(WEBP_BUILD_WEBPMUX OFF CACHE BOOL "" FORCE)
 set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
-armsx2_fetch_or_add_subdir(libwebp_fetch "https://github.com/webmproject/libwebp.git" "v1.3.2" "libwebp")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/libwebp/CMakeLists.txt")
+    add_subdirectory(3rdparty/libwebp EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/libwebp not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 if(NOT TARGET WebP::libwebp)
-    if(TARGET webp)
-        add_library(WebP::libwebp ALIAS webp)
-    endif()
+    add_library(WebP::libwebp ALIAS webp)
 endif()
 
 # lz4
@@ -135,13 +126,13 @@ set(LZ4_BUILD_CLI OFF CACHE BOOL "" FORCE)
 set(LZ4_BUILD_LEGACY_LZ4C OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
-armsx2_fetch_or_add_subdir(lz4_fetch "https://github.com/lz4/lz4.git" "v1.10.0" "lz4/build/cmake")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rdparty/lz4/build/cmake/CMakeLists.txt")
+    add_subdirectory(3rdparty/lz4/build/cmake EXCLUDE_FROM_ALL)
+else()
+    message(FATAL_ERROR "3rdparty/lz4 not found. Run the CI step 'Clone missing 3rdparty dependencies' first.")
+endif()
 if(NOT TARGET LZ4::LZ4)
-    if(TARGET lz4_static)
-        add_library(LZ4::LZ4 ALIAS lz4_static)
-    elseif(TARGET lz4::lz4_static)
-        add_library(LZ4::LZ4 ALIAS lz4::lz4_static)
-    endif()
+    add_library(LZ4::LZ4 ALIAS lz4_static)
 endif()
 
 # --- Platform-specific deps ---

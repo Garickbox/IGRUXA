@@ -21,6 +21,21 @@ jobs:
       - name: Checkout IGRUXA repo
         uses: actions/checkout@v4
 
+      - name: Clone missing 3rdparty dependencies
+        working-directory: igruxa2/platforms/android/app/src/main/cpp
+        run: |
+          mkdir -p 3rdparty
+          cd 3rdparty
+          [ -d zstd ] || git clone --depth 1 -b v1.5.6 https://github.com/facebook/zstd.git zstd
+          [ -d freetype ] || git clone --depth 1 -b VER-2-13-2 https://github.com/freetype/freetype.git freetype
+          [ -d sdl3 ] || git clone --depth 1 -b release-3.2.6 https://github.com/libsdl-org/SDL.git sdl3
+          [ -d libjpeg-turbo ] || git clone --depth 1 -b 3.0.0 https://github.com/libjpeg-turbo/libjpeg-turbo.git libjpeg-turbo
+          [ -d libpng ] || git clone --depth 1 -b v1.6.43 https://github.com/pnggroup/libpng.git libpng
+          [ -d libwebp ] || git clone --depth 1 -b v1.3.2 https://github.com/webmproject/libwebp.git libwebp
+          [ -d lz4 ] || git clone --depth 1 -b v1.10.0 https://github.com/lz4/lz4.git lz4
+          [ -d plutovg ] || git clone --depth 1 -b v1.1.0 https://github.com/sammycage/plutovg.git plutovg
+          [ -d plutosvg ] || git clone --depth 1 -b v0.0.7 https://github.com/sammycage/plutosvg.git plutosvg
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
