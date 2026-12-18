@@ -15,14 +15,14 @@ jobs:
       contents: write
     defaults:
       run:
-        working-directory: igruxa2/platforms/android
+        working-directory: platforms/android
 
     steps:
       - name: Checkout IGRUXA repo
         uses: actions/checkout@v4
 
       - name: Clone missing 3rdparty dependencies
-        working-directory: igruxa2/platforms/android/app/src/main/cpp
+        working-directory: platforms/android/app/src/main/cpp
         run: |
           mkdir -p 3rdparty
           cd 3rdparty
@@ -62,7 +62,7 @@ jobs:
         run: rustup target add aarch64-linux-android
 
       - name: Fetch shaderc third-party deps
-        working-directory: igruxa2/platforms/android
+        working-directory: platforms/android
         run: python3 app/src/main/cpp/3rdparty/shaderc/utils/git-sync-deps
 
       - name: Download arm64-v8a Libretro cores (Dendy, Sega MD, PS1)
@@ -97,7 +97,7 @@ jobs:
           fi
 
       - name: Grant gradlew permission & Build Release APK
-        working-directory: igruxa2/platforms/android
+        working-directory: platforms/android
         env:
           IGRUXA_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
           IGRUXA_KEYSTORE_PASS: ${{ secrets.IGRUXA_KEYSTORE_PASS }}
@@ -112,7 +112,7 @@ jobs:
 
       - name: Package & Verify APK
         run: |
-          APK_SRC="$(find igruxa2/platforms/android/app/build/outputs/apk/github/release -name '*.apk' | head -n1)"
+          APK_SRC="$(find platforms/android/app/build/outputs/apk/github/release -name '*.apk' | head -n1)"
           if [ -z "$APK_SRC" ]; then
             echo "FATAL: APK not produced" >&2
             exit 1
