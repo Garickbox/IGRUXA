@@ -27,10 +27,12 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          api-level: 35
+          ndk-version: 29.0.14206865
+          packages: platform-tools build-tools;35.0.0
 
-      - name: Install NDK 29 & CMake 3.31.6
-        run: yes | sdkmanager "ndk;29.0.14206865" "cmake;3.31.6" "build-tools;35.0.0" >/dev/null || true
+      - name: Export ANDROID_HOME
+        run: echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
 
       - name: Install Rust aarch64-linux-android target
         run: rustup target add aarch64-linux-android
