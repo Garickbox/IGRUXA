@@ -46,19 +46,11 @@ jobs:
       - name: Install Rust aarch64-linux-android target
         run: rustup target add aarch64-linux-android
 
-      - name: Run IGRUXA 2.0 Migration Script (clones ARMSX2, applies all patches)
-        env:
-          IGRUXA2_REPO: https://github.com/Garickbox/ARMSX2.git
-        run: |
-          chmod +x build_igruxa2.sh
-          ./build_igruxa2.sh .
-
       - name: Fetch shaderc third-party deps
         working-directory: igruxa2/platforms/android
         run: python3 app/src/main/cpp/3rdparty/shaderc/utils/git-sync-deps
 
       - name: Download arm64-v8a Libretro cores (Dendy, Sega MD, PS1)
-        working-directory: igruxa2/platforms/android
         run: |
           mkdir -p app/src/main/jniLibs/arm64-v8a
           TMP_CORES="$(mktemp -d)"
