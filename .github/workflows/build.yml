@@ -123,17 +123,17 @@ jobs:
 
       - name: Package & Verify APK
         run: |
-        cd "$GITHUB_WORKSPACE"
-        APK_SRC="$(find platforms/android/app/build/outputs/apk -name '*.apk' -type f 2>/dev/null | head -n1)"
-        if [ -z "$APK_SRC" ]; then
+          cd "$GITHUB_WORKSPACE"
+          APK_SRC="$(find platforms/android/app/build/outputs/apk -name '*.apk' -type f 2>/dev/null | head -n1)"
+          if [ -z "$APK_SRC" ]; then
           echo "FATAL: APK not produced" >&2
           echo "Searching for any .apk:"
           find . -name '*.apk' -type f -not -path './.git/*' 2>/dev/null || true
           exit 1
-        fi
-        echo "Found APK: $APK_SRC"
-        cp -f "$APK_SRC" IGRUXA-2.0.apk
-        ls -lh IGRUXA-2.0.apk
+          fi
+          echo "Found APK: $APK_SRC"
+          cp -f "$APK_SRC" IGRUXA-2.0.apk
+          ls -lh IGRUXA-2.0.apk
 
       - name: Upload IGRUXA-2.0 APK Artifact
         uses: actions/upload-artifact@v4
