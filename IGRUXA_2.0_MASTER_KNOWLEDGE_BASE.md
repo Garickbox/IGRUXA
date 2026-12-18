@@ -1154,3 +1154,24 @@ adb logcat -s "IGRUXA*" "TvClient*" "RemotePlay*" "WebRTC*" "PCSX2*"
 6. **When done** — GitHub Actions builds both APKs, creates Release.
 
 **This file contains 100% of knowledge needed to build IGRUXA 2.0 from zero.**
+
+---
+
+## 9. LIVE BUILD PROGRESS (AUTO-UPDATED)
+
+> **Последнее обновление:** 2026-12-18 11:53 UTC · **Единый репозиторий:** `Garickbox/IGRUXA` (`main`) · **Единый APK:** `:app:assembleGithubRelease` (`com.garickbox.igruxa2`)
+
+### Выполнено в текущей интеграции
+- [x] **База ARMSX2 в `igruxa2/`** (обычная папка без битого submodule, пакет `com.garickbox.igruxa2` + C++ JNI `Java_com_garickbox_igruxa2_*`).
+- [x] **Очистка `base_extracted/`**: удалён мусор Ads/Play Services `.dex`; сохранены `libretro-db.sqlite` и `ppsspp.zip` в `app/src/main/assets/`.
+- [x] **Системные ассоциации файлов (`ACTION_VIEW`)**: `.nes`, `.fds`, `.md`, `.gen`, `.smd`, `.sfc`, `.smc`, `.gba`, `.gb`, `.gbc`, `.n64`, `.z64`, `.v64`, `.nds`, `.cue`, `.pbp`, `.m3u`, `.iso`, `.bin`, `.chd`, `.cso`, `.zso`, `.gz`, `.elf`, `.zip` распределяются в `RetroEmulationActivity` или нативный PCSX2 (`MainActivityRuntime`).
+- [x] **PS1 BIOS и движки**: `pcsx_rearmed` работает сразу «из коробки» через встроенный HLE BIOS; опциональный менеджер PS1 BIOS (`Ps1BiosManager` / `Ps1BiosSection`) встроен прямо в единый `BiosManagerScreen` рядом с PS2 BIOS.
+- [x] **Port1Priority (4 режима) + PadRouter + PadTab**: выбор приоритета Порта 1 встроен в настройки контроллера ARMSX2.
+- [x] **Меню «Ромашка» (`DaisyMenuController` + `DaisyQuickMenuOverlay`) + `SysHotkey`**: радиальное быстрое меню интегрировано в `EmulationMenuScreen` и `WindowImpl`.
+- [x] **Каталог игр (284 игры) + модульный `RetroRomRepository` + `RetroEmulationActivity`**: встроен в `NavigationDrawer` и `AppNavigation`.
+- [x] **Единый APK Phone + TV (`TvClientActivity` + `TvStreamSession` + QR-код)**: телефон транслирует видео/Opus по WebRTC без геймпада на ТВ; `TvClientActivity` запускается с Leanback Launcher.
+- [x] **GitHub Actions (`.github/workflows/build.yml`)**: автозагрузка `arm64-v8a` `.so` ядер Libretro + сборка единого `IGRUXA-2.0.apk`.
+
+### Следующие опциональные шаги (если понадобятся позже)
+- [ ] Подключить дополнительные `.so` ядра в `build.yml` (`snes9x`, `mgba`, `mupen64plus_next`, `melonds`, `ppsspp`, `fbneo`) — распознавание расширений в `ConsoleSystem.kt` и `AndroidManifest.xml` уже готово.
+- [ ] Расширить офлайн-поиск по `libretro-db.sqlite` в `GameCatalogScreen`.

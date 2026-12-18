@@ -1,0 +1,157 @@
+package com.garickbox.igruxa2.ui
+
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.garickbox.igruxa2.input.Port1Priority
+import com.garickbox.igruxa2.remoteplay.RemotePlayHost
+import com.garickbox.igruxa2.runtime.MainActivityRuntime
+
+private data class DaisyPetal(
+    val icon: String,
+    val title: String,
+    val subtitle: String,
+    val accent: Color,
+    val onSelect: () -> Unit,
+)
+
+@Composable
+fun DaisyQuickMenuOverlay() {
+    val shown by DaisyMenuController.visible
+    val ctx = LocalContext.current
+    val settings = InGameOverlay.settingsState.value
+    val aspect = AspectMode.fromPs2Index(settings.output.aspectRatio)
+    val tvShaderIdx = settings.graphics.tvShader.coerceIn(0, 7)
+    val muted = settings.audio.audioMuted
+    val ffOn = MainActivityRuntime.fastForwardToggleActive
+    val port1 = Port1Priority.current.value
+    val tvStreaming = RemotePlayHost.status.value !is RemotePlayHost.Status.Off
+
+    val petals = listOf(
+        DaisyPetal("💾", "Сохранить", "Слот ${MainActivityRuntime.currentSaveSlot.value}", Color(0xFF10B981)) {
+            MainActivityRuntime.instance?.saveState()
+            Toast.makeText(ctx, "Сохранено в слот ${MainActivityRuntime.currentSaveSlot.value}", Toast.LENGTH_SHORT).show()
+            DaisyMenuController.close()
+        },
+        DaisyPetal("📂", "Загрузить", "Слот ${MainActivityRuntime.currentSaveSlot.value}", Color(0xFF3B82F6)) {
+            MainActivityRuntime.instance?.loadState()
+            DaisyMenuController.close()
+        },
+        DaisyPetal("🎨", "Фильтр HD/CRT", DaisyMenuController.shaderName(tvShaderIdx), Color(0xFFF59E0B)) {
+            val next = (tvShaderIdx + 1) % 8
+            val cur = InGameOverlay.settingsState.value
+            InGameOverlay.saveSettings(cur.copy(graphics = cur.graphics.copy(tvShader = next)))
+            Toast.makeText(ctx, "Фильтр: ${DaisyMenuController.shaderName(next)}", Toast.LENGTH_SHORT).show()
+        },
+        DaisyPetal("📐", "Соотношение", aspect.label, Color(0xFF8B5CF6)) {
+            val next = aspect.next()
+            val cur = InGameOverlay.settingsState.value
+            InGameOverlay.saveSettings(cur.copy(output = cur.output.copy(aspectRatio = next.ps2Index)))
+            Toast.makeText(ctx, "Экран: ${next.label}", Toast.LENGTH_SHORT).show()
+        },
+        DaisyPetal(if (muted) "🔇" else "🔊", "Звук", if (muted) "Выключен" else "Включён", Color(0xFF06B6D4)) {
+            val cur = InGameOverlay.settingsState.value
+            InGameOverlay.saveSettings(cur.copy(audio = cur.audio.copy(audioMuted = !cur.audio.audioMuted)))
+        },
+        DaisyPetal("⏩", "Турбо (FF)", if (ffOn) "Включено" else "Обычная", Color(0xFFEC4899)) {
+            MainActivityRuntime.instance?.toggleFastForward()
+        },
+        DaisyPetal("📺", if (tvStreaming) "ТВ Стрим (ON)" else "На ТВ (QR)", "Телефон → ТВ (WebRTC)", Color(0xFF14B8A6)) {
+            DaisyMenuController.close()
+            RemotePlayHost.startTvWifi(ctx)
+            DaisyMenuController.tvPairingOpen.value = true
+        },
+        DaisyPetal("⚙", "Меню / Порты", port1.shortLabel, Color(0xFF64748B)) {
+            DaisyMenuController.close()
+            InGameOverlay.open()
+        },
+    )
+
+    AnimatedVisibility(
+        visible = shown,
+        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f, animationSpec = tween(160)),
+        exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.92f, animationSpec = tween(110)),
+    ) {
+        Box(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.68f)).clickable { DaisyMenuController.close() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(0.9f).clickable(enabled = false) {},
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xFF0F1623),
+                border = BorderStroke(1.5.dp, Color(0xFF334155)),
+                shadowElevation = 24.dp,
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("✿ Быстрая Ромашка — IGRUXA", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        MainActivityRuntime.currentGame.value?.title ?: "PS2 Игра",
+                        color = Color(0xFF94A3B8), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    for (row in 0 until 4) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (col in 0 until 2) {
+                                val idx = row * 2 + col
+                                val item = petals[idx]
+                                val focused = DaisyMenuController.selectedIndex.intValue == idx
+                                Surface(
+                                    onClick = item.onSelect,
+                                    modifier = Modifier.weight(1f).height(64.dp),
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (focused) item.accent.copy(alpha = 0.25f) else Color(0xFF1A2233),
+                                    border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) item.accent else Color(0xFF283548)),
+                                ) {
+                                    Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(item.icon, fontSize = 20.sp)
+                                        Column(Modifier.padding(start = 10.dp)) {
+                                            Text(item.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(item.subtitle, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(onClick = { DaisyMenuController.close() }, modifier = Modifier.weight(1f).height(42.dp), shape = RoundedCornerShape(12.dp), color = Color(0xFF1E293B)) {
+                            Box(contentAlignment = Alignment.Center) { Text("▶ Продолжить (B)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                        Surface(onClick = { DaisyMenuController.close(); MainActivityRuntime.closeGame() }, modifier = Modifier.weight(1f).height(42.dp), shape = RoundedCornerShape(12.dp), color = Color(0xFF451A1A)) {
+                            Box(contentAlignment = Alignment.Center) { Text("■ Выйти в каталог", color = Color(0xFFFCA5A5), fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

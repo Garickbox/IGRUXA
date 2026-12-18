@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    defaults:
+      run:
+        working-directory: igruxa2/platforms/android
 
     steps:
       - name: Checkout IGRUXA repo
@@ -33,6 +36,12 @@ jobs:
 
       - name: Export ANDROID_HOME
         run: echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+
+      - name: Install NDK 29 & CMake 3.31.6
+        run: yes | sdkmanager "ndk;29.0.14206865" "cmake;3.31.6" "build-tools;35.0.0" >/dev/null || true
+
+      - name: Fetch shaderc third-party deps
+        run: python3 app/src/main/cpp/3rdparty/shaderc/utils/git-sync-deps
 
       - name: Install Rust aarch64-linux-android target
         run: rustup target add aarch64-linux-android
