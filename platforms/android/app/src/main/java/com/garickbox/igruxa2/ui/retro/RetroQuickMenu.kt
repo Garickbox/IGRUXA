@@ -1,0 +1,164 @@
+package com.garickbox.igruxa2.ui.retro
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+
+class RetroQuickMenu(
+    context: Context,
+    private val title: String,
+    private val showPs1CoreSwitch: Boolean,
+    private val onAction: (Action) -> Unit,
+) : FrameLayout(context) {
+
+    enum class Action { SAVE, LOAD, SHADER, TURBO, MUTE, EDIT_LAYOUT, CORE_SWITCH, RESUME, EXIT }
+
+    private data class Item(val action: Action, val icon: String, val label: String)
+
+    private val buttons = mutableListOf<TextView>()
+    private var selectedIndex = 0
+    private var shaderLabel = "CUT3 (HD)"
+    private var turboOn = false
+    private var muted = false
+    private var coreLabel = "PCSX-ReARMed"
+    private val grid: GridLayout
+
+    init {
+        setBackgroundColor(Color.argb(185, 2, 6, 23))
+        visibility = View.GONE
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { hide() }
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 28, 36, 28)
+            background = GradientDrawable().apply {
+                setColor(Color.argb(242, 15, 23, 42))
+                cornerRadius = 36f
+                setStroke(3, Color.argb(150, 56, 189, 248))
+            }
+            isClickable = true
+        }
+
+        val header = TextView(context).apply {
+            text = "✿ $title"
+            textSize = 17f
+            setTextColor(Color.parseColor("#E0F2FE"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 20)
+        }
+        card.addView(header)
+
+        grid = GridLayout(context).apply {
+            columnCount = 3
+            useDefaultMargins = true
+        }
+        card.addView(grid)
+        addView(card, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        rebuildItems()
+    }
+
+    fun updateState(shader: String, turbo: Boolean, muted: Boolean, core: String) {
+        shaderLabel = shader
+        turboOn = turbo
+        this.muted = muted
+        coreLabel = core
+        rebuildItems()
+    }
+
+    fun show() {
+        visibility = View.VISIBLE
+        selectedIndex = 0
+        highlightSelection()
+        requestFocus()
+    }
+
+    fun hide() {
+        visibility = View.GONE
+    }
+
+    fun toggle() {
+        if (visibility == View.VISIBLE) hide() else show()
+    }
+
+    fun handlePadKey(keyCode: Int): Boolean {
+        if (visibility != View.VISIBLE) return false
+        val total = buttons.size
+        if (total == 0) return false
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_RIGHT -> selectedIndex = (selectedIndex + 1) % total
+            KeyEvent.KEYCODE_DPAD_LEFT -> selectedIndex = (selectedIndex - 1 + total) % total
+            KeyEvent.KEYCODE_DPAD_DOWN -> selectedIndex = (selectedIndex + 3) % total
+            KeyEvent.KEYCODE_DPAD_UP -> selectedIndex = (selectedIndex - 3 + total) % total
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                buttons[selectedIndex].performClick()
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK -> {
+                hide()
+                return true
+            }
+            else -> return false
+        }
+        highlightSelection()
+        return true
+    }
+
+    private fun rebuildItems() {
+        val items = buildList {
+            add(Item(Action.SAVE, "💾", "Сохранить"))
+            add(Item(Action.LOAD, "📂", "Загрузить"))
+            add(Item(Action.SHADER, "🎨", shaderLabel))
+            add(Item(Action.TURBO, "⚡", if (turboOn) "Турбо 2× ВКЛ" else "Турбо 2×"))
+            add(Item(Action.MUTE, if (muted) "🔇" else "🔊", if (muted) "Звук ВЫКЛ" else "Звук ВКЛ"))
+            add(Item(Action.EDIT_LAYOUT, "🎛", "Макет"))
+            if (showPs1CoreSwitch) add(Item(Action.CORE_SWITCH, "⚙", coreLabel))
+            add(Item(Action.RESUME, "▶", "Играть"))
+            add(Item(Action.EXIT, "■", "Выход"))
+        }
+        grid.removeAllViews()
+        buttons.clear()
+        items.forEachIndexed { idx, item ->
+            val tv = TextView(context).apply {
+                text = "${item.icon}\n${item.label}"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setPadding(24, 20, 24, 20)
+                minWidth = 220
+                minHeight = 140
+                setOnClickListener {
+                    hide()
+                    onAction(item.action)
+                }
+            }
+            grid.addView(tv, GridLayout.LayoutParams().apply {
+                setMargins(10, 10, 10, 10)
+            })
+            buttons += tv
+            if (idx == selectedIndex) selectedIndex = idx
+        }
+        if (selectedIndex >= buttons.size) selectedIndex = 0
+        highlightSelection()
+    }
+
+    private fun highlightSelection() {
+        buttons.forEachIndexed { i, tv ->
+            val active = i == selectedIndex
+            tv.background = GradientDrawable().apply {
+                setColor(if (active) Color.parseColor("#0284C7") else Color.parseColor("#1E293B"))
+                cornerRadius = 22f
+                setStroke(if (active) 3 else 1, if (active) Color.parseColor("#BAE6FD") else Color.parseColor("#475569"))
+            }
+        }
+    }
+}

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.garickbox.igruxa2.catalog.CatalogGame
 import com.garickbox.igruxa2.catalog.ConsoleSystem
 import com.garickbox.igruxa2.catalog.GameCatalogClient
+import com.garickbox.igruxa2.rgpack.RgPackStore
 import com.garickbox.igruxa2.rom.RetroRomRepository
 import com.garickbox.igruxa2.ui.common.ArmsBackdrop
 import com.garickbox.igruxa2.ui.common.ArmsTopBar
@@ -48,6 +49,7 @@ fun GameCatalogScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = remember { RetroRomRepository(ctx) }
+    val packStore = remember { RgPackStore(ctx) }
     var allGames by remember { mutableStateOf<List<CatalogGame>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var selectedSystem by remember { mutableStateOf<ConsoleSystem?>(null) }
@@ -57,8 +59,9 @@ fun GameCatalogScreen(onBack: () -> Unit) {
     var progress by remember { mutableIntStateOf(0) }
 
     val installed = remember(refresh) { repo.listRoms() }
+    val packs = remember(refresh) { packStore.listPacks() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(refresh) {
         allGames = withContext(Dispatchers.IO) { GameCatalogClient.fetchCatalog(ctx) }
         loading = false
     }
@@ -76,10 +79,11 @@ fun GameCatalogScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ArmsTopBar(
-                title = "Каталог игр (Dendy · Sega · PS1)",
+                title = "Каталог игр (Dendy · Sega · PS1 · PS2)",
                 leading = { RoundAction("←", "Назад", onClick = onBack, controllerId = "catalog.back") },
                 horizontalPadding = 0.dp,
             )
+            RgPackBar(packs = packs, onChanged = { refresh++ })
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -89,13 +93,14 @@ fun GameCatalogScreen(onBack: () -> Unit) {
             )
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = selectedSystem == null, onClick = { selectedSystem = null }, label = { Text("Все (${allGames.size})") })
-                FilterChip(selected = selectedSystem == ConsoleSystem.NES, onClick = { selectedSystem = ConsoleSystem.NES }, label = { Text("Dendy 8-bit") })
-                FilterChip(selected = selectedSystem == ConsoleSystem.SEGA_MD, onClick = { selectedSystem = ConsoleSystem.SEGA_MD }, label = { Text("Sega 16-bit") })
-                FilterChip(selected = selectedSystem == ConsoleSystem.PS1, onClick = { selectedSystem = ConsoleSystem.PS1 }, label = { Text("PS1 (Auto-HLE)") })
+                FilterChip(selected = selectedSystem == ConsoleSystem.NES, onClick = { selectedSystem = ConsoleSystem.NES }, label = { Text("Dendy") })
+                FilterChip(selected = selectedSystem == ConsoleSystem.SEGA_MD, onClick = { selectedSystem = ConsoleSystem.SEGA_MD }, label = { Text("Sega") })
+                FilterChip(selected = selectedSystem == ConsoleSystem.PS1, onClick = { selectedSystem = ConsoleSystem.PS1 }, label = { Text("PS1") })
+                FilterChip(selected = selectedSystem == ConsoleSystem.PS2, onClick = { selectedSystem = ConsoleSystem.PS2 }, label = { Text("PS2") })
             }
 
             if (installed.isNotEmpty()) {
-                Text("Установленные 8/16-бит / PS1 (${installed.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("Установленные ROM (${installed.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 installed.forEach { rom ->
                     InstalledRomCard(rom = rom, onPlay = { RetroEmulationActivity.launch(ctx, rom.id) })
                 }
@@ -124,7 +129,7 @@ fun GameCatalogScreen(onBack: () -> Unit) {
                                 scope.launch {
                                     val res = withContext(Dispatchers.IO) { GameCatalogClient.downloadAndInstall(ctx, game) { progress = it } }
                                     downloadingId = null; refresh++
-                                    Toast.makeText(ctx, res.fold({ it.installedMessage }, { "Ошибка: ${it.message}" }), Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(ctx, res.fold({ it.installedMessage }, { "Ошибка: ${it.message}" }), Toast.LENGTH_LONG).show()
                                 }
                             }
                         },

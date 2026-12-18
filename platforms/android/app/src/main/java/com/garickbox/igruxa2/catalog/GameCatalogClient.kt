@@ -2,15 +2,15 @@ package com.garickbox.igruxa2.catalog
 
 import android.content.Context
 import com.garickbox.igruxa2.bios.Ps1BiosManager
+import com.garickbox.igruxa2.rgpack.RgPackInstaller
 import com.garickbox.igruxa2.rom.RetroRomRepository
 import com.garickbox.igruxa2.rom.RomEntry
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.zip.ZipInputStream
 
 data class CatalogGame(
     val id: String,
@@ -27,17 +27,20 @@ data class CatalogGame(
 data class CatalogInstallResult(
     val installedRom: RomEntry? = null,
     val installedMessage: String,
+    val savedFilePath: String? = null,
 )
 
 object GameCatalogClient {
     private const val REMOTE_JSON_URL =
-        "https://raw.githubusercontent.com/Garickbox/IGRUXA/main/igruxa2/platforms/android/app/src/main/assets/games.json"
+        "https://raw.githubusercontent.com/Garickbox/IGRUXA/main/platforms/android/app/src/main/assets/games.json"
 
     fun fetchCatalog(context: Context): List<CatalogGame> {
         val raw = runCatching { httpGetText(REMOTE_JSON_URL) }.getOrNull()
             ?: runCatching { context.assets.open("games.json").bufferedReader().use { it.readText() } }.getOrNull()
-            ?: return emptyList()
-        return parseCatalogJson(raw)
+            ?: return RgPackInstaller.loadSavedRemoteGames(context)
+        val builtIn = parseCatalogJson(raw)
+        val fromPacks = RgPackInstaller.loadSavedRemoteGames(context)
+        return (fromPacks + builtIn).distinctBy { it.downloadUrl }
     }
 
     private fun parseCatalogJson(raw: String): List<CatalogGame> {
@@ -70,69 +73,72 @@ object GameCatalogClient {
         item: CatalogGame,
         onProgress: (Int) -> Unit,
     ): Result<CatalogInstallResult> = runCatching {
-        val bytes = downloadBytes(item.downloadUrl, onProgress)
-        if (item.category == "bios") {
-            return@runCatching CatalogInstallResult(installedMessage = Ps1BiosManager.installFromBytesOrZip(context, bytes, item.fileName))
+        val safeName = item.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "${item.system.id}.bin" }
+        if (item.system == ConsoleSystem.PS2) {
+            val ps2Dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "ps2_roms").apply { mkdirs() }
+            val dst = File(ps2Dir, safeName)
+            downloadToFile(item.downloadUrl, dst, onProgress)
+            return@runCatching CatalogInstallResult(
+                installedRom = null,
+                savedFilePath = dst.absolutePath,
+                installedMessage = "PS2 образ скачан: ${dst.name}. Добавьте папку ps2_roms в библиотеку PS2.",
+            )
         }
-        val repo = RetroRomRepository(context)
-        val payloads = extractIfZip(item.fileName, bytes, item.system)
-        val first = repo.importPayloads(payloads, preferredTitle = item.title, hintSystem = item.system).firstOrNull()
-            ?: error("Не удалось сохранить образ ${item.title}")
-        CatalogInstallResult(installedRom = first, installedMessage = "Установлено: ${first.title}")
-    }
-
-    private fun extractIfZip(originalName: String, bytes: ByteArray, system: ConsoleSystem): List<Pair<String, ByteArray>> {
-        val isZip = originalName.lowercase().endsWith(".zip") ||
-            (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())
-        if (!isZip) return listOf(originalName to bytes)
-        val list = mutableListOf<Pair<String, ByteArray>>()
-        ZipInputStream(bytes.inputStream()).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                if (!entry.isDirectory) {
-                    val name = File(entry.name).name
-                    val ext = name.substringAfterLast('.', "").lowercase()
-                    if (ext in system.extensions || ext in setOf("cue", "bin", "chd", "nes", "md", "gen", "pbp", "iso", "sfc", "gba")) {
-                        list += name to zis.readBytes()
-                    }
-                }
-                zis.closeEntry()
+        val tmp = File(context.cacheDir, "cat_${System.currentTimeMillis()}_$safeName")
+        try {
+            downloadToFile(item.downloadUrl, tmp, onProgress)
+            if (item.category == "bios") {
+                val msg = Ps1BiosManager.installFromBytesOrZip(context, tmp.readBytes(), item.fileName)
+                return@runCatching CatalogInstallResult(installedMessage = msg)
             }
+            val repo = RetroRomRepository(context)
+            val entry = repo.importFile(tmp, preferredTitle = item.title, hintSystem = item.system).getOrThrow()
+            CatalogInstallResult(installedRom = entry, installedMessage = "Установлено: ${entry.title}")
+        } finally {
+            tmp.delete()
         }
-        return if (list.isNotEmpty()) list else listOf(originalName to bytes)
     }
 
-    private fun downloadBytes(url: String, onProgress: (Int) -> Unit): ByteArray {
+    fun downloadToFile(url: String, target: File, onProgress: (Int) -> Unit) {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000; readTimeout = 45000; instanceFollowRedirects = true
+            connectTimeout = 15000
+            readTimeout = 60000
+            instanceFollowRedirects = true
             setRequestProperty("User-Agent", "IGRUXA-Android/2.0")
         }
         try {
             if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
             val total = conn.contentLengthLong
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16384)
+            val buf = ByteArray(65536)
             var got = 0L
             conn.inputStream.use { input ->
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    got += n; out.write(buf, 0, n)
-                    if (total > 0L) onProgress(((got * 100L) / total).toInt().coerceIn(0, 100))
+                FileOutputStream(target).use { out ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        got += n
+                        out.write(buf, 0, n)
+                        if (total > 0L) onProgress(((got * 100L) / total).toInt().coerceIn(0, 100))
+                    }
                 }
             }
-            return out.toByteArray()
-        } finally { conn.disconnect() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun httpGetText(url: String): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000; readTimeout = 12000; instanceFollowRedirects = true
+            connectTimeout = 8000
+            readTimeout = 12000
+            instanceFollowRedirects = true
             setRequestProperty("User-Agent", "IGRUXA-Android/2.0")
         }
         return try {
             if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
             conn.inputStream.bufferedReader().use { it.readText() }
-        } finally { conn.disconnect() }
+        } finally {
+            conn.disconnect()
+        }
     }
 }

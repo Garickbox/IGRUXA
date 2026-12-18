@@ -69,6 +69,12 @@ object Ps1BiosManager {
         }
     }
 
+    fun hasValidBios(context: Context): Boolean =
+        getSystemDir(context).listFiles()?.any { f ->
+            f.isFile && (f.length() == 524288L || f.length() == 4194304L) &&
+                runCatching { looksLikePs1Bios(f.readBytes()) }.getOrDefault(false)
+        } == true
+
     fun isPreferHle(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_PREFER_HLE, false)
 
@@ -118,8 +124,9 @@ object Ps1BiosManager {
         val hasResetHeader = bytes[1] == 0x00.toByte() &&
             bytes[2] == 0x08.toByte() &&
             bytes[3] == 0x3C.toByte() &&
-            bytes[4] == 0x3F.toByte()
+            (bytes[0] == 0x1F.toByte() || bytes[0] == 0x10.toByte() || bytes[0] == 0x00.toByte())
         if (hasResetHeader) return true
+        if (md5Hex(bytes) in KNOWN_MD5) return true
         val slice = String(bytes, 0, minOf(bytes.size, 0x300), Charsets.ISO_8859_1)
         if ("PS compatible" in slice || "Sony Computer Entertainment" in slice || "CEX-" in slice) return true
         if (bytes.size == 4194304) {

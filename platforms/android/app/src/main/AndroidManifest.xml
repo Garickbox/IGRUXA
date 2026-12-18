@@ -273,6 +273,14 @@
                 <data android:pathPattern=".*\\.ELF" />
                 <data android:pathPattern=".*\\.acgame" />
                 <data android:pathPattern=".*\\.ACGAME" />
+                <data android:pathPattern=".*\\.rgpack" />
+                <data android:pathPattern=".*\\.RGPACK" />
+                <data android:pathPattern=".*\\.img" />
+                <data android:pathPattern=".*\\.IMG" />
+                <data android:pathPattern=".*\\.ccd" />
+                <data android:pathPattern=".*\\.CCD" />
+                <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\.ZIP" />
             </intent-filter>
         </activity-alias>
 
@@ -400,6 +408,7 @@
             android:name=".ui.retro.RetroEmulationActivity"
             android:exported="false"
             android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|navigation"
             android:hardwareAccelerated="true"
             android:theme="@style/Theme.ARMSX2" />

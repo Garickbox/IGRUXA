@@ -7,6 +7,8 @@ import com.garickbox.igruxa2.bios.Ps1BiosManager
 import com.garickbox.igruxa2.catalog.ConsoleSystem
 import org.json.JSONArray
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipInputStream
@@ -44,8 +46,7 @@ class RetroRomRepository(private val context: Context) {
         val arr = runCatching { JSONArray(indexFile.readText()) }.getOrNull() ?: return emptyList()
         val list = mutableListOf<RomEntry>()
         for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val entry = RomEntry.fromJson(obj) ?: continue
+            val entry = arr.optJSONObject(i)?.let(RomEntry::fromJson) ?: continue
             if (entry.fileExists()) list += entry
         }
         return list.sortedWith(compareByDescending<RomEntry> { it.lastPlayedAt }.thenByDescending { it.addedAt })
@@ -53,8 +54,7 @@ class RetroRomRepository(private val context: Context) {
 
     @Synchronized
     fun markPlayed(romId: String) {
-        val updated = listRoms().map { if (it.id == romId) it.copy(lastPlayedAt = System.currentTimeMillis()) else it }
-        saveIndex(updated)
+        saveIndex(listRoms().map { if (it.id == romId) it.copy(lastPlayedAt = System.currentTimeMillis()) else it })
     }
 
     @Synchronized
@@ -70,6 +70,13 @@ class RetroRomRepository(private val context: Context) {
         saveIndex(list.filterNot { it.id == romId })
     }
 
+    fun copyUriToFile(uri: Uri, target: File): Result<File> = runCatching {
+        openUriStream(uri)?.use { input ->
+            FileOutputStream(target).use { out -> input.copyTo(out, 65536) }
+        } ?: error("Не удалось открыть поток файла")
+        target
+    }
+
     @Synchronized
     fun importPayloads(
         payloads: List<Pair<String, ByteArray>>,
@@ -77,28 +84,37 @@ class RetroRomRepository(private val context: Context) {
         hintSystem: ConsoleSystem? = null,
     ): List<RomEntry> {
         if (payloads.isEmpty()) return emptyList()
-        val now = System.currentTimeMillis()
-        val boot = pickBootPayload(payloads) ?: payloads.first()
-        val safeName = sanitizeName(boot.first)
-        val ext = safeName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        val sys = hintSystem ?: ConsoleSystem.fromExtension(ext, payloads.sumOf { it.second.size.toLong() }) ?: ConsoleSystem.NES
-        val slug = sha1Short(safeName.toByteArray() + now.toString().toByteArray())
-        val folder = File(romsDir, "${sys.id}_$slug").apply { mkdirs() }
-        var bootFile = File(folder, safeName)
-        var totalSize = 0L
-        for ((rawName, bytes) in payloads) {
-            val clean = sanitizeName(rawName)
-            val dst = File(folder, clean)
-            dst.writeBytes(bytes)
-            totalSize += bytes.size.toLong()
-            if (rawName == boot.first) bootFile = dst
+        val tmpDir = File(context.cacheDir, "rom_mem_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val files = payloads.map { (raw, bytes) ->
+                File(tmpDir, sanitizeName(raw)).also { it.writeBytes(bytes) }
+            }
+            val boot = pickBootFile(files) ?: files.first()
+            return listOf(importFilesFolder(files, boot, preferredTitle, hintSystem))
+        } finally {
+            tmpDir.deleteRecursively()
         }
-        val title = preferredTitle?.takeIf { it.isNotBlank() } ?: cleanTitle(safeName)
-        val id = "${sys.id}_${sha1Short(bootFile.absolutePath.toByteArray())}"
-        val entry = RomEntry(id, title, bootFile.name, sys, bootFile.absolutePath, totalSize, now, now)
-        val merged = listRoms().filterNot { it.id == id } + entry
-        saveIndex(merged)
-        return listOf(entry)
+    }
+
+    fun importFile(
+        sourceFile: File,
+        preferredTitle: String? = null,
+        hintSystem: ConsoleSystem? = null,
+    ): Result<RomEntry> = runCatching {
+        require(sourceFile.isFile && sourceFile.length() > 0L) { "Файл пуст или отсутствует: ${sourceFile.name}" }
+        val isZip = isZipArchive(sourceFile)
+        if (!isZip) {
+            return@runCatching importFilesFolder(listOf(sourceFile), sourceFile, preferredTitle, hintSystem)
+        }
+        val extractDir = File(context.cacheDir, "rom_zip_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val extracted = extractZipStreaming(sourceFile, extractDir)
+            require(extracted.isNotEmpty()) { "В архиве не найдены поддерживаемые образы" }
+            val boot = pickBootFile(extracted) ?: extracted.first()
+            importFilesFolder(extracted, boot, preferredTitle ?: cleanTitle(sourceFile.name), hintSystem)
+        } finally {
+            extractDir.deleteRecursively()
+        }
     }
 
     fun importExternalUri(uri: Uri, hintSystem: ConsoleSystem? = null): Result<RomEntry> = runCatching {
@@ -108,39 +124,89 @@ class RetroRomRepository(private val context: Context) {
             it.fileName.equals(rawName, ignoreCase = true) && (sizeHint <= 0L || it.sizeBytes == sizeHint)
         }?.let { return@runCatching it }
 
-        val bytes = openUriStream(uri)?.use { it.readBytes() } ?: error("Не удалось прочитать файл $rawName")
-        val isZip = rawName.lowercase(Locale.ROOT).endsWith(".zip") ||
-            (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())
-        val payloads = if (isZip) unpackZip(bytes) else listOf(rawName to bytes)
-        require(payloads.isNotEmpty()) { "В архиве не найдены поддерживаемые образы" }
-        importPayloads(payloads, preferredTitle = cleanTitle(rawName), hintSystem = hintSystem).firstOrNull()
-            ?: error("Не удалось импортировать $rawName")
+        val tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}_${sanitizeName(rawName)}")
+        try {
+            copyUriToFile(uri, tmp).getOrThrow()
+            importFile(tmp, preferredTitle = cleanTitle(rawName), hintSystem = hintSystem).getOrThrow()
+        } finally {
+            tmp.delete()
+        }
     }
 
-    private fun unpackZip(bytes: ByteArray): List<Pair<String, ByteArray>> {
-        val out = mutableListOf<Pair<String, ByteArray>>()
-        ZipInputStream(bytes.inputStream()).use { zis ->
+    @Synchronized
+    private fun importFilesFolder(
+        sources: List<File>,
+        bootSource: File,
+        preferredTitle: String?,
+        hintSystem: ConsoleSystem?,
+    ): RomEntry {
+        val now = System.currentTimeMillis()
+        val safeName = sanitizeName(bootSource.name)
+        val ext = safeName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val totalSrc = sources.sumOf { it.length() }
+        val sys = hintSystem ?: ConsoleSystem.fromExtension(ext, totalSrc) ?: ConsoleSystem.NES
+        val slug = sha1Short(safeName.toByteArray() + now.toString().toByteArray())
+        val folder = File(romsDir, "${sys.id}_$slug").apply { mkdirs() }
+        var bootFile = File(folder, safeName)
+        var totalSize = 0L
+        for (src in sources) {
+            val dst = File(folder, sanitizeName(src.name))
+            FileInputStream(src).use { inp -> FileOutputStream(dst).use { out -> inp.copyTo(out, 65536) } }
+            totalSize += dst.length()
+            if (src.absolutePath == bootSource.absolutePath) bootFile = dst
+        }
+        val title = preferredTitle?.takeIf { it.isNotBlank() } ?: cleanTitle(safeName)
+        val id = "${sys.id}_${sha1Short(bootFile.absolutePath.toByteArray())}"
+        val entry = RomEntry(id, title, bootFile.name, sys, bootFile.absolutePath, totalSize, now, now)
+        saveIndex(listRoms().filterNot { it.id == id } + entry)
+        return entry
+    }
+
+    private fun extractZipStreaming(zipFile: File, dstDir: File): List<File> {
+        val outFiles = mutableListOf<File>()
+        val buf = ByteArray(65536)
+        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             while (true) {
                 val e = zis.nextEntry ?: break
                 if (!e.isDirectory) {
-                    val name = File(e.name).name
+                    val name = sanitizeName(File(e.name).name)
                     val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    if (ConsoleSystem.isRetroExternalExtension(ext, e.size.coerceAtLeast(0L)) != null) {
-                        out += name to zis.readBytes()
+                    val known = ConsoleSystem.isRetroExternalExtension(ext, e.size.coerceAtLeast(0L)) != null ||
+                        ext in setOf("bin", "img", "sub", "cue", "m3u")
+                    if (known) {
+                        val outFile = File(dstDir, name)
+                        FileOutputStream(outFile).use { out ->
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        outFiles += outFile
                     }
                 }
                 zis.closeEntry()
             }
         }
-        return out
+        return outFiles
     }
 
-    private fun pickBootPayload(payloads: List<Pair<String, ByteArray>>): Pair<String, ByteArray>? {
-        val priority = listOf("m3u", "cue", "pbp", "chd", "nes", "fds", "md", "gen", "sfc", "smc", "gba", "gb", "gbc", "n64", "z64", "nds", "iso", "bin")
+    private fun isZipArchive(file: File): Boolean {
+        if (file.name.lowercase(Locale.ROOT).endsWith(".zip")) return true
+        return runCatching {
+            FileInputStream(file).use {
+                val h = ByteArray(2)
+                it.read(h) == 2 && h[0] == 0x50.toByte() && h[1] == 0x4B.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun pickBootFile(files: List<File>): File? {
+        val priority = listOf("m3u", "cue", "pbp", "chd", "nes", "fds", "md", "gen", "sfc", "smc", "gba", "gb", "gbc", "n64", "z64", "nds", "cso", "iso", "img", "bin")
         for (ext in priority) {
-            payloads.firstOrNull { it.first.substringAfterLast('.', "").equals(ext, ignoreCase = true) }?.let { return it }
+            files.firstOrNull { it.extension.equals(ext, ignoreCase = true) }?.let { return it }
         }
-        return payloads.maxByOrNull { it.second.size }
+        return files.maxByOrNull { it.length() }
     }
 
     private fun openUriStream(uri: Uri) =

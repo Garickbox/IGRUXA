@@ -72,10 +72,6 @@ jobs:
       - name: Install Rust aarch64-linux-android target
         run: rustup target add aarch64-linux-android
 
-      - name: Fetch shaderc third-party deps
-        working-directory: platforms/android
-        run: python3 app/src/main/cpp/3rdparty/shaderc/utils/git-sync-deps
-
       - name: Download arm64-v8a Libretro cores (Dendy, Sega MD, PS1)
         run: |
           mkdir -p app/src/main/jniLibs/arm64-v8a
@@ -92,9 +88,21 @@ jobs:
             cp -f "$extracted" "app/src/main/jniLibs/arm64-v8a/${out_name}"
             rm -f "$TMP_CORES/out"/*.so
           }
+          download_core_opt() {
+            local zip_name="$1"
+            local out_name="$2"
+            download_core "$zip_name" "$out_name" || echo "::warning::Optional core $out_name unavailable"
+          }
           download_core "fceumm_libretro_android.so.zip" "libfceumm.so"
           download_core "genesis_plus_gx_libretro_android.so.zip" "libgenesis_plus_gx.so"
           download_core "pcsx_rearmed_libretro_android.so.zip" "libpcsx_rearmed.so"
+          download_core_opt "swanstation_libretro_android.so.zip" "libswanstation.so"
+          download_core_opt "snes9x_libretro_android.so.zip" "libsnes9x.so"
+          download_core_opt "mgba_libretro_android.so.zip" "libmgba.so"
+          download_core_opt "mupen64plus_next_gles3_libretro_android.so.zip" "libmupen64plus_next.so"
+          download_core_opt "melonds_libretro_android.so.zip" "libmelonds.so"
+          download_core_opt "ppsspp_libretro_android.so.zip" "libppsspp.so"
+          download_core_opt "fbneo_libretro_android.so.zip" "libfbneo.so"
           ls -lh app/src/main/jniLibs/arm64-v8a/
 
       - name: Decode persistent signing keystore (if configured)

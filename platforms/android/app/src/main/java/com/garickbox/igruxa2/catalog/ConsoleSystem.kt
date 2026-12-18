@@ -105,7 +105,11 @@ enum class ConsoleSystem(
 
     fun coreAvailable(context: Context): Boolean {
         if (this == PS2 || coreSoName.isEmpty()) return true
-        return File(context.applicationInfo.nativeLibraryDir, coreSoName).isFile
+        val dir = context.applicationInfo.nativeLibraryDir
+        if (this == PS1) {
+            return File(dir, "libpcsx_rearmed.so").isFile || File(dir, "libswanstation.so").isFile
+        }
+        return File(dir, coreSoName).isFile
     }
 
     companion object {
@@ -131,7 +135,7 @@ enum class ConsoleSystem(
                 if (sizeBytes > 700L * 1024L * 1024L) return PS2
                 return PS1
             }
-            if (clean == "cso") return PS2
+            if (clean == "cso") return if (sizeBytes > 1_900L * 1024L * 1024L) PS2 else PSP
             return entries.firstOrNull { it != PS2 && clean in it.extensions }
         }
 
