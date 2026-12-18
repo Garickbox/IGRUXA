@@ -410,4 +410,5 @@ private fun sameDestination(current: AppRoute, target: AppRoute): Boolean = when
     AppRoute.RemotePlay -> current is AppRoute.RemotePlay
     AppRoute.About -> current is AppRoute.About
     AppRoute.Underclocking -> current is AppRoute.Underclocking
+    AppRoute.Catalog -> current is AppRoute.Catalog
 }

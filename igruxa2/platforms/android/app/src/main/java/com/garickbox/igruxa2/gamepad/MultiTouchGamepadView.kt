@@ -205,6 +205,13 @@ class MultiTouchGamepadView @JvmOverloads constructor(
             ConsoleSystem.NES -> ControllerMode.NES
             ConsoleSystem.SEGA_MD -> if (sixButtonSega) ControllerMode.SEGA_6BTN else ControllerMode.SEGA_3BTN
             ConsoleSystem.PS1 -> ControllerMode.SEGA_6BTN
+            ConsoleSystem.SNES -> ControllerMode.SNES
+            ConsoleSystem.GBA -> ControllerMode.GBA
+            ConsoleSystem.N64 -> ControllerMode.N64
+            ConsoleSystem.NDS -> ControllerMode.NDS
+            ConsoleSystem.PSP -> ControllerMode.PSP
+            ConsoleSystem.ARCADE -> ControllerMode.ARCADE
+            ConsoleSystem.PS2 -> ControllerMode.PS2
         }
     }
 

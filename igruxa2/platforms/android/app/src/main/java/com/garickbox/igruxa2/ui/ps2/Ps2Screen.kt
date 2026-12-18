@@ -102,32 +102,33 @@ fun Ps2Screen() {
  * another, a game's options), PS2 Mode opens its own screen for it instead, and the app's own
  * navigation goes back home.
  */
-@Composable
-private fun Ps2Routes() {
-    val route = UiNavigator.route.value
-    LaunchedEffect(route) {
-        if (route == AppRoute.Home) return@LaunchedEffect
-        UiNavigator.home()
-        when (route) {
-            AppRoute.Home -> {}
-            is AppRoute.Settings -> Ps2Open.settings(route.category, route.game)
-            is AppRoute.BiosManager -> Ps2Open.bios(route.game)
-            is AppRoute.MemoryCardManager -> Ps2Open.memoryCards(route.game)
-            is AppRoute.SaveManager -> Ps2Open.saveStates(route.focusSerial)
-            AppRoute.PatchManager -> Ps2Open.patches(null)
-            AppRoute.ControllerManager, AppRoute.ControllerPreview -> Ps2Open.node("controls")
-            AppRoute.TextureManager -> Ps2Open.node("textures")
-            AppRoute.Arcade -> Ps2Open.node("arcade")
-            AppRoute.Achievements -> Ps2Open.node("ra")
-            AppRoute.Language -> Ps2Ui.controller.open(ps2LanguageNode())
-            AppRoute.News -> Ps2Open.node("news")
-            AppRoute.Friends -> Ps2Open.node("friends")
-            AppRoute.RemotePlay -> Ps2Open.node("remoteplay")
-            AppRoute.About -> Ps2Open.node("about")
-            AppRoute.Underclocking -> Ps2Open.settings(com.garickbox.igruxa2.navigation.SettingsCategory.Underclocking, null)
+    @Composable
+    private fun Ps2Routes() {
+        val route = UiNavigator.route.value
+        LaunchedEffect(route) {
+            if (route == AppRoute.Home) return@LaunchedEffect
+            UiNavigator.home()
+            when (route) {
+                AppRoute.Home -> {}
+                is AppRoute.Settings -> Ps2Open.settings(route.category, route.game)
+                is AppRoute.BiosManager -> Ps2Open.bios(route.game)
+                is AppRoute.MemoryCardManager -> Ps2Open.memoryCards(route.game)
+                is AppRoute.SaveManager -> Ps2Open.saveStates(route.focusSerial)
+                AppRoute.PatchManager -> Ps2Open.patches(null)
+                AppRoute.ControllerManager, AppRoute.ControllerPreview -> Ps2Open.node("controls")
+                AppRoute.TextureManager -> Ps2Open.node("textures")
+                AppRoute.Arcade -> Ps2Open.node("arcade")
+                AppRoute.Achievements -> Ps2Open.node("ra")
+                AppRoute.Language -> Ps2Ui.controller.open(ps2LanguageNode())
+                AppRoute.News -> Ps2Open.node("news")
+                AppRoute.Friends -> Ps2Open.node("friends")
+                AppRoute.RemotePlay -> Ps2Open.node("remoteplay")
+                AppRoute.About -> Ps2Open.node("about")
+                AppRoute.Underclocking -> Ps2Open.settings(com.garickbox.igruxa2.navigation.SettingsCategory.Underclocking, null)
+                AppRoute.Catalog -> Ps2Open.node("catalog")
+            }
         }
     }
-}
 
 /**
  * The BIOS the console boots: the chosen one in the app's BIOS folder, else the first file there

@@ -296,7 +296,7 @@ internal class HostAdvertiser(context: Context) {
         val info = NsdServiceInfo().apply {
             serviceName = name
             serviceType = serviceType
-            this.port = port
+            port = port
             // TXT values are capped at 255 bytes.
             setAttribute("game", game.take(80))
             setAttribute("v", RemotePlayProtocol.VERSION.toString())

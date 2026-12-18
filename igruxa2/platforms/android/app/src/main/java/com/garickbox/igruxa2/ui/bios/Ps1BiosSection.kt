@@ -120,8 +120,8 @@ fun Ps1BiosSection() {
                         refresh++
                     }
                     TextButton(
-                        onClick = clearAction,
-                        modifier = Modifier.controllerFocusable("ps1bios.clear", onConfirm = clearAction),
+                        onClick = { clearAction() },
+                        modifier = Modifier.controllerFocusable("ps1bios.clear", onConfirm = { clearAction() }),
                     ) { Text("Очистить") }
                 }
             }
