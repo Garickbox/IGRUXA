@@ -52,7 +52,7 @@ fun GameCatalogScreen(onBack: () -> Unit) {
     val packStore = remember { RgPackStore(ctx) }
     var allGames by remember { mutableStateOf<List<CatalogGame>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var selectedSystem by remember { mutableStateOf<ConsoleSystem?>(null) }
+    var selectedSystem by remember { mutableStateOf<ConsoleSystem?>(com.garickbox.igruxa2.catalog.CatalogFilterState.consumePending()) }
     var query by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
     var downloadingId by remember { mutableStateOf<String?>(null) }

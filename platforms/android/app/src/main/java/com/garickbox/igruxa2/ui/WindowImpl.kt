@@ -224,6 +224,7 @@ object WindowImpl {
                 com.garickbox.igruxa2.ui.common.ShaderParamsEditorHost()
                 DaisyQuickMenuOverlay()
                 com.garickbox.igruxa2.ui.remoteplay.TvPairingHostOverlay()
+                com.garickbox.igruxa2.ui.remoteplay.PhoneStreamScreenOverlay()
 
                 // The modal host and the on-screen keyboard host used to sit here. Both moved UP
                 // to setContent — see the comment there. Short version: this Box is one arm of

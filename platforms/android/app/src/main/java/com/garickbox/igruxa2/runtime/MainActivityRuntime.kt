@@ -1264,7 +1264,7 @@ open class MainActivityRuntime : ComponentActivity() {
                 return
             }
             val hostCtx = instance
-            if (hostCtx != null && com.garickbox.igruxa2.rom.Ps1LibraryBridge.tryLaunchFromLibrary(hostCtx, uri, info)) {
+            if (hostCtx != null && com.garickbox.igruxa2.rom.RetroLibraryBridge.tryLaunchFromLibrary(hostCtx, uri, info)) {
                 return
             }
             // Remember the game for a post-exit re-launch from the Save Manager (#374).

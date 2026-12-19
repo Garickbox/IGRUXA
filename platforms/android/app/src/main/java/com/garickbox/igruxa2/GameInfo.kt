@@ -429,13 +429,39 @@ object LibraryView {
  * (getGameSerialFromFd) tags its return with the platform when SYSTEM.CNF
  * is parseable; filename-only fallback defaults to "ps2".
  */
-enum class GamePlatform(val key: String) {
-    PS2("ps2"),
-    PS1("ps1");
+enum class GamePlatform(
+    val key: String,
+    val shelfTitle: String,
+    val displayName: String,
+    val accentArgb: Long,
+) {
+    PS2("ps2", "PS2", "PlayStation 2", 0xFF0EA5E9),
+    PS1("ps1", "PS1", "PlayStation 1", 0xFF6366F1),
+    NES("nes", "8-bit", "Dendy / NES", 0xFFE03E2D),
+    SEGA_MD("md", "16-bit", "Sega Mega Drive", 0xFF3B82F6),
+    SNES("snes", "SNES", "Super Nintendo", 0xFF8B5CF6),
+    GBA("gba", "GBA", "Game Boy / Advance", 0xFFEC4899),
+    N64("n64", "N64", "Nintendo 64", 0xFF10B981),
+    NDS("nds", "NDS", "Nintendo DS", 0xFF06B6D4),
+    PSP("psp", "PSP", "PlayStation Portable", 0xFFF59E0B),
+    ARCADE("arcade", "Arcade", "Arcade (FBNeo)", 0xFFEF4444);
+
+    fun consoleSystem(): com.garickbox.igruxa2.catalog.ConsoleSystem = when (this) {
+        PS2 -> com.garickbox.igruxa2.catalog.ConsoleSystem.PS2
+        PS1 -> com.garickbox.igruxa2.catalog.ConsoleSystem.PS1
+        NES -> com.garickbox.igruxa2.catalog.ConsoleSystem.NES
+        SEGA_MD -> com.garickbox.igruxa2.catalog.ConsoleSystem.SEGA_MD
+        SNES -> com.garickbox.igruxa2.catalog.ConsoleSystem.SNES
+        GBA -> com.garickbox.igruxa2.catalog.ConsoleSystem.GBA
+        N64 -> com.garickbox.igruxa2.catalog.ConsoleSystem.N64
+        NDS -> com.garickbox.igruxa2.catalog.ConsoleSystem.NDS
+        PSP -> com.garickbox.igruxa2.catalog.ConsoleSystem.PSP
+        ARCADE -> com.garickbox.igruxa2.catalog.ConsoleSystem.ARCADE
+    }
 
     companion object {
         fun fromKey(s: String?): GamePlatform =
-            if (s == "ps1") PS1 else PS2
+            entries.firstOrNull { it.key.equals(s, ignoreCase = true) } ?: PS2
     }
 }
 
@@ -503,6 +529,7 @@ data class GameInfo(
         val repo = when (platform) {
             GamePlatform.PS2 -> "ps2-covers"
             GamePlatform.PS1 -> "psx-covers"
+            else -> return ""
         }
         // 3D cases live under covers/3d/*.png; flat 2D scans under
         // covers/default/*.jpg. Coil decodes by content, so the extension

@@ -648,6 +648,16 @@ fun HomeScreen(
                 if (state.initialized && showSearch && !toolbarBottom) {
                     item(span = { GridItemSpan(maxLineSpan) }) { librarySearch(Modifier.fillMaxWidth()) }
                 }
+                if (state.initialized && state.allGames.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        ConsoleShelfBar(
+                            selected = state.platformFilter,
+                            counts = state.platformCounts,
+                            totalCount = state.allGames.size,
+                            onSelect = viewModel::setPlatformFilter,
+                        )
+                    }
+                }
 
                 // List layout: one filter control instead of category sections. Stacking shelves
                 // inside a single-column list just makes a longer list, so List narrows instead.
@@ -1076,7 +1086,7 @@ fun HomeScreen(
             onDismiss = { menuGame = null },
             alignment = Alignment.BottomCenter,
         ) {
-          if (game.platform == GamePlatform.PS1) {
+          if (game.platform != GamePlatform.PS2) {
               val isHiddenPs1 = com.garickbox.igruxa2.HiddenGames.isHidden(game)
               Ps1GameMenuSheet(
                   game = game,
@@ -2355,7 +2365,7 @@ private fun GameCover(
     }
     Box(modifier.clip(RoundedCornerShape(cornerRadius))) {
         if (model == null) {
-            CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText)
+            CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText, platform = game.platform)
         } else {
             // No fill behind the art: 3D box-art PNGs are transparent around the
             // angled case, and any backing shows as a dark/coloured "notch" at the
@@ -2365,7 +2375,7 @@ private fun GameCover(
                 contentDescription = game.displayTitle(EnglishTitles.enabled.value),
                 modifier = Modifier.fillMaxSize().then(if ((animating && animReady) || mirrorShown) Modifier.alpha(0f) else Modifier),
                 contentScale = contentScale,
-                loading = { CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText) },
+                loading = { CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText, platform = game.platform) },
                 error = {
                     // A regional cover that isn't in the art repo would otherwise blank a cover the
                     // user already had — reported as "some games lose their covers when switching
@@ -2377,11 +2387,11 @@ private fun GameCover(
                             contentDescription = game.displayTitle(EnglishTitles.enabled.value),
                             modifier = Modifier.fillMaxSize(),
                             contentScale = contentScale,
-                            loading = { CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText) },
-                            error = { CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText) },
+                            loading = { CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText, platform = game.platform) },
+                            error = { CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText, platform = game.platform) },
                         )
                     } else {
-                        CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText)
+                        CoverPlaceholder(game.displayTitle(EnglishTitles.enabled.value), game.serial, showText = placeholderText, platform = game.platform)
                     }
                 },
             )
@@ -2396,17 +2406,40 @@ private fun GameCover(
 }
 
 @Composable
-private fun CoverPlaceholder(title: String, serial: String?, showText: Boolean) {
+private fun CoverPlaceholder(
+    title: String,
+    serial: String?,
+    showText: Boolean,
+    platform: GamePlatform = GamePlatform.PS2,
+) {
+    val isRetro = platform != GamePlatform.PS2
+    val accent = Color(platform.accentArgb)
+    val bgBrush = if (isRetro) {
+        Brush.linearGradient(listOf(accent.copy(alpha = 0.42f), Color(0xFF0F172A)))
+    } else {
+        Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surfaceVariant))
+    }
     Box(
-        Modifier.fillMaxSize().background(
-            Brush.linearGradient(
-                listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surfaceVariant),
-            ),
-        ),
+        Modifier.fillMaxSize().background(bgBrush),
         contentAlignment = Alignment.Center,
     ) {
+        if (isRetro) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                shape = RoundedCornerShape(6.dp),
+                color = accent.copy(alpha = 0.88f),
+            ) {
+                Text(
+                    text = platform.shelfTitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
         if (showText) {
-            Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.padding(horizontal = 8.dp, vertical = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,

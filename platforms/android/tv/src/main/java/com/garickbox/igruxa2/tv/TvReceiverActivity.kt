@@ -45,7 +45,12 @@ import org.webrtc.SurfaceViewRenderer
 class TvReceiverActivity : ComponentActivity() {
     private val videoView = mutableStateOf<SurfaceViewRenderer?>(null)
     private val connectedHost = mutableStateOf<String?>(null)
-    private val fillScreen = mutableStateOf(false)
+    private val zoomMode = mutableStateOf(TvZoomMode.FIT)
+    private val preset = mutableStateOf(TvQualityPreset.P720)
+    private val fps = mutableStateOf(60)
+    private val bufferMode = mutableStateOf(TvBufferMode.LOW_LATENCY)
+    private val showStats = mutableStateOf(false)
+    private val statsText = mutableStateOf("")
     private val hudVisible = mutableStateOf(false)
     private val statusText = mutableStateOf("Поиск телефона с IGRUXA 2.0 в Wi-Fi...")
     private var session: TvRtcSession? = null
@@ -67,13 +72,38 @@ class TvReceiverActivity : ComponentActivity() {
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
-                        TvHudOverlay(
+                        TvStatsCorner(
+                            visible = showStats.value && !hudVisible.value,
+                            statsText = statsText.value,
+                            modifier = Modifier.align(Alignment.TopStart),
+                        )
+                        TvHudPanel(
                             visible = hudVisible.value,
-                            fillScreen = fillScreen.value,
-                            onToggleFill = {
-                                fillScreen.value = !fillScreen.value
-                                session?.setFillScreen(fillScreen.value)
+                            preset = preset.value,
+                            fps = fps.value,
+                            zoomMode = zoomMode.value,
+                            bufferMode = bufferMode.value,
+                            showStats = showStats.value,
+                            onSelectPreset = { p ->
+                                preset.value = p
+                                session?.sendQuality(p, fps.value, bufferMode.value)
                             },
+                            onToggleFps = {
+                                val next = if (fps.value == 60) 30 else 60
+                                fps.value = next
+                                session?.sendQuality(preset.value, next, bufferMode.value)
+                            },
+                            onCycleZoom = {
+                                val next = zoomMode.value.next()
+                                zoomMode.value = next
+                                session?.setZoomMode(next)
+                            },
+                            onToggleBuffer = {
+                                val next = bufferMode.value.next()
+                                bufferMode.value = next
+                                session?.setBufferMode(next)
+                            },
+                            onToggleStats = { showStats.value = !showStats.value },
                             onClose = { hudVisible.value = false },
                             onDisconnect = { disconnect() },
                         )
@@ -103,6 +133,7 @@ class TvReceiverActivity : ComponentActivity() {
             onStatus = { statusText.value = it },
             onVideoView = { videoView.value = it },
             onConnectedHost = { connectedHost.value = it },
+            onStats = { statsText.value = it },
         ).also { it.connect(host, port, token, label) }
     }
 
@@ -169,30 +200,6 @@ class TvReceiverActivity : ComponentActivity() {
         }
     }
 
-    @Composable
-    private fun TvHudOverlay(
-        visible: Boolean,
-        fillScreen: Boolean,
-        onToggleFill: () -> Unit,
-        onClose: () -> Unit,
-        onDisconnect: () -> Unit,
-    ) {
-        AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)), contentAlignment = Alignment.Center) {
-                Surface(shape = RoundedCornerShape(22.dp), color = Color(0xFF0F1623), border = BorderStroke(1.5.dp, Color(0xFF38BDF8))) {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("📺 IGRUXA TV · Экран + звук", color = Color.White, fontWeight = FontWeight.Bold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedButton(onClick = onToggleFill) { Text(if (fillScreen) "16:9 / Fit" else "На весь экран") }
-                            Button(onClick = onClose) { Text("Скрыть") }
-                            OutlinedButton(onClick = onDisconnect) { Text("Отключиться") }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (connectedHost.value != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             when (event.keyCode) {
@@ -201,8 +208,9 @@ class TvReceiverActivity : ComponentActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_TOP_MENU, KeyEvent.KEYCODE_GUIDE -> {
-                    fillScreen.value = !fillScreen.value
-                    session?.setFillScreen(fillScreen.value)
+                    val next = zoomMode.value.next()
+                    zoomMode.value = next
+                    session?.setZoomMode(next)
                     return true
                 }
             }

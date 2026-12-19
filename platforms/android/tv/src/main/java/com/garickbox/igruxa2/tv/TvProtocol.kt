@@ -74,3 +74,27 @@ object TvProtocol {
         return OpusPacket(seq, frame, previous)
     }
 }
+
+enum class TvQualityPreset(val id: String, val label: String, val width: Int, val height: Int, val bitrateBps: Int) {
+    P360("360p", "360p", 640, 360, 2_500_000),
+    P480("480p", "480p", 854, 480, 4_000_000),
+    P540("540p", "540p", 960, 540, 6_000_000),
+    P720("720p", "720p", 1280, 720, 10_000_000),
+    P900("900p", "900p", 1600, 900, 14_000_000),
+    P1080("1080p", "1080p", 1920, 1080, 18_000_000);
+}
+
+enum class TvZoomMode(val label: String) {
+    FIT("Fit"),
+    FILL("Весь экран"),
+    ZOOM("Зум 1.2×");
+
+    fun next(): TvZoomMode = entries[(entries.indexOf(this) + 1) % entries.size]
+}
+
+enum class TvBufferMode(val id: String, val label: String, val maxAudioMs: Int) {
+    LOW_LATENCY("low_latency", "Мин. пинг", 80),
+    SMOOTH("smooth", "Плавнее", 200);
+
+    fun next(): TvBufferMode = if (this == LOW_LATENCY) SMOOTH else LOW_LATENCY
+}

@@ -218,6 +218,13 @@ object RemotePlayHost {
         _status.value = Status.Failed(I18n.get("remoteplay.permission.host"))
     }
 
+    fun applyLiveQuality(context: Context, preset: TvQualityPreset, fps: Int, buffer: TvBufferMode) {
+        TvStreamQuality.setPreset(context, preset)
+        TvStreamQuality.setFps(context, fps)
+        TvStreamQuality.setBufferMode(context, buffer)
+        session?.applyQuality(preset, fps, buffer)
+    }
+
     fun stop() {
         tvMirrorMode = false
         activeTvToken = ""
@@ -373,7 +380,16 @@ private class HostSession(
     private val onFinished: (HostSession, String?) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val bitrate = if (online) RemotePlayProtocol.ONLINE_BITRATE else RemotePlayProtocol.WIFI_BITRATE
+    private var currentPreset: TvQualityPreset = run {
+        TvStreamQuality.ensureLoaded(context)
+        TvStreamQuality.presetState.value
+    }
+    private var currentFps: Int = TvStreamQuality.fpsState.intValue
+    private var bitrate = if (online) RemotePlayProtocol.ONLINE_BITRATE else RemotePlayProtocol.Bitrate(
+        min = (currentPreset.bitrateBps / 2).coerceAtLeast(1_200_000),
+        start = currentPreset.bitrateBps,
+        max = currentPreset.bitrateBps,
+    )
 
     // Online, the audio goes out as Opus when the viewer plays it. On the same Wi-Fi it stays plain
     // samples: there is bandwidth to spare, and the sound arrives sooner (Opus gathers 20 ms before
@@ -605,6 +621,15 @@ private class HostSession(
                 )
                 main.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS)
             }
+            "setQuality" -> {
+                val preset = TvQualityPreset.fromId(message.optString("preset"))
+                val fps = if (message.optInt("fps", currentFps) == 30) 30 else 60
+                val buffer = TvBufferMode.fromId(message.optString("buffer"))
+                TvStreamQuality.setPreset(context, preset)
+                TvStreamQuality.setFps(context, fps)
+                TvStreamQuality.setBufferMode(context, buffer)
+                applyQuality(preset, fps, buffer)
+            }
             "bye" -> finish(null)
         }
     }
@@ -720,7 +745,20 @@ private class HostSession(
         val pc = peer ?: return
         val source = videoSource ?: return
 
-        if (!NativeApp.remotePlayStart(RemotePlayProtocol.MAX_WIDTH, RemotePlayProtocol.MAX_HEIGHT)) {
+        TvStreamQuality.ensureLoaded(context)
+        currentPreset = TvStreamQuality.presetState.value
+        currentFps = TvStreamQuality.fpsState.intValue
+        if (!online) {
+            bitrate = RemotePlayProtocol.Bitrate(
+                min = (currentPreset.bitrateBps / 2).coerceAtLeast(1_200_000),
+                start = currentPreset.bitrateBps,
+                max = currentPreset.bitrateBps,
+            )
+            pc.setBitrate(bitrate.min, bitrate.start, bitrate.max)
+        }
+        val started = NativeApp.remotePlayStart(currentPreset.width, currentPreset.height) ||
+            NativeApp.remotePlayStart(RemotePlayProtocol.MAX_WIDTH, RemotePlayProtocol.MAX_HEIGHT)
+        if (!started) {
             fail("capture did not start")
             return
         }
@@ -736,7 +774,7 @@ private class HostSession(
             parameters.degradationPreference = RtpParameters.DegradationPreference.DISABLED
             parameters.encodings.forEach {
                 it.maxBitrateBps = bitrate.max
-                it.maxFramerate = 60
+                it.maxFramerate = currentFps
             }
             sender.setParameters(parameters)
         }
@@ -911,6 +949,61 @@ private class HostSession(
         if (pad.lx != old.lx || pad.ly != old.ly) RemotePlayCore.setStick(PLAYER_2_PORT, true, pad.lx, pad.ly)
         if (pad.rx != old.rx || pad.ry != old.ry) RemotePlayCore.setStick(PLAYER_2_PORT, false, pad.rx, pad.ry)
         appliedPad = pad
+    }
+
+    @Volatile
+    private var restartingQuality = false
+
+    fun applyQuality(preset: TvQualityPreset, fps: Int, @Suppress("UNUSED_PARAMETER") buffer: TvBufferMode) {
+        if (ended) return
+        val sizeChanged = preset.width != currentPreset.width || preset.height != currentPreset.height
+        currentPreset = preset
+        currentFps = if (fps == 30) 30 else 60
+        if (!online) {
+            bitrate = RemotePlayProtocol.Bitrate(
+                min = (preset.bitrateBps / 2).coerceAtLeast(1_200_000),
+                start = preset.bitrateBps,
+                max = preset.bitrateBps,
+            )
+            peer?.setBitrate(bitrate.min, bitrate.start, bitrate.max)
+        }
+        peer?.senders?.firstOrNull { it.track()?.kind() == "video" }?.let { sender ->
+            val params = sender.parameters
+            params.encodings.forEach {
+                it.maxBitrateBps = bitrate.max
+                it.maxFramerate = currentFps
+            }
+            sender.setParameters(params)
+        }
+        if (!streaming || !sizeChanged || restartingQuality) return
+        val source = videoSource ?: return
+        restartingQuality = true
+        thread(name = "rp-quality-switch", isDaemon = true) {
+            try {
+                streaming = false
+                runCatching { NativeApp.remotePlayStop() }
+                videoThread?.join(500)
+                audioThread?.join(500)
+                if (ended) return@thread
+                val ok = NativeApp.remotePlayStart(preset.width, preset.height) ||
+                    NativeApp.remotePlayStart(RemotePlayProtocol.MAX_WIDTH, RemotePlayProtocol.MAX_HEIGHT)
+                if (!ok) {
+                    fail("capture restart failed")
+                    return@thread
+                }
+                streaming = true
+                val observer = source.capturerObserver
+                val textureInput = rtc?.textureInput == true
+                videoThread = thread(name = "rp-video") {
+                    val pipeline = RemotePlayFrames(textureInput)
+                    frames = pipeline
+                    videoLoop(observer, pipeline)
+                }
+                audioThread = thread(name = "rp-audio") { audioLoop() }
+            } finally {
+                restartingQuality = false
+            }
+        }
     }
 
     private fun fail(reason: String) {

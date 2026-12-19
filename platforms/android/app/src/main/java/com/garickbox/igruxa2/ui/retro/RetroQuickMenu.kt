@@ -19,7 +19,7 @@ class RetroQuickMenu(
     private val onAction: (Action) -> Unit,
 ) : FrameLayout(context) {
 
-    enum class Action { SAVE, LOAD, SHADER, ASPECT, PRESET, TURBO, MUTE, EDIT_LAYOUT, CORE_SWITCH, RESUME, EXIT }
+    enum class Action { SAVE, LOAD, SHADER, ASPECT, PRESET, TURBO, MUTE, EDIT_LAYOUT, AUTO_HIDE_PAD, SWAP_PLAYERS, CORE_SWITCH, RESUME, EXIT }
 
     private data class Item(val action: Action, val icon: String, val label: String)
 
@@ -31,6 +31,8 @@ class RetroQuickMenu(
     private var turboOn = false
     private var muted = false
     private var coreLabel = "PCSX-ReARMed"
+    private var autoHideOn = true
+    private var playersLabel = "Авто (И1 / И2)"
     private val grid: GridLayout
 
     init {
@@ -68,13 +70,15 @@ class RetroQuickMenu(
         rebuildItems()
     }
 
-    fun updateState(shader: String, aspect: String, preset: String, turbo: Boolean, muted: Boolean, core: String) {
+    fun updateState(shader: String, aspect: String, preset: String, turbo: Boolean, muted: Boolean, core: String, autoHide: Boolean = autoHideOn, players: String = playersLabel) {
         shaderLabel = shader
         aspectLabel = aspect
         presetLabel = preset
         turboOn = turbo
         this.muted = muted
         coreLabel = core
+        autoHideOn = autoHide
+        playersLabel = players
         rebuildItems()
     }
 
@@ -117,6 +121,8 @@ class RetroQuickMenu(
             add(Item(Action.TURBO, "⏩", if (turboOn) "Турбо 2× ВКЛ" else "Турбо 2×"))
             add(Item(Action.MUTE, if (muted) "🔇" else "🔊", if (muted) "Звук ВЫКЛ" else "Звук ВКЛ"))
             add(Item(Action.EDIT_LAYOUT, "🎛", "Макет"))
+            add(Item(Action.AUTO_HIDE_PAD, "👻", if (autoHideOn) "Автоскрытие:\nВКЛ" else "Автоскрытие:\nВЫКЛ"))
+            add(Item(Action.SWAP_PLAYERS, "🎮", playersLabel))
             if (showPs1CoreSwitch) add(Item(Action.CORE_SWITCH, "⚙", coreLabel))
             add(Item(Action.RESUME, "▶", "Играть"))
             add(Item(Action.EXIT, "■", "На главную"))
@@ -133,7 +139,7 @@ class RetroQuickMenu(
                 minWidth = 210
                 minHeight = 126
                 setOnClickListener {
-                    val keepOpen = item.action in setOf(Action.SHADER, Action.ASPECT, Action.PRESET, Action.TURBO, Action.MUTE)
+                    val keepOpen = item.action in setOf(Action.SHADER, Action.ASPECT, Action.PRESET, Action.TURBO, Action.MUTE, Action.AUTO_HIDE_PAD, Action.SWAP_PLAYERS)
                     if (!keepOpen) hide()
                     onAction(item.action)
                 }

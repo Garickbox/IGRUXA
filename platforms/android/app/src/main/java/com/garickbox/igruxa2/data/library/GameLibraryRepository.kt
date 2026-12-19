@@ -29,6 +29,15 @@ class GameLibraryRepository(private val context: Context) {
         "iso", "chd", "cso", "zso", "gz", "bin", "mdf", "img", "nrg", "dump", "elf", Arcade.EXTENSION,
         // A multi-disc playlist, listed in place of its discs (see M3uPlaylist).
         M3uPlaylist.EXTENSION,
+        // Retro platforms (Stage 2)
+        "nes", "fds", "unf", "unif",
+        "md", "gen", "smd", "sms", "gg", "sg",
+        "sfc", "smc",
+        "gba", "gb", "gbc",
+        "n64", "z64", "v64",
+        "nds",
+        "pbp", "cue", "ccd", "toc", "exe",
+        "zip",
     )
 
     // Recent-games export runs off the launch/UI thread; exportLock serialises the file
@@ -253,6 +262,7 @@ class GameLibraryRepository(private val context: Context) {
                 addPlaylist(file.uri, name, discs.map { it.uri }, discs.firstOrNull()?.let { probeDocument(it.uri) }, output)
                 return@forEach
             }
+            if (extension == "mds") return@forEach
             val probe = if (extension in probeExtensions) probeDocument(file.uri) else null
             output.putIfAbsent(file.uri.toString(), createGame(file.uri, name, extension, probe))
         }
@@ -302,6 +312,7 @@ class GameLibraryRepository(private val context: Context) {
                 addPlaylist(uri, file.name, discs.map(Uri::fromFile), discs.firstOrNull()?.let(::probeRaw), output)
                 return@forEach
             }
+            if (extension == "mds") return@forEach
             val probe = if (extension in probeExtensions) probeRaw(file) else null
             output.putIfAbsent(uri.toString(), createGame(uri, file.name, extension, probe))
         }
@@ -338,13 +349,28 @@ class GameLibraryRepository(private val context: Context) {
         // and for a Japanese game it is the ACTUAL Japanese title, which no filename-derived
         // guess can produce. Issue #338.
         val db = serial?.let { dbTitles(it) }
+        val localFile = if (uri.scheme == "file") uri.path?.let(::File) else null
+        val sizeBytes = localFile?.takeIf { it.isFile }?.length() ?: 0L
+        val folderHint = localFile?.parentFile?.absolutePath ?: uri.toString()
+        val inferred = com.garickbox.igruxa2.rom.RetroLibraryBridge.detectPlatform(
+            ext = extension,
+            sizeBytes = sizeBytes,
+            file = localFile,
+            folderHint = folderHint,
+        )
+        val resolvedPlatform = when {
+            probePlatform == GamePlatform.PS1 -> GamePlatform.PS1
+            extension == "iso" && inferred == GamePlatform.PSP -> GamePlatform.PSP
+            probePlatform != null -> probePlatform
+            else -> inferred ?: GamePlatform.PS2
+        }
         return GameInfo(
             uri = uri,
             title = db?.name?.takeIf { it.isNotEmpty() } ?: fileTitle,
             serial = serial,
             compatibility = compatibility,
             extension = extension.uppercase(),
-            platform = probePlatform ?: GamePlatform.PS2,
+            platform = resolvedPlatform,
             // Only meaningful alongside a DB title; a filename-derived one has no sort key
             // and is not a translation of anything.
             titleSort = db?.sort.orEmpty(),
@@ -497,7 +523,7 @@ class GameLibraryRepository(private val context: Context) {
         /** Bumped when a scan finds different games in the same folders. 2: arcade games kept as their
          *  own files (ArcadeFiles), and their sets no longer listed as PS2 games.
          *  3: gzip images probed for their serial. 4: .m3u playlists, in place of the discs they list. */
-        const val SCAN_RULES = 4
+        const val SCAN_RULES = 5
 
         const val MaxScanDepth = 12
         val probeExtensions = setOf("iso", "bin", "chd", "gz", "img", "mdf", "nrg", "dump")

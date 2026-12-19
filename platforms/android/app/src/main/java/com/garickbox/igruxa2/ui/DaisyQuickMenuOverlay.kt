@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garickbox.igruxa2.input.Port1Priority
 import com.garickbox.igruxa2.remoteplay.RemotePlayHost
+import com.garickbox.igruxa2.remoteplay.TvStreamQuality
+import com.garickbox.igruxa2.ui.remoteplay.PhoneStreamState
 import com.garickbox.igruxa2.runtime.MainActivityRuntime
 import com.garickbox.igruxa2.ui.engine.EnginePresetBridge
 
@@ -147,6 +149,42 @@ fun DaisyQuickMenuOverlay() {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                    TvStreamQuality.ensureLoaded(ctx)
+                    val tvPreset by TvStreamQuality.presetState
+                    val tvFps by TvStreamQuality.fpsState
+                    val phoneMode by PhoneStreamState.mode
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            onClick = {
+                                val next = tvPreset.next()
+                                RemotePlayHost.applyLiveQuality(ctx, next, tvFps, TvStreamQuality.bufferState.value)
+                                Toast.makeText(ctx, "ТВ: ${next.label} · $tvFps FPS", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF0F2942),
+                            border = BorderStroke(1.dp, Color(0xFF0284C7)),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("📺 ${tvPreset.label} · ${tvFps}fps", color = Color(0xFFBAE6FD), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                PhoneStreamState.cycleMode()
+                                Toast.makeText(ctx, "Экран: ${PhoneStreamState.mode.value.label}", Toast.LENGTH_SHORT).show()
+                                if (tvStreaming) DaisyMenuController.close()
+                            },
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF172554),
+                            border = BorderStroke(1.dp, Color(0xFF3B82F6)),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("📱 ${phoneMode.shortLabel}", color = Color(0xFFBFDBFE), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

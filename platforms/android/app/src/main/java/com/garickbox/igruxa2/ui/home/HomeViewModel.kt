@@ -3,6 +3,7 @@ package com.garickbox.igruxa2.ui.home
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.garickbox.igruxa2.GameInfo
+import com.garickbox.igruxa2.GamePlatform
 import com.garickbox.igruxa2.data.library.GameLibraryRepository
 import com.garickbox.igruxa2.runtime.MainActivityRuntime
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,8 @@ data class HomeUiState(
      *  Grid and Shelf show categories as their own sections instead, the way Recently Played
      *  works, so filtering the whole library there would hide the sections it is made of. */
     val categoryFilter: String? = null,
+    val platformFilter: GamePlatform? = null,
+    val platformCounts: Map<GamePlatform, Int> = emptyMap(),
     val scanning: Boolean = false,
     val error: String? = null,
     val selectedIndex: Int = 0,
@@ -153,6 +156,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         state.value = buildState(state.value.copy(categoryFilter = category, selectedIndex = 0))
     }
 
+    fun setPlatformFilter(platform: GamePlatform?) {
+        state.value = buildState(state.value.copy(platformFilter = platform, selectedIndex = 0))
+    }
+
     fun launch(game: GameInfo) {
         repository.markPlayed(game)
         state.value = buildState(state.value)
@@ -200,7 +207,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         // library stuck showing nothing with no obvious way back.
         val activeCategory = base.categoryFilter?.takeIf { it in com.garickbox.igruxa2.GameCategories.names() }
         val members = activeCategory?.let { com.garickbox.igruxa2.GameCategories.members(it) }
+        val counts = base.allGames.groupingBy { it.platform }.eachCount()
         val filtered = base.allGames.filter { game ->
+            (base.platformFilter == null || game.platform == base.platformFilter) &&
             val query = base.query.trim()
             (members == null || game.settingsKey?.let { it in members } == true) &&
             com.garickbox.igruxa2.ArcadeOnly.shows(game) &&
@@ -231,6 +240,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
         return base.copy(
             visibleGames = sorted,
+            platformCounts = counts,
             recentGames = recents,
             selectedIndex = base.selectedIndex.coerceIn(0, (sorted.size - 1).coerceAtLeast(0)),
         )

@@ -29,7 +29,8 @@ import androidx.compose.ui.unit.dp
 import com.garickbox.igruxa2.GameInfo
 import com.garickbox.igruxa2.navigation.AppRoute
 import com.garickbox.igruxa2.navigation.UiNavigator
-import com.garickbox.igruxa2.rom.Ps1LibraryBridge
+import com.garickbox.igruxa2.GamePlatform
+import com.garickbox.igruxa2.rom.RetroLibraryBridge
 import com.garickbox.igruxa2.rom.RetroRomRepository
 import com.garickbox.igruxa2.ui.retro.Ps1CoreChoice
 import com.garickbox.igruxa2.ui.retro.RetroDiagnostics
@@ -52,7 +53,7 @@ fun Ps1GameMenuSheet(
     val aspect = remember(tick) { RetroDisplayController.getAspect(ctx) }
     val shader = remember(tick) { RetroDisplayController.getShader(ctx) }
     val imported = remember(tick, game.uri) {
-        Ps1LibraryBridge.findMatchingRom(repo, repo.resolveDisplayName(game.uri), game.title)
+        RetroLibraryBridge.findMatchingRom(repo, repo.resolveDisplayName(game.uri), game.title, game.platform.consoleSystem())
     }
 
     Surface(
@@ -69,14 +70,16 @@ fun Ps1GameMenuSheet(
                 Box(Modifier.size(width = 32.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)))
             }
             Text(game.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp))
-            Text("PlayStation 1 · ${game.extension.ifBlank { "PS1" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
+            Text("${game.platform.displayName} · ${game.extension.ifBlank { game.platform.shelfTitle }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
 
-            actionRow("▶", "Играть (PS1)", "ps1-menu.play", null) { onDismiss(); onPlay() }
-            actionRow("⚙", "Ядро PS1", "ps1-menu.core", core.label) {
-                val next = if (core == Ps1CoreChoice.PCSX_REARMED && Ps1CoreChoice.SWANSTATION.available(ctx)) Ps1CoreChoice.SWANSTATION else Ps1CoreChoice.PCSX_REARMED
-                RetroDiagnostics.setPs1CoreChoice(ctx, next)
-                tick++
-                Toast.makeText(ctx, "Ядро: ${next.label}", Toast.LENGTH_SHORT).show()
+            actionRow("▶", "Играть (${game.platform.shelfTitle})", "ps1-menu.play", null) { onDismiss(); onPlay() }
+            if (game.platform == GamePlatform.PS1) {
+                actionRow("⚙", "Ядро PS1", "ps1-menu.core", core.label) {
+                    val next = if (core == Ps1CoreChoice.PCSX_REARMED && Ps1CoreChoice.SWANSTATION.available(ctx)) Ps1CoreChoice.SWANSTATION else Ps1CoreChoice.PCSX_REARMED
+                    RetroDiagnostics.setPs1CoreChoice(ctx, next)
+                    tick++
+                    Toast.makeText(ctx, "Ядро: ${next.label}", Toast.LENGTH_SHORT).show()
+                }
             }
             actionRow("⚡", "Режим движка", "ps1-menu.preset", preset.shortLabel) {
                 val next = preset.next()

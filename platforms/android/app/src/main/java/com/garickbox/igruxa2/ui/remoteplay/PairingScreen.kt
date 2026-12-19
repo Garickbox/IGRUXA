@@ -39,7 +39,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.garickbox.igruxa2.remoteplay.RemotePlayHost
+import com.garickbox.igruxa2.remoteplay.TvQualityPreset
+import com.garickbox.igruxa2.remoteplay.TvStreamQuality
 import com.garickbox.igruxa2.ui.DaisyMenuController
 
 @Composable
@@ -69,7 +73,42 @@ fun TvPairingHostOverlay() {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text("📺 Трансляция на ТВ (WebRTC 60 FPS)", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Геймпад остаётся на телефоне — ТВ работает только как экран и звук.", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall)
+                    TvStreamQuality.ensureLoaded(ctx)
+                    val curPreset by TvStreamQuality.presetState
+                    val curFps by TvStreamQuality.fpsState
+                    val curMode by PhoneStreamState.mode
+                    Text("Качество ТВ: ${curPreset.label} · $curFps FPS", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TvQualityPreset.entries.forEach { p ->
+                            val sel = p == curPreset
+                            Surface(
+                                onClick = { RemotePlayHost.applyLiveQuality(ctx, p, curFps, TvStreamQuality.bufferState.value) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (sel) Color(0xFF0E7490) else Color(0xFF1E293B),
+                            ) {
+                                Text(p.label, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                            }
+                        }
+                        Surface(
+                            onClick = { RemotePlayHost.applyLiveQuality(ctx, curPreset, if (curFps == 60) 30 else 60, TvStreamQuality.bufferState.value) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF334155),
+                        ) {
+                            Text("${curFps} FPS", color = Color(0xFF7DD3FC), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PhoneScreenMode.entries.forEach { m ->
+                            val sel = m == curMode
+                            Surface(
+                                onClick = { PhoneStreamState.mode.value = m },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (sel) Color(0xFF1D4ED8) else Color(0xFF1E293B),
+                            ) {
+                                Text(m.shortLabel, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                            }
+                        }
+                    }
 
                     qrUri?.let { uri ->
                         val bmp = remember(uri) { QRCodeGenerator.generateBitmap(uri, 420) }

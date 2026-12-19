@@ -15,6 +15,7 @@ import kotlin.concurrent.thread
 class TvAudioOut {
     private val queue = LinkedBlockingDeque<ByteArray>()
     private val queuedBytes = AtomicInteger(0)
+    @Volatile private var maxQueuedBytes = MAX_QUEUED_BYTES
     @Volatile private var running = false
     private var worker: Thread? = null
     private var closed = false
@@ -28,11 +29,13 @@ class TvAudioOut {
         }
         queue.offerLast(pcm)
         queuedBytes.addAndGet(pcm.size)
-        while (queuedBytes.get() > MAX_QUEUED_BYTES) {
+        while (queuedBytes.get() > maxQueuedBytes) {
             val dropped = queue.pollFirst() ?: break
             queuedBytes.addAndGet(-dropped.size)
         }
     }
+
+    fun setBufferMs(ms: Int) { maxQueuedBytes = 48_000 * 4 * ms.coerceIn(40, 350) / 1000 }
 
     fun stop() {
         synchronized(this) { closed = true }

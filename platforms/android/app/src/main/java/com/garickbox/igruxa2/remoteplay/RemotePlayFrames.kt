@@ -195,7 +195,7 @@ internal class RemotePlayFrames(textureInput: Boolean) {
     private companion object {
         // The core's capture ring (Emu/RSX/remote_capture.h).
         const val SLOTS = 4
-        const val FRAME_BYTES = RemotePlayProtocol.MAX_WIDTH * RemotePlayProtocol.MAX_HEIGHT * 3 / 2
+        const val FRAME_BYTES = 1920 * 1080 * 3 / 2
 
         // The buffer's first row is the top of the picture, and GL puts texture row 0 at the bottom.
         val FLIP = Matrix().apply {

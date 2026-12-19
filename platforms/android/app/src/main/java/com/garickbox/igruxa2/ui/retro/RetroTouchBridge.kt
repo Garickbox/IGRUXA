@@ -115,6 +115,26 @@ class RetroTouchBridge(
         return next
     }
 
-    private fun touchPort(): Int =
-        if (Port1Priority.current.value == Port1Mode.PHYSICAL_P1_TOUCH_P2) 1 else 0
+    fun hideForGamepad() {
+        if (!RetroPlayerRouter.isAutoHideEnabled(context)) return
+        ps1Pad?.let { pad ->
+            if (!pad.hideTouchControls) {
+                pad.hideTouchControls = true
+                pad.invalidate()
+            }
+        }
+        classicPad?.let { pad ->
+            if (!pad.hideTouchControls) {
+                pad.hideTouchControls = true
+                pad.invalidate()
+            }
+        }
+    }
+
+    fun showTouchControls() {
+        ps1Pad?.let { pad -> pad.hideTouchControls = false; pad.invalidate() }
+        classicPad?.let { pad -> pad.hideTouchControls = false; pad.invalidate() }
+    }
+
+    private fun touchPort(): Int = RetroPlayerRouter.touchPort()
 }

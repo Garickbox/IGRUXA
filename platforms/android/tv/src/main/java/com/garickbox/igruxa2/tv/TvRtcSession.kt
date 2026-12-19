@@ -29,6 +29,7 @@ class TvRtcSession(
     private val onStatus: (String) -> Unit,
     private val onVideoView: (SurfaceViewRenderer?) -> Unit,
     private val onConnectedHost: (String?) -> Unit,
+    private val onStats: (String) -> Unit = {},
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val audio = TvAudioOut()
@@ -42,6 +43,10 @@ class TvRtcSession(
     private var gatherSent = false
     private var gatherTask: Runnable? = null
     @Volatile private var closed = false
+    @Volatile private var lastRes = ""
+    private var currentPreset = TvQualityPreset.P720
+    private var currentFps = 60
+    private var currentBuffer = TvBufferMode.LOW_LATENCY
 
     fun connect(host: String, port: Int, token: String, label: String) {
         closed = false
@@ -73,18 +78,57 @@ class TvRtcSession(
         }
     }
 
-    fun setFillScreen(fill: Boolean) {
-        renderer?.setScalingType(
-            if (fill) RendererCommon.ScalingType.SCALE_ASPECT_FILL
-            else RendererCommon.ScalingType.SCALE_ASPECT_FIT,
+    fun setZoomMode(mode: TvZoomMode) {
+        val r = renderer ?: return
+        when (mode) {
+            TvZoomMode.FIT -> {
+                r.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                r.scaleX = 1f; r.scaleY = 1f
+            }
+            TvZoomMode.FILL -> {
+                r.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                r.scaleX = 1f; r.scaleY = 1f
+            }
+            TvZoomMode.ZOOM -> {
+                r.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                r.scaleX = 1.18f; r.scaleY = 1.18f
+            }
+        }
+    }
+
+    fun setBufferMode(mode: TvBufferMode) {
+        currentBuffer = mode
+        audio.setBufferMs(mode.maxAudioMs)
+        sendQuality(currentPreset, currentFps, mode)
+    }
+
+    fun sendQuality(preset: TvQualityPreset, fps: Int, buffer: TvBufferMode = currentBuffer) {
+        currentPreset = preset
+        currentFps = if (fps == 30) 30 else 60
+        currentBuffer = buffer
+        signal?.send(
+            JSONObject()
+                .put("t", "setQuality")
+                .put("preset", preset.id)
+                .put("w", preset.width)
+                .put("h", preset.height)
+                .put("bitrate", preset.bitrateBps)
+                .put("fps", currentFps)
+                .put("buffer", buffer.id),
         )
+        pushStats()
+    }
+
+    private fun pushStats() {
+        val res = lastRes.ifBlank { "${currentPreset.width}×${currentPreset.height}" }
+        main.post { onStats("$res · $currentFps FPS · ${currentBuffer.label}") }
     }
 
     private fun initRenderer() {
         val view = SurfaceViewRenderer(context).apply {
             init(eglBase.eglBaseContext, object : RendererCommon.RendererEvents {
                 override fun onFirstFrameRendered() {}
-                override fun onFrameResolutionChanged(w: Int, h: Int, rot: Int) {}
+                override fun onFrameResolutionChanged(w: Int, h: Int, rot: Int) { lastRes = "${w}×${h}"; pushStats() }
             })
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
             setEnableHardwareScaler(true)

@@ -57,6 +57,7 @@ class RetroEmulationActivity : ComponentActivity() {
             Toast.makeText(this, issue, Toast.LENGTH_LONG).show()
             exitToAppHome(); return
         }
+        RetroPlayerRouter.reset()
         rom = activeRom
         repo.markPlayed(activeRom.id)
         Ps1BiosManager.ensureRegionFallbacks(repo.getSystemDirectory())
@@ -193,6 +194,17 @@ class RetroEmulationActivity : ComponentActivity() {
                 muted = !muted; rv.audioEnabled = !muted; refreshMenuLabels()
             }
             RetroQuickMenu.Action.EDIT_LAYOUT -> touchBridge?.enterEditMode()
+            RetroQuickMenu.Action.AUTO_HIDE_PAD -> {
+                val on = RetroPlayerRouter.toggleAutoHide(this)
+                if (!on) touchBridge?.showTouchControls()
+                refreshMenuLabels()
+                Toast.makeText(this, if (on) "Автоскрытие макета: ВКЛ" else "Автоскрытие макета: ВЫКЛ", Toast.LENGTH_SHORT).show()
+            }
+            RetroQuickMenu.Action.SWAP_PLAYERS -> {
+                RetroPlayerRouter.swapPlayers()
+                refreshMenuLabels()
+                Toast.makeText(this, "Игроки: ${RetroPlayerRouter.playersLabel()}", Toast.LENGTH_SHORT).show()
+            }
             RetroQuickMenu.Action.CORE_SWITCH -> {
                 val cur = RetroDiagnostics.getPs1CoreChoice(this)
                 val next = if (cur == Ps1CoreChoice.PCSX_REARMED) Ps1CoreChoice.SWANSTATION else Ps1CoreChoice.PCSX_REARMED
@@ -225,6 +237,8 @@ class RetroEmulationActivity : ComponentActivity() {
             turbo = ffActive,
             muted = muted,
             core = coreLabel,
+            autoHide = RetroPlayerRouter.isAutoHideEnabled(this),
+            players = RetroPlayerRouter.playersLabel(),
         )
     }
 
@@ -253,7 +267,8 @@ class RetroEmulationActivity : ComponentActivity() {
         val isPad = event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.isFromSource(InputDevice.SOURCE_DPAD)
         if (isPad && (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP)) {
             if (event.keyCode == KeyEvent.KEYCODE_BUTTON_MODE && event.action == KeyEvent.ACTION_DOWN) { quickMenu?.toggle(); return true }
-            val port = if (Port1Priority.current.value == Port1Mode.TOUCH_P1_PHYSICAL_P2) 1 else 0
+            if (event.action == KeyEvent.ACTION_DOWN) touchBridge?.hideForGamepad()
+            val port = RetroPlayerRouter.portForDevice(event.deviceId)
             rv.sendKeyEvent(event.action, event.keyCode, port)
             return true
         }
@@ -264,8 +279,10 @@ class RetroEmulationActivity : ComponentActivity() {
         val rv = retroView ?: return super.dispatchGenericMotionEvent(ev)
         val isPad = ev.isFromSource(InputDevice.SOURCE_JOYSTICK) || ev.isFromSource(InputDevice.SOURCE_GAMEPAD)
         if (isPad && ev.action == MotionEvent.ACTION_MOVE && quickMenu?.visibility != View.VISIBLE) {
-            val port = if (Port1Priority.current.value == Port1Mode.TOUCH_P1_PHYSICAL_P2) 1 else 0
             val hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X); val hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            val moved = abs(hx) > 0.4f || abs(hy) > 0.4f || abs(ev.getAxisValue(MotionEvent.AXIS_X)) > 0.35f || abs(ev.getAxisValue(MotionEvent.AXIS_Y)) > 0.35f
+            if (moved) touchBridge?.hideForGamepad()
+            val port = RetroPlayerRouter.portForDevice(ev.deviceId)
             rv.sendMotionEvent(GLRetroView.MOTION_SOURCE_DPAD, if (abs(hx) > 0.4f) hx else 0f, if (abs(hy) > 0.4f) hy else 0f, port)
             rv.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_LEFT, ev.getAxisValue(MotionEvent.AXIS_X), ev.getAxisValue(MotionEvent.AXIS_Y), port)
             rv.sendMotionEvent(GLRetroView.MOTION_SOURCE_ANALOG_RIGHT, ev.getAxisValue(MotionEvent.AXIS_Z), ev.getAxisValue(MotionEvent.AXIS_RZ), port)
