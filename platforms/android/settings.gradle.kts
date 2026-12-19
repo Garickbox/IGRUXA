@@ -30,4 +30,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "IGRUXA"
-include(":app")
+include(":app", ":tv")
