@@ -53,3 +53,18 @@
 -keep class com.garickbox.igruxa2.catalog.** { *; }
 -keep class com.garickbox.igruxa2.ui.tv.** { *; }
 -keep class com.garickbox.igruxa2.ui.retro.** { *; }
+
+# Commons Compress (.7z extraction) — optional codecs are not bundled
+-keep class org.apache.commons.compress.archivers.sevenz.** { *; }
+-keep class org.tukaani.xz.** { *; }
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.apache.commons.io.**
+-dontwarn org.apache.commons.codec.**
+-dontwarn org.apache.commons.lang3.**
+-dontwarn org.tukaani.xz.**
+-dontwarn com.github.luben.**
+-dontwarn org.brotli.**
+-dontwarn org.objectweb.asm.**
+-dontwarn org.osgi.**
+-dontwarn javax.imageio.**
+-dontwarn javax.activation.**

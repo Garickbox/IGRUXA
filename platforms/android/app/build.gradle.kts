@@ -369,6 +369,14 @@ android {
             // the system loader.
             useLegacyPackaging = true
         }
+        resources {
+            excludes += setOf(
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE.txt",
+                "META-INF/DEPENDENCIES",
+                "META-INF/versions/9/module-info.class",
+            )
+        }
     }
 }
 

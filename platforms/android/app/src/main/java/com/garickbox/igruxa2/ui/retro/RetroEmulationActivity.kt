@@ -238,8 +238,10 @@ class RetroEmulationActivity : ComponentActivity() {
                     Toast.makeText(this, "Стрим на ТВ остановлен", Toast.LENGTH_SHORT).show()
                 } else {
                     val s = RetroTvStreamer(this, rv, active.title) { running, status ->
-                        tvStatusLabel = if (running) status.removePrefix("ТВ стрим: ") else "На ТВ"
-                        refreshMenuLabels()
+                        runOnUiThread {
+                            tvStatusLabel = if (running) status.removePrefix("ТВ стрим: ") else "На ТВ"
+                            refreshMenuLabels()
+                        }
                     }
                     tvStreamer = s
                     val msg = s.start()
