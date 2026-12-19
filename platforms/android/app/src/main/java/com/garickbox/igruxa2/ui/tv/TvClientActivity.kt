@@ -64,7 +64,7 @@ class TvClientActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                val hostName by connectedHost
+                val hostName = connectedHost.value
                 val view = videoView.value
                 if (hostName != null && view != null) {
                     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {

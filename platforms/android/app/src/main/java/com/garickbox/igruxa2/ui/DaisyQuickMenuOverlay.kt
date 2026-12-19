@@ -34,8 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garickbox.igruxa2.input.Port1Priority
 import com.garickbox.igruxa2.remoteplay.RemotePlayHost
-import com.garickbox.igruxa2.remoteplay.TvStreamQuality
-import com.garickbox.igruxa2.ui.remoteplay.PhoneStreamState
 import com.garickbox.igruxa2.runtime.MainActivityRuntime
 import com.garickbox.igruxa2.ui.engine.EnginePresetBridge
 
