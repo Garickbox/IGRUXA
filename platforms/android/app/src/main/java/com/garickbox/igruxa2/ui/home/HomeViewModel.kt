@@ -208,9 +208,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val activeCategory = base.categoryFilter?.takeIf { it in com.garickbox.igruxa2.GameCategories.names() }
         val members = activeCategory?.let { com.garickbox.igruxa2.GameCategories.members(it) }
         val counts = base.allGames.groupingBy { it.platform }.eachCount()
+        val query = base.query.trim()
         val filtered = base.allGames.filter { game ->
             (base.platformFilter == null || game.platform == base.platformFilter) &&
-            val query = base.query.trim()
             (members == null || game.settingsKey?.let { it in members } == true) &&
             com.garickbox.igruxa2.ArcadeOnly.shows(game) &&
             // Exclude games the user marked hidden (long-press → Hide), unless "Show hidden" is on.
