@@ -629,6 +629,16 @@ private class HostSession(
                 TvStreamQuality.setFps(context, fps)
                 TvStreamQuality.setBufferMode(context, buffer)
                 applyQuality(preset, fps, buffer)
+                link.send(
+                    JSONObject()
+                        .put("t", "qualityAck")
+                        .put("preset", preset.id)
+                        .put("w", preset.width)
+                        .put("h", preset.height)
+                        .put("bitrate", bitrate.max)
+                        .put("fps", fps)
+                        .put("buffer", buffer.id),
+                )
             }
             "bye" -> finish(null)
         }
@@ -954,17 +964,16 @@ private class HostSession(
     @Volatile
     private var restartingQuality = false
 
-    fun applyQuality(preset: TvQualityPreset, fps: Int, @Suppress("UNUSED_PARAMETER") buffer: TvBufferMode) {
+    fun applyQuality(preset: TvQualityPreset, fps: Int, buffer: TvBufferMode) {
         if (ended) return
         val sizeChanged = preset.width != currentPreset.width || preset.height != currentPreset.height
         currentPreset = preset
         currentFps = if (fps == 30) 30 else 60
         if (!online) {
-            bitrate = RemotePlayProtocol.Bitrate(
-                min = (preset.bitrateBps / 2).coerceAtLeast(1_200_000),
-                start = preset.bitrateBps,
-                max = preset.bitrateBps,
-            )
+            val minBps = if (buffer == TvBufferMode.SMOOTH) (preset.bitrateBps * 4 / 5).coerceAtLeast(1_500_000) else (preset.bitrateBps * 3 / 5).coerceAtLeast(1_000_000)
+            val startBps = if (buffer == TvBufferMode.SMOOTH) preset.bitrateBps else (preset.bitrateBps * 9 / 10).coerceAtLeast(1_200_000)
+            val maxBps = if (buffer == TvBufferMode.SMOOTH) (preset.bitrateBps * 12 / 10).coerceAtMost(24_000_000) else preset.bitrateBps
+            bitrate = RemotePlayProtocol.Bitrate(min = minBps, start = startBps, max = maxBps)
             peer?.setBitrate(bitrate.min, bitrate.start, bitrate.max)
         }
         peer?.senders?.firstOrNull { it.track()?.kind() == "video" }?.let { sender ->

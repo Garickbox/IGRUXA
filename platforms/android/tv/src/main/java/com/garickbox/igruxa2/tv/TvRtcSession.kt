@@ -30,6 +30,7 @@ class TvRtcSession(
     private val onVideoView: (SurfaceViewRenderer?) -> Unit,
     private val onConnectedHost: (String?) -> Unit,
     private val onStats: (String) -> Unit = {},
+    private val initial: TvSettings = TvSettings(),
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val audio = TvAudioOut()
@@ -44,9 +45,13 @@ class TvRtcSession(
     private var gatherTask: Runnable? = null
     @Volatile private var closed = false
     @Volatile private var lastRes = ""
-    private var currentPreset = TvQualityPreset.P720
-    private var currentFps = 60
-    private var currentBuffer = TvBufferMode.LOW_LATENCY
+    @Volatile private var ackMbps = ""
+    @Volatile private var ackTag = ""
+    private val shaderState = TvShaderState(initial.shader, initial.strength)
+    private var currentPreset = initial.preset
+    private var currentFps = initial.fps
+    private var currentZoom = initial.zoom
+    private var currentBuffer = initial.buffer
 
     fun connect(host: String, port: Int, token: String, label: String) {
         closed = false
@@ -79,6 +84,7 @@ class TvRtcSession(
     }
 
     fun setZoomMode(mode: TvZoomMode) {
+        currentZoom = mode
         val r = renderer ?: return
         when (mode) {
             TvZoomMode.FIT -> {
@@ -94,6 +100,12 @@ class TvRtcSession(
                 r.scaleX = 1.18f; r.scaleY = 1.18f
             }
         }
+    }
+
+    fun setShader(mode: TvShaderMode, strength: TvShaderStrength) {
+        shaderState.mode = mode
+        shaderState.strength = strength
+        pushStats()
     }
 
     fun setBufferMode(mode: TvBufferMode) {
@@ -121,19 +133,31 @@ class TvRtcSession(
 
     private fun pushStats() {
         val res = lastRes.ifBlank { "${currentPreset.width}×${currentPreset.height}" }
-        main.post { onStats("$res · $currentFps FPS · ${currentBuffer.label}") }
+        val ratePart = if (ackMbps.isNotBlank()) " · $ackMbps" else ""
+        val shPart = if (shaderState.mode != TvShaderMode.OFF) " · ${shaderState.mode.label}(${shaderState.strength.label})" else ""
+        val ackPart = if (ackTag.isNotBlank()) " · $ackTag" else ""
+        main.post { onStats("$res · $currentFps FPS$ratePart · ${currentBuffer.label}$shPart$ackPart") }
     }
 
     private fun initRenderer() {
+        audio.setBufferMs(currentBuffer.maxAudioMs)
         val view = SurfaceViewRenderer(context).apply {
-            init(eglBase.eglBaseContext, object : RendererCommon.RendererEvents {
-                override fun onFirstFrameRendered() {}
-                override fun onFrameResolutionChanged(w: Int, h: Int, rot: Int) { lastRes = "${w}×${h}"; pushStats() }
-            })
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+            init(
+                eglBase.eglBaseContext,
+                object : RendererCommon.RendererEvents {
+                    override fun onFirstFrameRendered() {}
+                    override fun onFrameResolutionChanged(w: Int, h: Int, rot: Int) {
+                        lastRes = "${w}×${h}"
+                        pushStats()
+                    }
+                },
+                EglBase.CONFIG_PLAIN,
+                TvShaderDrawer(shaderState),
+            )
             setEnableHardwareScaler(true)
         }
         renderer = view
+        setZoomMode(currentZoom)
         onVideoView(view)
     }
 
@@ -141,6 +165,17 @@ class TvRtcSession(
         if (closed) return
         when (msg.optString("t")) {
             "offer" -> answerOffer(msg.optString("sdp"), label)
+            "qualityAck" -> {
+                val w = msg.optInt("w", 0)
+                val h = msg.optInt("h", 0)
+                val bps = msg.optInt("bitrate", 0)
+                val fps = msg.optInt("fps", currentFps)
+                if (w > 0 && h > 0) lastRes = "${w}×${h}"
+                currentFps = if (fps == 30) 30 else 60
+                if (bps > 0) ackMbps = String.format("%.1f Mbps", bps / 1_000_000f)
+                ackTag = "OK"
+                pushStats()
+            }
             "bye" -> close()
         }
     }
@@ -193,6 +228,7 @@ class TvRtcSession(
                     videoTrack = track
                     renderer?.let(track::addSink)
                     onConnectedHost(label)
+                    main.postDelayed({ if (!closed) sendQuality(currentPreset, currentFps, currentBuffer) }, 450)
                 }
             }
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {

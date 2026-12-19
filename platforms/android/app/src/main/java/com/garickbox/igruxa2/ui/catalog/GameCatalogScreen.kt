@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,8 +32,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.garickbox.igruxa2.catalog.CatalogFilterState
 import com.garickbox.igruxa2.catalog.CatalogGame
+import com.garickbox.igruxa2.catalog.CatalogSourcesStore
 import com.garickbox.igruxa2.catalog.ConsoleSystem
+import com.garickbox.igruxa2.catalog.DownloadQueueManager
+import com.garickbox.igruxa2.catalog.DownloadStatus
 import com.garickbox.igruxa2.catalog.GameCatalogClient
 import com.garickbox.igruxa2.rgpack.RgPackStore
 import com.garickbox.igruxa2.rom.RetroRomRepository
@@ -50,25 +55,38 @@ fun GameCatalogScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val repo = remember { RetroRomRepository(ctx) }
     val packStore = remember { RgPackStore(ctx) }
+    LaunchedEffect(Unit) { DownloadQueueManager.ensureLoaded(ctx) }
+    val queueTasks by DownloadQueueManager.tasks.collectAsState()
+    val completedSeq by DownloadQueueManager.completedSeq.collectAsState()
+
     var allGames by remember { mutableStateOf<List<CatalogGame>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var selectedSystem by remember { mutableStateOf<ConsoleSystem?>(com.garickbox.igruxa2.catalog.CatalogFilterState.consumePending()) }
+    var selectedSystem by remember { mutableStateOf<ConsoleSystem?>(CatalogFilterState.consumePending()) }
     var query by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
-    var downloadingId by remember { mutableStateOf<String?>(null) }
-    var progress by remember { mutableIntStateOf(0) }
+    var hideDead by remember { mutableStateOf(CatalogSourcesStore.isHideDead(ctx)) }
+    var pingBusy by remember { mutableStateOf(false) }
+    var pingSummary by remember { mutableStateOf("") }
+    var deadUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val installed = remember(refresh) { repo.listRoms() }
+    val installed = remember(refresh, completedSeq) { repo.listRoms() }
     val packs = remember(refresh) { packStore.listPacks() }
 
     LaunchedEffect(refresh) {
         allGames = withContext(Dispatchers.IO) { GameCatalogClient.fetchCatalog(ctx) }
+        deadUrls = withContext(Dispatchers.IO) {
+            allGames.filter { CatalogSourcesStore.getCachedPing(ctx, it.downloadUrl) == false }
+                .map { it.downloadUrl }
+                .toSet()
+        }
         loading = false
     }
 
-    val filtered = remember(allGames, selectedSystem, query) {
+    val counts = remember(allGames) { allGames.groupingBy { it.system }.eachCount() }
+    val filtered = remember(allGames, selectedSystem, query, hideDead, deadUrls) {
         allGames.filter { item ->
             (selectedSystem == null || item.system == selectedSystem) &&
+                (!hideDead || item.downloadUrl !in deadUrls) &&
                 (query.isBlank() || item.title.contains(query, ignoreCase = true) || item.genre.contains(query, ignoreCase = true))
         }
     }
@@ -79,11 +97,42 @@ fun GameCatalogScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ArmsTopBar(
-                title = "Каталог игр (Dendy · Sega · PS1 · PS2)",
+                title = "Каталог игр (${allGames.size})",
                 leading = { RoundAction("←", "Назад", onClick = onBack, controllerId = "catalog.back") },
                 horizontalPadding = 0.dp,
             )
             RgPackBar(packs = packs, onSelectSystem = { selectedSystem = it }, onChanged = { refresh++ })
+            DownloadQueuePanel(tasks = queueTasks)
+            CatalogSourcesPanel(
+                hideDead = hideDead,
+                pingBusy = pingBusy,
+                pingSummary = pingSummary,
+                onToggleHideDead = {
+                    hideDead = !hideDead
+                    CatalogSourcesStore.setHideDead(ctx, hideDead)
+                },
+                onRunPing = {
+                    if (!pingBusy) {
+                        pingBusy = true
+                        pingSummary = "Проверка ссылок..."
+                        scope.launch {
+                            val targets = filtered.take(80)
+                            var alive = 0
+                            val dead = mutableSetOf<String>()
+                            withContext(Dispatchers.IO) {
+                                targets.forEach { g ->
+                                    if (CatalogSourcesStore.pingUrl(ctx, g.downloadUrl)) alive++
+                                    else dead += g.downloadUrl
+                                }
+                            }
+                            deadUrls = deadUrls + dead
+                            pingSummary = "Живых: $alive / ${targets.size} (битых: ${dead.size})"
+                            pingBusy = false
+                        }
+                    }
+                },
+                onSourcesChanged = { refresh++ },
+            )
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -93,12 +142,17 @@ fun GameCatalogScreen(onBack: () -> Unit) {
             )
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = selectedSystem == null, onClick = { selectedSystem = null }, label = { Text("Все (${allGames.size})") })
-                FilterChip(selected = selectedSystem == ConsoleSystem.NES, onClick = { selectedSystem = ConsoleSystem.NES }, label = { Text("Dendy") })
-                FilterChip(selected = selectedSystem == ConsoleSystem.SEGA_MD, onClick = { selectedSystem = ConsoleSystem.SEGA_MD }, label = { Text("Sega") })
-                FilterChip(selected = selectedSystem == ConsoleSystem.PS1, onClick = { selectedSystem = ConsoleSystem.PS1 }, label = { Text("PS1") })
-                FilterChip(selected = selectedSystem == ConsoleSystem.PS2, onClick = { selectedSystem = ConsoleSystem.PS2 }, label = { Text("PS2") })
+                ConsoleSystem.entries.forEach { sys ->
+                    val c = counts[sys] ?: 0
+                    if (c > 0 || selectedSystem == sys) {
+                        FilterChip(
+                            selected = selectedSystem == sys,
+                            onClick = { selectedSystem = sys },
+                            label = { Text("${sys.badge} ($c)") },
+                        )
+                    }
+                }
             }
-
             if (installed.isNotEmpty()) {
                 Text("Установленные ROM (${installed.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 installed.forEach { rom ->
@@ -112,23 +166,24 @@ fun GameCatalogScreen(onBack: () -> Unit) {
                     )
                 }
             }
-
             if (loading) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     Text("Загрузка каталога...")
                 }
             } else {
-                filtered.take(150).forEach { game ->
+                filtered.take(200).forEach { game ->
                     val existing = installed.firstOrNull {
                         it.fileName.equals(game.fileName, ignoreCase = true) || it.title.equals(game.title, ignoreCase = true)
                     }
+                    val task = queueTasks.firstOrNull { it.id == game.id }
+                    val busy = task != null && (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.EXTRACTING || task.status == DownloadStatus.QUEUED)
                     CatalogGameCard(
                         game = game,
                         existing = existing,
-                        isBusy = downloadingId == game.id,
-                        anyBusy = downloadingId != null,
-                        progress = progress,
+                        isBusy = busy,
+                        anyBusy = false,
+                        progress = task?.progressPct ?: 0,
                         onPlayExisting = { existing?.let { RetroEmulationActivity.launch(ctx, it.id, returnHomeOnExit = false) } },
                         onDeleteExisting = {
                             existing?.let {
@@ -137,14 +192,8 @@ fun GameCatalogScreen(onBack: () -> Unit) {
                             }
                         },
                         onInstall = {
-                            if (downloadingId == null) {
-                                downloadingId = game.id; progress = 0
-                                scope.launch {
-                                    val res = withContext(Dispatchers.IO) { GameCatalogClient.downloadAndInstall(ctx, game) { progress = it } }
-                                    downloadingId = null; refresh++
-                                    Toast.makeText(ctx, res.fold({ it.installedMessage }, { "Ошибка: ${it.message}" }), Toast.LENGTH_LONG).show()
-                                }
-                            }
+                            DownloadQueueManager.enqueue(ctx, game)
+                            Toast.makeText(ctx, "В очереди: ${game.title}", Toast.LENGTH_SHORT).show()
                         },
                     )
                 }

@@ -9,7 +9,8 @@ import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.ShaderConfig
 
 enum class RetroAspectMode(val id: String, val label: String, val ratio: Float?) {
-    FULLSCREEN("full", "Весь экран", null),
+    STRETCH("stretch", "Растянуть (весь экран)", null),
+    CROP("crop", "Заполнить (Crop)", null),
     RATIO_16_9("16_9", "16:9 Широкий", 16f / 9f),
     RATIO_4_3("4_3", "4:3 Классика", 4f / 3f),
     AUTO("auto", "Авто (4:3)", 4f / 3f);
@@ -17,7 +18,14 @@ enum class RetroAspectMode(val id: String, val label: String, val ratio: Float?)
     fun next(): RetroAspectMode = entries[(entries.indexOf(this) + 1) % entries.size]
 
     companion object {
-        fun fromId(id: String?): RetroAspectMode = entries.firstOrNull { it.id == id } ?: FULLSCREEN
+        fun fromId(id: String?): RetroAspectMode = when (id) {
+            "full", "stretch" -> STRETCH
+            "crop" -> CROP
+            "16_9" -> RATIO_16_9
+            "4_3" -> RATIO_4_3
+            "auto" -> AUTO
+            else -> STRETCH
+        }
     }
 }
 
@@ -104,19 +112,48 @@ object RetroDisplayController {
 
     fun applyAspectLayout(rv: GLRetroView, containerW: Int, containerH: Int, mode: RetroAspectMode) {
         val ratio = mode.ratio
-        val lp = if (ratio == null || containerW <= 0 || containerH <= 0) {
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
-        } else {
-            val containerRatio = containerW.toFloat() / containerH.toFloat()
-            if (containerRatio > ratio) {
-                val targetW = (containerH * ratio).toInt().coerceIn(1, containerW)
-                FrameLayout.LayoutParams(targetW, containerH, Gravity.CENTER)
-            } else {
-                val targetH = (containerW / ratio).toInt().coerceIn(1, containerH)
-                FrameLayout.LayoutParams(containerW, targetH, Gravity.CENTER)
+        if (containerW <= 0 || containerH <= 0) {
+            rv.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+            rv.scaleX = 1f
+            rv.scaleY = 1f
+            rv.viewport = RectF(0f, 0f, 1f, 1f)
+            rv.requestLayout()
+            return
+        }
+        val containerRatio = containerW.toFloat() / containerH.toFloat()
+        val baseRatio = 4f / 3f
+        val lp = when (mode) {
+            RetroAspectMode.STRETCH, RetroAspectMode.CROP ->
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+            else -> {
+                val targetR = ratio ?: baseRatio
+                if (containerRatio > targetR) {
+                    val targetW = (containerH * targetR).toInt().coerceIn(1, containerW)
+                    FrameLayout.LayoutParams(targetW, containerH, Gravity.CENTER)
+                } else {
+                    val targetH = (containerW / targetR).toInt().coerceIn(1, containerH)
+                    FrameLayout.LayoutParams(containerW, targetH, Gravity.CENTER)
+                }
             }
         }
         rv.layoutParams = lp
+        // LibretroDroid:0.13.2 has no aspectRatioOverride: scale GLRetroView inside FrameLayout.
+        when (mode) {
+            RetroAspectMode.STRETCH -> {
+                val sx = (containerRatio / baseRatio).coerceIn(1f, 2.2f)
+                rv.scaleX = sx
+                rv.scaleY = 1f
+            }
+            RetroAspectMode.CROP -> {
+                val sc = (containerRatio / baseRatio).coerceIn(1f, 1.85f)
+                rv.scaleX = sc
+                rv.scaleY = sc
+            }
+            else -> {
+                rv.scaleX = 1f
+                rv.scaleY = 1f
+            }
+        }
         rv.viewport = RectF(0f, 0f, 1f, 1f)
         rv.requestLayout()
     }

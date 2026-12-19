@@ -40,7 +40,10 @@ object GameCatalogClient {
             ?: return RgPackInstaller.loadSavedRemoteGames(context)
         val builtIn = parseCatalogJson(raw)
         val fromPacks = RgPackInstaller.loadSavedRemoteGames(context)
-        return (fromPacks + builtIn).distinctBy { it.downloadUrl }
+        val fromCustom = CatalogSourcesStore.getCustomUrls(context).flatMap { url ->
+            runCatching { parseCatalogJson(httpGetText(url)) }.getOrDefault(emptyList())
+        }
+        return (fromPacks + fromCustom + builtIn).distinctBy { it.downloadUrl }
     }
 
     private fun parseCatalogJson(raw: String): List<CatalogGame> {

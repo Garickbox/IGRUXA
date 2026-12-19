@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 class RetroQuickMenu(
@@ -19,24 +20,31 @@ class RetroQuickMenu(
     private val onAction: (Action) -> Unit,
 ) : FrameLayout(context) {
 
-    enum class Action { SAVE, LOAD, SHADER, ASPECT, PRESET, TURBO, MUTE, EDIT_LAYOUT, AUTO_HIDE_PAD, SWAP_PLAYERS, CORE_SWITCH, RESUME, EXIT }
+    enum class Action {
+        SAVE, LOAD, SHADER, ASPECT, PRESET, TURBO, MUTE,
+        EDIT_LAYOUT, AUTO_HIDE_PAD, SWAP_PLAYERS, TV_STREAM,
+        CORE_SWITCH, RESUME, EXIT
+    }
 
     private data class Item(val action: Action, val icon: String, val label: String)
 
     private val buttons = mutableListOf<TextView>()
     private var selectedIndex = 0
     private var shaderLabel = "Sharp"
-    private var aspectLabel = "Авто"
+    private var aspectLabel = "Растянуть"
     private var presetLabel = "Баланс"
     private var turboOn = false
     private var muted = false
     private var coreLabel = "PCSX-ReARMed"
     private var autoHideOn = true
     private var playersLabel = "Авто (И1 / И2)"
+    private var tvActive = false
+    private var tvLabel = "На ТВ"
     private val grid: GridLayout
+    private val cols = 4
 
     init {
-        setBackgroundColor(Color.argb(185, 2, 6, 23))
+        setBackgroundColor(Color.argb(190, 2, 6, 23))
         visibility = View.GONE
         isClickable = true
         isFocusable = true
@@ -44,33 +52,54 @@ class RetroQuickMenu(
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 24, 32, 24)
+            setPadding(22, 16, 22, 16)
             background = GradientDrawable().apply {
-                setColor(Color.argb(244, 15, 23, 42))
-                cornerRadius = 34f
-                setStroke(3, Color.argb(150, 56, 189, 248))
+                setColor(Color.argb(246, 15, 23, 42))
+                cornerRadius = 28f
+                setStroke(3, Color.argb(160, 56, 189, 248))
             }
             isClickable = true
         }
 
         card.addView(TextView(context).apply {
             text = "✿ $title"
-            textSize = 16f
+            textSize = 14f
             setTextColor(Color.parseColor("#E0F2FE"))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 14)
+            maxLines = 1
+            setPadding(0, 0, 0, 10)
         })
 
         grid = GridLayout(context).apply {
-            columnCount = 3
-            useDefaultMargins = true
+            columnCount = cols
+            useDefaultMargins = false
         }
-        card.addView(grid)
-        addView(card, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            addView(grid)
+        }
+        card.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        addView(card, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+            setMargins(24, 16, 24, 16)
+        })
         rebuildItems()
     }
 
-    fun updateState(shader: String, aspect: String, preset: String, turbo: Boolean, muted: Boolean, core: String, autoHide: Boolean = autoHideOn, players: String = playersLabel) {
+    fun updateState(
+        shader: String,
+        aspect: String,
+        preset: String,
+        turbo: Boolean,
+        muted: Boolean,
+        core: String,
+        autoHide: Boolean = autoHideOn,
+        players: String = playersLabel,
+        tvStreaming: Boolean = tvActive,
+        tvStatus: String = tvLabel,
+    ) {
         shaderLabel = shader
         aspectLabel = aspect
         presetLabel = preset
@@ -79,6 +108,8 @@ class RetroQuickMenu(
         coreLabel = core
         autoHideOn = autoHide
         playersLabel = players
+        tvActive = tvStreaming
+        tvLabel = tvStatus
         rebuildItems()
     }
 
@@ -99,8 +130,8 @@ class RetroQuickMenu(
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_RIGHT -> selectedIndex = (selectedIndex + 1) % total
             KeyEvent.KEYCODE_DPAD_LEFT -> selectedIndex = (selectedIndex - 1 + total) % total
-            KeyEvent.KEYCODE_DPAD_DOWN -> selectedIndex = (selectedIndex + 3) % total
-            KeyEvent.KEYCODE_DPAD_UP -> selectedIndex = (selectedIndex - 3 + total) % total
+            KeyEvent.KEYCODE_DPAD_DOWN -> selectedIndex = (selectedIndex + cols).coerceAtMost(total - 1)
+            KeyEvent.KEYCODE_DPAD_UP -> selectedIndex = (selectedIndex - cols).coerceAtLeast(0)
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 buttons[selectedIndex].performClick(); return true
             }
@@ -115,13 +146,15 @@ class RetroQuickMenu(
         val items = buildList {
             add(Item(Action.SAVE, "💾", "Сохранить"))
             add(Item(Action.LOAD, "📂", "Загрузить"))
-            add(Item(Action.PRESET, "⚡", "Режим:\n$presetLabel"))
-            add(Item(Action.SHADER, "🎨", "Фильтр:\n$shaderLabel"))
-            add(Item(Action.ASPECT, "📐", "Экран:\n$aspectLabel"))
-            add(Item(Action.TURBO, "⏩", if (turboOn) "Турбо 2× ВКЛ" else "Турбо 2×"))
+            add(Item(Action.PRESET, "⚡", presetLabel))
+            add(Item(Action.SHADER, "🎨", shaderLabel))
+            add(Item(Action.ASPECT, "📐", aspectLabel))
+            add(Item(Action.TURBO, "⏩", if (turboOn) "Турбо 2×" else "Турбо"))
             add(Item(Action.MUTE, if (muted) "🔇" else "🔊", if (muted) "Звук ВЫКЛ" else "Звук ВКЛ"))
+            add(Item(Action.TV_STREAM, "📺", if (tvActive) "ТВ ВКЛ
+$tvLabel" else "На ТВ"))
             add(Item(Action.EDIT_LAYOUT, "🎛", "Макет"))
-            add(Item(Action.AUTO_HIDE_PAD, "👻", if (autoHideOn) "Автоскрытие:\nВКЛ" else "Автоскрытие:\nВЫКЛ"))
+            add(Item(Action.AUTO_HIDE_PAD, "👻", if (autoHideOn) "Автоскрытие" else "Тач всегда"))
             add(Item(Action.SWAP_PLAYERS, "🎮", playersLabel))
             if (showPs1CoreSwitch) add(Item(Action.CORE_SWITCH, "⚙", coreLabel))
             add(Item(Action.RESUME, "▶", "Играть"))
@@ -129,22 +162,31 @@ class RetroQuickMenu(
         }
         grid.removeAllViews()
         buttons.clear()
+        val dm = context.resources.displayMetrics
+        val cellW = (dm.widthPixels / 5.4f).toInt().coerceIn(150, 225)
+        val cellH = (dm.heightPixels / 5.2f).toInt().coerceIn(82, 118)
         items.forEach { item ->
             val tv = TextView(context).apply {
-                text = "${item.icon}\n${item.label}"
-                textSize = 12f
+                text = "${item.icon}
+${item.label}"
+                textSize = 11f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
-                setPadding(18, 16, 18, 16)
-                minWidth = 210
-                minHeight = 126
+                setPadding(10, 8, 10, 8)
+                width = cellW
+                minHeight = cellH
+                maxLines = 3
                 setOnClickListener {
-                    val keepOpen = item.action in setOf(Action.SHADER, Action.ASPECT, Action.PRESET, Action.TURBO, Action.MUTE, Action.AUTO_HIDE_PAD, Action.SWAP_PLAYERS)
+                    val keepOpen = item.action in setOf(
+                        Action.SHADER, Action.ASPECT, Action.PRESET,
+                        Action.TURBO, Action.MUTE, Action.AUTO_HIDE_PAD,
+                        Action.SWAP_PLAYERS, Action.TV_STREAM,
+                    )
                     if (!keepOpen) hide()
                     onAction(item.action)
                 }
             }
-            grid.addView(tv, GridLayout.LayoutParams().apply { setMargins(8, 8, 8, 8) })
+            grid.addView(tv, GridLayout.LayoutParams().apply { setMargins(6, 6, 6, 6) })
             buttons += tv
         }
         if (selectedIndex >= buttons.size) selectedIndex = 0
@@ -156,7 +198,7 @@ class RetroQuickMenu(
             val active = i == selectedIndex
             tv.background = GradientDrawable().apply {
                 setColor(if (active) Color.parseColor("#0284C7") else Color.parseColor("#1E293B"))
-                cornerRadius = 20f
+                cornerRadius = 16f
                 setStroke(if (active) 3 else 1, if (active) Color.parseColor("#BAE6FD") else Color.parseColor("#475569"))
             }
         }

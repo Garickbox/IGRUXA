@@ -492,6 +492,8 @@ dependencies {
     // Remote play (com.armsx2.remoteplay): video, audio and player 2's input between two devices.
     implementation(libs.streamWebrtc)
     implementation("com.github.Swordfish90:LibretroDroid:0.13.2")
+    implementation("org.apache.commons:commons-compress:1.26.2")
+    implementation("org.tukaani:xz:1.9")
 
     testImplementation(libs.junit)
     // Real org.json for JVM unit tests: the mockable android.jar stubs throw "not mocked", and

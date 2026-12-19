@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
@@ -15,53 +16,61 @@ class RetroLayoutToolbar(
     private val onReset: () -> Unit,
     private val onCancel: () -> Unit,
     private val onSave: () -> Unit,
-) : LinearLayout(context) {
+) : HorizontalScrollView(context) {
 
     private val infoLabel: TextView
 
     init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(20, 14, 20, 14)
+        isHorizontalScrollBarEnabled = false
         visibility = View.GONE
         background = GradientDrawable().apply {
-            setColor(Color.argb(235, 15, 23, 42))
-            cornerRadius = 28f
+            setColor(Color.argb(240, 15, 23, 42))
+            cornerRadius = 24f
             setStroke(2, Color.parseColor("#38BDF8"))
         }
 
-        infoLabel = TextView(context).apply {
-            text = "МАКЕТ: перетащите кнопку"
-            textSize = 12f
-            setTextColor(Color.parseColor("#E0F2FE"))
-            setPadding(8, 0, 18, 0)
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(12, 8, 12, 8)
         }
-        addView(infoLabel)
-        addView(makeBtn("−", "#334155") { onScaleDelta(-0.10f) })
-        addView(makeBtn("+", "#334155") { onScaleDelta(+0.10f) })
-        addView(makeBtn("Сброс", "#7C2D12") { onReset() })
-        addView(makeBtn("Отмена", "#475569") { onCancel() })
-        addView(makeBtn("Сохранить", "#0284C7") { onSave() })
+
+        infoLabel = TextView(context).apply {
+            text = "МАКЕТ: тащите"
+            textSize = 11f
+            setTextColor(Color.parseColor("#E0F2FE"))
+            setPadding(6, 0, 10, 0)
+            maxLines = 1
+        }
+        row.addView(infoLabel)
+        row.addView(makeBtn("−", "#334155") { onScaleDelta(-0.10f) })
+        row.addView(makeBtn("+", "#334155") { onScaleDelta(+0.10f) })
+        row.addView(makeBtn("Сброс", "#7C2D12") { onReset() })
+        row.addView(makeBtn("Отмена", "#475569") { onCancel() })
+        row.addView(makeBtn("✓ Готово", "#0284C7") { onSave() })
+        addView(row)
     }
 
     fun updateSelection(label: String, scale: Float) {
         val pct = (scale * 100f).roundToInt()
-        infoLabel.text = "МАКЕТ · $label ($pct%)"
+        infoLabel.text = "$label $pct%"
     }
 
     private fun makeBtn(label: String, hexColor: String, onClick: () -> Unit): TextView =
         TextView(context).apply {
             text = label
-            textSize = 12f
+            textSize = 11f
             setTextColor(Color.WHITE)
-            setPadding(22, 12, 22, 12)
+            setPadding(16, 10, 16, 10)
+            maxLines = 1
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(hexColor))
-                cornerRadius = 18f
+                cornerRadius = 14f
             }
             setOnClickListener { onClick() }
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginStart = 8
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = 6 }
         }
 }

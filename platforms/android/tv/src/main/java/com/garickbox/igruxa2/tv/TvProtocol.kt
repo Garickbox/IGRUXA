@@ -82,14 +82,24 @@ enum class TvQualityPreset(val id: String, val label: String, val width: Int, va
     P720("720p", "720p", 1280, 720, 10_000_000),
     P900("900p", "900p", 1600, 900, 14_000_000),
     P1080("1080p", "1080p", 1920, 1080, 18_000_000);
+
+    companion object {
+        fun fromId(id: String?): TvQualityPreset =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: P720
+    }
 }
 
-enum class TvZoomMode(val label: String) {
-    FIT("Fit"),
-    FILL("Весь экран"),
-    ZOOM("Зум 1.2×");
+enum class TvZoomMode(val id: String, val label: String) {
+    FIT("fit", "Fit"),
+    FILL("fill", "Весь экран"),
+    ZOOM("zoom", "Зум 1.2×");
 
     fun next(): TvZoomMode = entries[(entries.indexOf(this) + 1) % entries.size]
+
+    companion object {
+        fun fromId(id: String?): TvZoomMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: FIT
+    }
 }
 
 enum class TvBufferMode(val id: String, val label: String, val maxAudioMs: Int) {
@@ -97,4 +107,37 @@ enum class TvBufferMode(val id: String, val label: String, val maxAudioMs: Int) 
     SMOOTH("smooth", "Плавнее", 200);
 
     fun next(): TvBufferMode = if (this == LOW_LATENCY) SMOOTH else LOW_LATENCY
+
+    companion object {
+        fun fromId(id: String?): TvBufferMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: LOW_LATENCY
+    }
+}
+
+enum class TvShaderMode(val id: String, val label: String, val glMode: Float) {
+    OFF("off", "Выкл", 0f),
+    CAS("cas", "CAS", 1f),
+    PSEUDO_HDR("hdr", "HDR", 2f),
+    BOOST("boost", "Буст", 3f),
+    CRT("crt", "CRT", 4f);
+
+    fun next(): TvShaderMode = entries[(entries.indexOf(this) + 1) % entries.size]
+
+    companion object {
+        fun fromId(id: String?): TvShaderMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: OFF
+    }
+}
+
+enum class TvShaderStrength(val id: String, val label: String, val value: Float) {
+    LOW("low", "Слабо", 0.35f),
+    MED("med", "Средне", 0.65f),
+    HIGH("high", "Сильно", 1.0f);
+
+    fun next(): TvShaderStrength = entries[(entries.indexOf(this) + 1) % entries.size]
+
+    companion object {
+        fun fromId(id: String?): TvShaderStrength =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MED
+    }
 }

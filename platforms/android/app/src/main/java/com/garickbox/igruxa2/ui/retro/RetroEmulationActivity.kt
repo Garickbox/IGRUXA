@@ -17,6 +17,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -25,6 +26,7 @@ import com.garickbox.igruxa2.bios.Ps1BiosManager
 import com.garickbox.igruxa2.catalog.ConsoleSystem
 import com.garickbox.igruxa2.input.Port1Mode
 import com.garickbox.igruxa2.input.Port1Priority
+import com.garickbox.igruxa2.remoteplay.RetroTvStreamer
 import com.garickbox.igruxa2.rom.RetroRomRepository
 import com.garickbox.igruxa2.rom.RomEntry
 import com.swordfish.libretrodroid.GLRetroView
@@ -43,6 +45,10 @@ class RetroEmulationActivity : ComponentActivity() {
     private var layoutToolbar: RetroLayoutToolbar? = null
     private var ffActive = false
     private var muted = false
+    private var exiting = false
+    private var tvStreamer: RetroTvStreamer? = null
+    private var tvStatusLabel = "На ТВ"
+    private var oledCurtain: View? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -103,7 +109,29 @@ class RetroEmulationActivity : ComponentActivity() {
         ).also { quickMenu = it }
         refreshMenuLabels()
 
-        root.addView(toolbar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 20 })
+        val curtain = TextView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            setTextColor(Color.argb(110, 148, 163, 184))
+            gravity = Gravity.CENTER
+            textSize = 14f
+            text = "📺 Идёт стрим на ТВ\nНажмите, чтобы показать экран"
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { visibility = View.GONE }
+        }.also { oledCurtain = it }
+        root.addView(curtain, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val toolbarLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 16; leftMargin = 24; rightMargin = 24 }
+        root.addView(toolbar, toolbarLp)
+        ViewCompat.setOnApplyWindowInsetsListener(toolbar) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            (v.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.topMargin = bars.top.coerceAtLeast(12)
+                lp.leftMargin = bars.left.coerceAtLeast(18)
+                lp.rightMargin = bars.right.coerceAtLeast(18)
+                v.layoutParams = lp
+            }
+            insets
+        }
         root.addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(
             TextView(this).apply {
@@ -200,6 +228,25 @@ class RetroEmulationActivity : ComponentActivity() {
                 refreshMenuLabels()
                 Toast.makeText(this, if (on) "Автоскрытие макета: ВКЛ" else "Автоскрытие макета: ВЫКЛ", Toast.LENGTH_SHORT).show()
             }
+            RetroQuickMenu.Action.TV_STREAM -> {
+                val cur = tvStreamer
+                if (cur != null && cur.isRunning) {
+                    cur.stop()
+                    tvStreamer = null
+                    tvStatusLabel = "На ТВ"
+                    oledCurtain?.visibility = View.GONE
+                    Toast.makeText(this, "Стрим на ТВ остановлен", Toast.LENGTH_SHORT).show()
+                } else {
+                    val s = RetroTvStreamer(this, rv, active.title) { running, status ->
+                        tvStatusLabel = if (running) status.removePrefix("ТВ стрим: ") else "На ТВ"
+                        refreshMenuLabels()
+                    }
+                    tvStreamer = s
+                    val msg = s.start()
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+                refreshMenuLabels()
+            }
             RetroQuickMenu.Action.SWAP_PLAYERS -> {
                 RetroPlayerRouter.swapPlayers()
                 refreshMenuLabels()
@@ -218,11 +265,16 @@ class RetroEmulationActivity : ComponentActivity() {
     }
 
     private fun exitToAppHome() {
+        if (exiting) return
+        exiting = true
+        runCatching { tvStreamer?.stop() }; tvStreamer = null
+        runCatching { retroView?.audioEnabled = false }
+        runCatching { retroView?.frameSpeed = 0 }
         saveSram()
         if (isTaskRoot || intent.getBooleanExtra(EXTRA_RETURN_HOME, false)) {
             runCatching {
                 val mainCls = Class.forName("com.garickbox.igruxa2.Main")
-                startActivity(Intent(this, mainCls).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK))
+                startActivity(Intent(this, mainCls).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             }
         }
         finish()
@@ -239,6 +291,8 @@ class RetroEmulationActivity : ComponentActivity() {
             core = coreLabel,
             autoHide = RetroPlayerRouter.isAutoHideEnabled(this),
             players = RetroPlayerRouter.playersLabel(),
+            tvStreaming = tvStreamer?.isRunning == true,
+            tvStatus = tvStatusLabel,
         )
     }
 
@@ -252,11 +306,21 @@ class RetroEmulationActivity : ComponentActivity() {
 
     private fun saveSram() {
         val active = rom ?: return
-        retroView?.serializeSRAM()?.let { if (it.isNotEmpty()) repo.saveSram(active.id, it) }
+        runCatching {
+            retroView?.serializeSRAM()?.let { if (it.isNotEmpty()) repo.saveSram(active.id, it) }
+        }
     }
 
-    override fun onPause() { saveSram(); super.onPause() }
-    override fun onDestroy() { saveSram(); super.onDestroy() }
+    override fun onPause() {
+        if (!isChangingConfigurations) saveSram()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        runCatching { tvStreamer?.stop() }; tvStreamer = null
+        if (!exiting && !isChangingConfigurations) saveSram()
+        super.onDestroy()
+    }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (quickMenu?.visibility == View.VISIBLE) {

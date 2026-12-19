@@ -49,7 +49,21 @@ class TvReceiverActivity : ComponentActivity() {
     private val preset = mutableStateOf(TvQualityPreset.P720)
     private val fps = mutableStateOf(60)
     private val bufferMode = mutableStateOf(TvBufferMode.LOW_LATENCY)
+    private val shaderMode = mutableStateOf(TvShaderMode.OFF)
+    private val shaderStrength = mutableStateOf(TvShaderStrength.MED)
     private val showStats = mutableStateOf(false)
+
+    private fun currentSettings(): TvSettings = TvSettings(
+        preset = preset.value,
+        fps = fps.value,
+        zoom = zoomMode.value,
+        buffer = bufferMode.value,
+        shader = shaderMode.value,
+        strength = shaderStrength.value,
+        showStats = showStats.value,
+    )
+
+    private fun persistSettings() { TvPrefs.save(this, currentSettings()) }
     private val statsText = mutableStateOf("")
     private val hudVisible = mutableStateOf(false)
     private val statusText = mutableStateOf("Поиск телефона с IGRUXA 2.0 в Wi-Fi...")
@@ -58,6 +72,14 @@ class TvReceiverActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val saved = TvPrefs.load(this)
+        preset.value = saved.preset
+        fps.value = saved.fps
+        zoomMode.value = saved.zoom
+        bufferMode.value = saved.buffer
+        shaderMode.value = saved.shader
+        shaderStrength.value = saved.strength
+        showStats.value = saved.showStats
         handleIntent(intent)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -83,27 +105,48 @@ class TvReceiverActivity : ComponentActivity() {
                             fps = fps.value,
                             zoomMode = zoomMode.value,
                             bufferMode = bufferMode.value,
+                            shaderMode = shaderMode.value,
+                            shaderStrength = shaderStrength.value,
                             showStats = showStats.value,
+                            statsText = statsText.value,
                             onSelectPreset = { p ->
                                 preset.value = p
+                                persistSettings()
                                 session?.sendQuality(p, fps.value, bufferMode.value)
                             },
                             onToggleFps = {
                                 val next = if (fps.value == 60) 30 else 60
                                 fps.value = next
+                                persistSettings()
                                 session?.sendQuality(preset.value, next, bufferMode.value)
                             },
                             onCycleZoom = {
                                 val next = zoomMode.value.next()
                                 zoomMode.value = next
+                                persistSettings()
                                 session?.setZoomMode(next)
                             },
                             onToggleBuffer = {
                                 val next = bufferMode.value.next()
                                 bufferMode.value = next
+                                persistSettings()
                                 session?.setBufferMode(next)
                             },
-                            onToggleStats = { showStats.value = !showStats.value },
+                            onSelectShader = { mode ->
+                                shaderMode.value = mode
+                                persistSettings()
+                                session?.setShader(mode, shaderStrength.value)
+                            },
+                            onCycleStrength = {
+                                val next = shaderStrength.value.next()
+                                shaderStrength.value = next
+                                persistSettings()
+                                session?.setShader(shaderMode.value, next)
+                            },
+                            onToggleStats = {
+                                showStats.value = !showStats.value
+                                persistSettings()
+                            },
                             onClose = { hudVisible.value = false },
                             onDisconnect = { disconnect() },
                         )
@@ -134,6 +177,7 @@ class TvReceiverActivity : ComponentActivity() {
             onVideoView = { videoView.value = it },
             onConnectedHost = { connectedHost.value = it },
             onStats = { statsText.value = it },
+            initial = currentSettings(),
         ).also { it.connect(host, port, token, label) }
     }
 
@@ -210,6 +254,7 @@ class TvReceiverActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_MEDIA_TOP_MENU, KeyEvent.KEYCODE_GUIDE -> {
                     val next = zoomMode.value.next()
                     zoomMode.value = next
+                    persistSettings()
                     session?.setZoomMode(next)
                     return true
                 }
