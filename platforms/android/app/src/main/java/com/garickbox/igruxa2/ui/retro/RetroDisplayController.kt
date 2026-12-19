@@ -9,15 +9,15 @@ import com.swordfish.libretrodroid.GLRetroView
 import com.swordfish.libretrodroid.ShaderConfig
 
 enum class RetroAspectMode(val id: String, val label: String, val ratio: Float?) {
-    AUTO("auto", "Авто (4:3)", 4f / 3f),
-    RATIO_4_3("4_3", "4:3 Классика", 4f / 3f),
+    FULLSCREEN("full", "Весь экран", null),
     RATIO_16_9("16_9", "16:9 Широкий", 16f / 9f),
-    FULLSCREEN("full", "Весь экран", null);
+    RATIO_4_3("4_3", "4:3 Классика", 4f / 3f),
+    AUTO("auto", "Авто (4:3)", 4f / 3f);
 
     fun next(): RetroAspectMode = entries[(entries.indexOf(this) + 1) % entries.size]
 
     companion object {
-        fun fromId(id: String?): RetroAspectMode = entries.firstOrNull { it.id == id } ?: AUTO
+        fun fromId(id: String?): RetroAspectMode = entries.firstOrNull { it.id == id } ?: FULLSCREEN
     }
 }
 

@@ -2,6 +2,7 @@ package com.garickbox.igruxa2.ui.retro
 
 import android.content.Context
 import com.garickbox.igruxa2.catalog.ConsoleSystem
+import com.garickbox.igruxa2.rom.CueHelper
 import com.garickbox.igruxa2.rom.RomEntry
 import java.io.File
 import java.util.Locale
@@ -51,24 +52,13 @@ object RetroDiagnostics {
             return "Файл образа не найден или пуст: ${rom.fileName}"
         }
         if (romFile.extension.lowercase(Locale.ROOT) == "cue") {
-            val missing = missingCueTracks(romFile)
+            val missing = CueHelper.missingTracks(romFile)
             if (missing.isNotEmpty()) {
-                return "Для .cue не найдены дорожки: ${missing.joinToString(", ")}. Откройте .chd/.pbp или скопируйте .bin рядом."
+                return "Для .cue не найдены дорожки: ${missing.joinToString(", ")}. Держите .bin в той же папке или используйте .chd/.pbp."
             }
         }
         return null
     }
 
-    fun missingCueTracks(cueFile: File): List<String> {
-        val dir = cueFile.parentFile ?: return emptyList()
-        val text = runCatching { cueFile.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyList()
-        val regex = Regex("""FILE\s+"([^"]+)"""", RegexOption.IGNORE_CASE)
-        val missing = mutableListOf<String>()
-        for (match in regex.findAll(text)) {
-            val ref = match.groupValues[1].trim()
-            val candidate = File(dir, ref.substringAfterLast('/').substringAfterLast('\\'))
-            if (!candidate.isFile) missing += ref
-        }
-        return missing
-    }
+    fun missingCueTracks(cueFile: File): List<String> = CueHelper.missingTracks(cueFile)
 }

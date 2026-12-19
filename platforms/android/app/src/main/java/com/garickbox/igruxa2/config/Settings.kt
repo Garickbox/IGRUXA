@@ -315,9 +315,9 @@ data class EmuCoreSettings(
     /** EmuCore/EnableCheats — PNACH cheats. */
     val enableCheats: Boolean = false,
     /** EmuCore/EnableWideScreenPatches — 16:9 widescreen patches. */
-    val enableWideScreenPatches: Boolean = false,
+    val enableWideScreenPatches: Boolean = true,
     /** EmuCore/EnableNoInterlacingPatches — no-interlacing patches. */
-    val enableNoInterlacingPatches: Boolean = false,
+    val enableNoInterlacingPatches: Boolean = true,
     /** EmuCore/EnableFastBoot — skip BIOS splash and boot straight to the game.
      *
      *  Default ON: "how do I skip the boot animation" is one of the most-asked questions in the
@@ -561,7 +561,7 @@ data class HwFixesSettings(
     /** EmuCore/GS/TriFilter — TriFiltering: -1 Auto · 0 Off · 1 PS2 · 2 Forced. */
     val triFilter: Int = -1,
     /** EmuCore/GS/MaxAnisotropy — 0 Off, else 2/4/8/16. */
-    val maxAnisotropy: Int = 0,
+    val maxAnisotropy: Int = 4,
     /** EmuCore/GS/AndroidGpuProfileOverride — 0 Auto · 1 Mali · 2 Adreno · 3 PowerVR · 4 Xclipse.
      *  Stringified to "auto"/"mali"/"adreno"/"powervr"/"xclipse" when written to emucore.
      *  Picked up in GSDeviceOGL::CheckFeatures at device init; requires
@@ -589,7 +589,7 @@ data class OutputSettings(
     /** EmuCore/GS/AspectRatio:
      *  0 Stretch · 1 Auto 4:3/3:2 · 2 4:3 · 3 16:9 · 4 10:7 · 5 21:9 · 6 20:9 · 7 19.5:9 · 8 Custom.
      *  Indices are persisted, so append new ratios — never insert. */
-    val aspectRatio: Int = 1,
+    val aspectRatio: Int = 0,
     /** EmuCore/GS/FMVAspectRatioSwitch — aspect ratio used ONLY while an FMV/MPEG is
      *  playing (restores [aspectRatio] when it ends). 0 Off (no override) · 1 Auto
      *  4:3/3:2 · 2 4:3 · 3 16:9 · 4 10:7 · 5 21:9 · 6 20:9 · 7 19.5:9 · 8 Custom. Default Off. */
@@ -609,7 +609,7 @@ data class OutputSettings(
     /** Internal resolution multiplier (0.25..5.0; 1.0 = native). Applied live via
      *  the GS upscale helper; per-game so each title keeps its own. Seeded from the
      *  legacy global "upscaleFloat" pref on first load. */
-    val upscaleFloat: Float = 1.0f,
+    val upscaleFloat: Float = 2.0f,
     /** Installed custom Vulkan GPU driver id to pin (e.g. a Turnip build). "" = system
      *  driver. Applied at (re)launch via CustomDriver.applyToNative in
      *  MainActivityRuntime.applyRendererPrefs; per-game so a title can pin the driver it
@@ -741,7 +741,7 @@ data class GraphicsSettings(
     val textureFiltering: Int = 2,
     /** EmuCore/GS/linear_present_mode — GSPostBilinearMode:
      *  0 Off (nearest) · 1 Smooth · 2 Sharp. Display output (scan-out) bilinear filter. */
-    val displayBilinear: Int = 1,
+    val displayBilinear: Int = 2,
     /** EmuCore/GS/texture_preloading — TexturePreloadingLevel:
      *  0 Off · 1 Partial · 2 Full. */
     val texturePreloading: Int = 2,
@@ -754,13 +754,13 @@ data class GraphicsSettings(
     /** EmuCore/GS/TVShader — CRT / TV shader preset. */
     val tvShader: Int = 0,
     /** EmuCore/GS/ShadeBoost. */
-    val shadeBoost: Boolean = false,
+    val shadeBoost: Boolean = true,
     val shadeBoostBrightness: Int = 50,
-    val shadeBoostContrast: Int = 50,
-    val shadeBoostSaturation: Int = 50,
+    val shadeBoostContrast: Int = 53,
+    val shadeBoostSaturation: Int = 56,
     val shadeBoostGamma: Int = 50,
     /** EmuCore/GS/fxaa — FXAA post-process anti-aliasing. */
-    val fxaa: Boolean = false,
+    val fxaa: Boolean = true,
     /** EmuCore/GS/ShaderChainEnabled + /ShaderChainPreset — RetroArch (.slangp) shader
      *  chain run at present via librashader, after ShadeBoost/FXAA. An empty preset means
      *  off regardless of the flag, and it's a no-op if this build has no librashader. */
@@ -823,9 +823,9 @@ data class GraphicsSettings(
     val overlayArt: String = "",
     val overlayOpacity: Int = 100,
     /** EmuCore/GS/CASMode — GSCASMode: 0 Off / 1 Sharpen Only / 2 Sharpen + Resize. */
-    val casMode: Int = 0,
+    val casMode: Int = 1,
     /** EmuCore/GS/CASSharpness — sharpening strength 0..100 (%). */
-    val casSharpness: Int = 50,
+    val casSharpness: Int = 55,
     /** EmuCore/GS/Upscaler — GSUpscaler: 0 Off / 1 MetalFX (Apple only) / 2 FSR1 / 3 SGSR /
      *  4 SGSR edge-direction.
      *  1 is unreachable from this UI; the values are the core enum's, and it is persisted

@@ -268,6 +268,33 @@ object ConfigStore {
     // Migration 1 (config.migrated.lowLatencyDefault) flipped existing capable devices ON. It is
     // retired rather than deleted: the key must never be reused, or an install that already ran it
     // would skip the correction below.
+    private const val KEY_VISUAL_DEFAULTS_V1 = "config.migrated.igruxaVisualV1"
+
+    /** One-time upgrade for existing installs: fullscreen + 2x + CAS + FXAA + Aniso 4x + Widescreen/No-Interlacing. */
+    fun migrateVisualDefaultsV1(context: android.content.Context) {
+        if (MainActivityRuntime.prefs.getBoolean(KEY_VISUAL_DEFAULTS_V1, false)) return
+        MainActivityRuntime.prefs.edit().putBoolean(KEY_VISUAL_DEFAULTS_V1, true).apply()
+        if (MainActivityRuntime.prefs.getString(KEY_GLOBAL, null) == null) return
+        val cur = loadGlobal()
+        val updated = cur.copy(
+            emuCore = cur.emuCore.copy(enableWideScreenPatches = true, enableNoInterlacingPatches = true),
+            hwFixes = cur.hwFixes.copy(maxAnisotropy = cur.hwFixes.maxAnisotropy.coerceAtLeast(4)),
+            output = cur.output.copy(aspectRatio = 0, upscaleFloat = cur.output.upscaleFloat.coerceAtLeast(2.0f)),
+            graphics = cur.graphics.copy(
+                displayBilinear = 2,
+                fxaa = true,
+                casMode = 1,
+                casSharpness = 55,
+                shadeBoost = true,
+                shadeBoostBrightness = 50,
+                shadeBoostContrast = 53,
+                shadeBoostSaturation = 56,
+                shadeBoostGamma = 50,
+            ),
+        )
+        saveGlobal(updated)
+    }
+
     private const val KEY_LOWLATENCY_OFF_MIGRATED = "config.migrated.lowLatencyOff"
     /**
      * One-time correction that undoes migration 1: puts existing installs back on the two-frame GS

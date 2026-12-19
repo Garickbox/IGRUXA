@@ -62,12 +62,36 @@ class RetroRomRepository(private val context: Context) {
         val list = listRoms()
         list.firstOrNull { it.id == romId }?.let { target ->
             val f = File(target.filePath)
-            val parent = f.parentFile
-            if (parent != null && parent != romsDir && parent.parentFile == romsDir) parent.deleteRecursively()
-            else f.delete()
+            if (isInsideManagedRoms(f)) {
+                val parent = f.parentFile
+                if (parent != null && parent != romsDir && parent.parentFile == romsDir) parent.deleteRecursively()
+                else f.delete()
+            }
             getSramFile(romId).delete()
         }
         saveIndex(list.filterNot { it.id == romId })
+    }
+
+    /** Registers a readable local file in-place (zero copy) so .cue sees sibling .bin tracks immediately. */
+    @Synchronized
+    fun registerDirectFile(
+        file: File,
+        preferredTitle: String? = null,
+        hintSystem: ConsoleSystem? = null,
+    ): Result<RomEntry> = runCatching {
+        require(file.isFile && file.canRead() && file.length() > 0L) { "Файл недоступен: ${file.name}" }
+        val now = System.currentTimeMillis()
+        val ext = file.extension.lowercase(Locale.ROOT)
+        val totalSize = CueHelper.totalSizeWithTracks(file)
+        val sys = hintSystem ?: ConsoleSystem.fromExtension(ext, totalSize) ?: ConsoleSystem.PS1
+        val title = preferredTitle?.takeIf { it.isNotBlank() } ?: cleanTitle(file.name)
+        val id = "${sys.id}_${sha1Short(file.absolutePath.toByteArray())}"
+        val entry = RomEntry(id, title, file.name, sys, file.absolutePath, totalSize, now, now)
+        val filtered = listRoms().filterNot {
+            it.id == id || (it.system == sys && it.fileName.equals(file.name, ignoreCase = true) && isInsideManagedRoms(File(it.filePath)))
+        }
+        saveIndex(filtered + entry)
+        entry
     }
 
     fun copyUriToFile(uri: Uri, target: File): Result<File> = runCatching {
@@ -86,9 +110,7 @@ class RetroRomRepository(private val context: Context) {
         if (payloads.isEmpty()) return emptyList()
         val tmpDir = File(context.cacheDir, "rom_mem_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
-            val files = payloads.map { (raw, bytes) ->
-                File(tmpDir, sanitizeName(raw)).also { it.writeBytes(bytes) }
-            }
+            val files = payloads.map { (raw, bytes) -> File(tmpDir, sanitizeName(raw)).also { it.writeBytes(bytes) } }
             val boot = pickBootFile(files) ?: files.first()
             return listOf(importFilesFolder(files, boot, preferredTitle, hintSystem))
         } finally {
@@ -102,8 +124,7 @@ class RetroRomRepository(private val context: Context) {
         hintSystem: ConsoleSystem? = null,
     ): Result<RomEntry> = runCatching {
         require(sourceFile.isFile && sourceFile.length() > 0L) { "Файл пуст или отсутствует: ${sourceFile.name}" }
-        val isZip = isZipArchive(sourceFile)
-        if (!isZip) {
+        if (!isZipArchive(sourceFile)) {
             return@runCatching importFilesFolder(listOf(sourceFile), sourceFile, preferredTitle, hintSystem)
         }
         val extractDir = File(context.cacheDir, "rom_zip_${System.currentTimeMillis()}").apply { mkdirs() }
@@ -118,18 +139,26 @@ class RetroRomRepository(private val context: Context) {
     }
 
     fun importExternalUri(uri: Uri, hintSystem: ConsoleSystem? = null): Result<RomEntry> = runCatching {
+        val localFile = resolveLocalFile(uri.toString())
+        if (localFile != null && localFile.isFile && localFile.canRead()) {
+            return@runCatching registerDirectFile(localFile, cleanTitle(localFile.name), hintSystem).getOrThrow()
+        }
         val rawName = resolveDisplayName(uri) ?: "game.bin"
         val sizeHint = resolveSizeBytes(uri)
         listRoms().firstOrNull {
             it.fileName.equals(rawName, ignoreCase = true) && (sizeHint <= 0L || it.sizeBytes == sizeHint)
         }?.let { return@runCatching it }
-
-        val tmp = File(context.cacheDir, "import_${System.currentTimeMillis()}_${sanitizeName(rawName)}")
+        val tmpDir = File(context.cacheDir, "import_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
+            val tmp = File(tmpDir, sanitizeName(rawName))
             copyUriToFile(uri, tmp).getOrThrow()
+            if (tmp.extension.equals("cue", ignoreCase = true)) {
+                val siblings = CueHelper.copySiblingsFromTree(context, uri, tmp, tmpDir, ::copyUriToFile)
+                return@runCatching importFilesFolder(listOf(tmp) + siblings, tmp, cleanTitle(rawName), hintSystem)
+            }
             importFile(tmp, preferredTitle = cleanTitle(rawName), hintSystem = hintSystem).getOrThrow()
         } finally {
-            tmp.delete()
+            tmpDir.deleteRecursively()
         }
     }
 
@@ -143,8 +172,7 @@ class RetroRomRepository(private val context: Context) {
         val now = System.currentTimeMillis()
         val safeName = sanitizeName(bootSource.name)
         val ext = safeName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        val totalSrc = sources.sumOf { it.length() }
-        val sys = hintSystem ?: ConsoleSystem.fromExtension(ext, totalSrc) ?: ConsoleSystem.NES
+        val sys = hintSystem ?: ConsoleSystem.fromExtension(ext, sources.sumOf { it.length() }) ?: ConsoleSystem.NES
         val slug = sha1Short(safeName.toByteArray() + now.toString().toByteArray())
         val folder = File(romsDir, "${sys.id}_$slug").apply { mkdirs() }
         var bootFile = File(folder, safeName)
@@ -210,24 +238,30 @@ class RetroRomRepository(private val context: Context) {
     }
 
     private fun openUriStream(uri: Uri) =
-        if (uri.scheme == "file" && uri.path != null) File(uri.path!!).inputStream()
-        else context.contentResolver.openInputStream(uri)
+        resolveLocalFile(uri.toString())?.inputStream() ?: context.contentResolver.openInputStream(uri)
 
     fun resolveDisplayName(uri: Uri): String? {
+        resolveLocalFile(uri.toString())?.let { return it.name }
         if (uri.scheme == "file") return uri.lastPathSegment
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) return it.getString(0)
-        }
-        return uri.lastPathSegment
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
     }
 
     fun resolveSizeBytes(uri: Uri): Long {
-        if (uri.scheme == "file" && uri.path != null) return File(uri.path!!).length()
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
-            if (it.moveToFirst() && !it.isNull(0)) return it.getLong(0)
-        }
-        return 0L
+        resolveLocalFile(uri.toString())?.let { return if (it.isFile) it.length() else 0L }
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+                if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else 0L
+            } ?: 0L
+        }.getOrDefault(0L)
     }
+
+    private fun isInsideManagedRoms(file: File): Boolean = runCatching {
+        file.canonicalPath.startsWith(romsDir.canonicalPath + File.separator)
+    }.getOrDefault(false)
 
     private fun saveIndex(list: List<RomEntry>) {
         val arr = JSONArray()
@@ -242,6 +276,15 @@ class RetroRomRepository(private val context: Context) {
         MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }.take(12)
 
     companion object {
+        fun resolveLocalFile(raw: String?): File? {
+            if (raw.isNullOrBlank()) return null
+            return when {
+                raw.startsWith("file://") -> Uri.parse(raw).path?.let(::File)
+                raw.startsWith("/") -> File(raw)
+                else -> null
+            }
+        }
+
         fun formatBytes(bytes: Long): String {
             if (bytes <= 0L) return "—"
             val kb = bytes / 1024.0

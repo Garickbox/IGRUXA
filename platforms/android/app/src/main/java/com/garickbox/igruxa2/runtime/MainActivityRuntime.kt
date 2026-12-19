@@ -2522,6 +2522,7 @@ open class MainActivityRuntime : ComponentActivity() {
         runCatching { com.garickbox.igruxa2.config.ConfigStore.seedFreshInstallDefaults(applicationContext) }
         // One-time: existing capable devices also get the Low Latency default (matches fresh installs).
         runCatching { com.garickbox.igruxa2.config.ConfigStore.migrateLowLatencyOff(applicationContext) }
+        runCatching { com.garickbox.igruxa2.config.ConfigStore.migrateVisualDefaultsV1(applicationContext) }
         runCatching { com.garickbox.igruxa2.config.ConfigStore.migrateIopThreadLag() }
         runCatching { com.garickbox.igruxa2.config.ConfigStore.migrateGameThreadChoices() }
         runCatching { com.garickbox.igruxa2.config.ConfigStore.migrateAchievementsToSettings() }

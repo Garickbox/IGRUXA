@@ -232,6 +232,8 @@
                 <data android:pathPattern=".*\\.CSO" />
                 <data android:pathPattern=".*\\.zso" />
                 <data android:pathPattern=".*\\.ZSO" />
+                <data android:pathPattern=".*\\.mdf" />
+                <data android:pathPattern=".*\\.MDF" />
                 <data android:pathPattern=".*\\.gz" />
                 <data android:pathPattern=".*\\.GZ" />
                 <data android:pathPattern=".*\\.elf" />

@@ -100,7 +100,7 @@ enum class ConsoleSystem(
         badge = "PS2",
         coreSoName = "",
         accentHex = "#0EA5E9",
-        extensions = setOf("chd", "iso", "cso", "zso", "gz", "elf"),
+        extensions = setOf("chd", "iso", "cso", "zso", "gz", "elf", "mdf"),
     );
 
     fun coreAvailable(context: Context): Boolean {
@@ -131,7 +131,7 @@ enum class ConsoleSystem(
             val clean = ext.lowercase().trimStart('.')
             if (clean in setOf("zso", "gz", "elf")) return PS2
             if (clean == "bin") return if (sizeBytes > 8L * 1024L * 1024L) PS1 else SEGA_MD
-            if (clean in setOf("iso", "chd", "img")) {
+            if (clean in setOf("iso", "chd", "img", "mdf")) {
                 if (sizeBytes > 700L * 1024L * 1024L) return PS2
                 return PS1
             }
