@@ -385,6 +385,7 @@ private class HostSession(
         TvStreamQuality.presetState.value
     }
     private var currentFps: Int = TvStreamQuality.fpsState.intValue
+    private var currentBuffer: TvBufferMode = TvStreamQuality.bufferState.value
     private var bitrate = if (online) RemotePlayProtocol.ONLINE_BITRATE else RemotePlayProtocol.Bitrate(
         min = (currentPreset.bitrateBps / 2).coerceAtLeast(1_200_000),
         start = currentPreset.bitrateBps,
@@ -758,12 +759,12 @@ private class HostSession(
         TvStreamQuality.ensureLoaded(context)
         currentPreset = TvStreamQuality.presetState.value
         currentFps = TvStreamQuality.fpsState.intValue
+        currentBuffer = TvStreamQuality.bufferState.value
         if (!online) {
-            bitrate = RemotePlayProtocol.Bitrate(
-                min = (currentPreset.bitrateBps / 2).coerceAtLeast(1_200_000),
-                start = currentPreset.bitrateBps,
-                max = currentPreset.bitrateBps,
-            )
+            val minBps = if (currentBuffer == TvBufferMode.SMOOTH) (currentPreset.bitrateBps * 4 / 5).coerceAtLeast(1_500_000) else (currentPreset.bitrateBps * 3 / 5).coerceAtLeast(1_000_000)
+            val startBps = if (currentBuffer == TvBufferMode.SMOOTH) currentPreset.bitrateBps else (currentPreset.bitrateBps * 9 / 10).coerceAtLeast(1_200_000)
+            val maxBps = if (currentBuffer == TvBufferMode.SMOOTH) (currentPreset.bitrateBps * 12 / 10).coerceAtMost(24_000_000) else currentPreset.bitrateBps
+            bitrate = RemotePlayProtocol.Bitrate(min = minBps, start = startBps, max = maxBps)
             pc.setBitrate(bitrate.min, bitrate.start, bitrate.max)
         }
         val started = NativeApp.remotePlayStart(currentPreset.width, currentPreset.height) ||
@@ -969,6 +970,7 @@ private class HostSession(
         val sizeChanged = preset.width != currentPreset.width || preset.height != currentPreset.height
         currentPreset = preset
         currentFps = if (fps == 30) 30 else 60
+        currentBuffer = buffer
         if (!online) {
             val minBps = if (buffer == TvBufferMode.SMOOTH) (preset.bitrateBps * 4 / 5).coerceAtLeast(1_500_000) else (preset.bitrateBps * 3 / 5).coerceAtLeast(1_000_000)
             val startBps = if (buffer == TvBufferMode.SMOOTH) preset.bitrateBps else (preset.bitrateBps * 9 / 10).coerceAtLeast(1_200_000)
@@ -1000,8 +1002,11 @@ private class HostSession(
                     fail("capture restart failed")
                     return@thread
                 }
+                frames?.release()
+                frames = null
                 streaming = true
                 val observer = source.capturerObserver
+                observer.onCapturerStarted(true)
                 val textureInput = rtc?.textureInput == true
                 videoThread = thread(name = "rp-video") {
                     val pipeline = RemotePlayFrames(textureInput)

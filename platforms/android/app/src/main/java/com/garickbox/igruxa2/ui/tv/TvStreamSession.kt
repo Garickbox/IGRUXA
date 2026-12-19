@@ -121,6 +121,7 @@ internal class TvStreamSession(
         if (closed) return
         when (msg.optString("t")) {
             "offer" -> answerOffer(msg.optString("sdp"), label)
+            "qualityAck" -> Unit
             "bye" -> close()
         }
     }
@@ -164,7 +165,9 @@ internal class TvStreamSession(
                 }
             }
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
-                if (newState == PeerConnection.PeerConnectionState.FAILED || newState == PeerConnection.PeerConnectionState.CLOSED) {
+                if (newState == PeerConnection.PeerConnectionState.CONNECTED) {
+                    RemotePlayRtc.prioritizeStreamThreads()
+                } else if (newState == PeerConnection.PeerConnectionState.FAILED || newState == PeerConnection.PeerConnectionState.CLOSED) {
                     main.post { close() }
                 }
             }

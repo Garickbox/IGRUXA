@@ -4077,6 +4077,15 @@ open class MainActivityRuntime : ComponentActivity() {
                 else -> return true
             }
         }
+        if (com.garickbox.igruxa2.ui.DaisyMenuController.tvPairingOpen.value) {
+            if (isVolumeKey(kc)) return false
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                (kc == KeyEvent.KEYCODE_BUTTON_B || kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_ESCAPE)
+            ) {
+                com.garickbox.igruxa2.ui.DaisyMenuController.tvPairingOpen.value = false
+            }
+            return true
+        }
         if (com.garickbox.igruxa2.ui.DaisyMenuController.visible.value) {
             if (isVolumeKey(kc)) return false
             val down = event.action == KeyEvent.ACTION_DOWN

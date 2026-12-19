@@ -1175,3 +1175,21 @@ adb logcat -s "IGRUXA*" "TvClient*" "RemotePlay*" "WebRTC*" "PCSX2*"
 ### Следующие опциональные шаги (если понадобятся позже)
 - [ ] Подключить дополнительные `.so` ядра в `build.yml` (`snes9x`, `mgba`, `mupen64plus_next`, `melonds`, `ppsspp`, `fbneo`) — распознавание расширений в `ConsoleSystem.kt` и `AndroidManifest.xml` уже готово.
 - [ ] Расширить офлайн-поиск по `libretro-db.sqlite` в `GameCatalogScreen`.
+
+
+---
+
+## Audit & Fix Changelog (TV Audio / Daisy / Latency)
+- Проверено состояние `Garickbox/1111`:
+  - `IGRUXA_2.0_MASTER_KNOWLEDGE_BASE.md` совпадал с копией в `IGRUXA` (устарел относительно `RetroTvStreamer`, `TvStreamQuality`, `PhoneStreamScreenOverlay`, `rgpack`).
+  - `проект.md` — сырой разбор APK ARMSX2 (proto/deps/ru.json/GameIndex.yaml), не актуальная дорожная карта IGRUXA.
+- Исправленные критические баги:
+  1. **Звук на ТВ для PS1 и всех Libretro-консолей**: добавлены `RetroCaptureService` (`mediaProjection` foreground service для Android 14+) и `RetroAudioCapturer` (`AudioPlaybackCaptureConfiguration` по `Process.myUid()`, 48 kHz стерео PCM 16-bit → `CHANNEL_AUDIO`). `RetroTvStreamer` теперь создаёт `CHANNEL_AUDIO`, включает `restrictCodecs` (аппаратный H.264), `GatherWait` и корректно отслеживает отключение.
+  2. **Кнопки на «ромашке» ТВ (`TvDaisyOverlay`)**: в `TvClientActivity` `KEYCODE_DPAD_CENTER` больше не перехватывается при открытом меню; добавлены `FocusRequester` и видимая рамка фокуса для пульта ТВ. Исправлено соотношение сторон 4:3/16:9 через `BoxWithConstraints`.
+  3. **Задержки («пинг» нажатий)**:
+     - В `Port1Priority` + `PadRouter` + `RetroPlayerRouter` добавлен кэш `isPhysicalPadCached(deviceId)`, убраны IPC-вызовы `InputDevice.getDevice()` на каждое нажатие/движение стика; исправлена работа `SWAP_PHYSICAL` и коллизия 2 геймпадов в `TOUCH_P1_PHYSICAL_P2`.
+     - В `RetroTvStreamer.argbToI420Fast` побайтовая запись заменена на буферизованную запись строк (кратно меньше нагрузка CPU).
+     - В `RemotePlayHost.applyQuality` исправлены утечка `RemotePlayFrames` и потеря `onCapturerStarted(true)` при смене разрешения; добавлен учёт `TvBufferMode`.
+     - В `RetroDisplayController` убраны лишние `requestLayout()`.
+  4. **Единые настройки ТВ в «На ТВ (QR)»**: дублирующие кнопки качества/режима экрана убраны из `DaisyQuickMenuOverlay`; все параметры (`360p–1080p`, `30/60 FPS`, `Мин. пинг / Плавнее`, режим экрана телефона `Игра / Геймпад / Чёрный`, статус звука, QR и копирование ссылки) собраны в `PairingScreen.kt` (PS2) и `RetroTvQrOverlay.kt` (PS1/Retro).
+  5. **Прочее**: блокировка утечки нажатий геймпада под `TvPairingHostOverlay` в `MainActivityRuntime`, убран `!!` в `RgPackInstaller`.

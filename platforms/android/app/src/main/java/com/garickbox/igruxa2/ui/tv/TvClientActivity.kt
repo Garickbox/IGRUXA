@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,12 +67,16 @@ class TvClientActivity : ComponentActivity() {
                 val hostName by connectedHost
                 val view = videoView.value
                 if (hostName != null && view != null) {
-                    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                        val mod = if (fillScreen.value) Modifier.fillMaxSize() else Modifier.fillMaxSize().aspectRatio(videoAspect.floatValue)
+                    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                        val containerRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else (16f / 9f)
+                        val targetRatio = videoAspect.floatValue.coerceIn(0.5f, 3.0f)
+                        val mod = if (fillScreen.value) Modifier.fillMaxSize()
+                        else Modifier.aspectRatio(targetRatio, matchHeightConstraintsFirst = containerRatio > targetRatio)
                         AndroidView(factory = { view.detachedFromParent() }, modifier = mod)
                         TvDaisyOverlay(
                             visible = hudVisible.value,
                             fillScreen = fillScreen.value,
+                            hostLabel = hostName,
                             onToggleFill = { fillScreen.value = !fillScreen.value },
                             onCloseOverlay = { hudVisible.value = false },
                             onDisconnect = { disconnectStream() },
@@ -172,10 +177,10 @@ class TvClientActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (connectedHost.value != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            when (TvInputHandler.resolve(event.keyCode)) {
-                TvInputHandler.Action.TOGGLE_HUD -> { hudVisible.value = !hudVisible.value; return true }
+            when (TvInputHandler.resolve(event.keyCode, hudVisible.value)) {
+                TvInputHandler.Action.OPEN_HUD -> { hudVisible.value = true; return true }
+                TvInputHandler.Action.CLOSE_HUD -> { hudVisible.value = false; return true }
                 TvInputHandler.Action.CYCLE_ASPECT -> { fillScreen.value = !fillScreen.value; return true }
-                TvInputHandler.Action.DISCONNECT -> { hudVisible.value = !hudVisible.value; return true }
                 TvInputHandler.Action.NONE -> {}
             }
         }

@@ -110,7 +110,15 @@ object RetroDisplayController {
         }
     }
 
+    private var lastRvId = 0
+    private var lastW = -1
+    private var lastH = -1
+    private var lastMode: RetroAspectMode? = null
+
     fun applyAspectLayout(rv: GLRetroView, containerW: Int, containerH: Int, mode: RetroAspectMode) {
+        val id = System.identityHashCode(rv)
+        if (id == lastRvId && containerW == lastW && containerH == lastH && mode == lastMode) return
+        lastRvId = id; lastW = containerW; lastH = containerH; lastMode = mode
         val ratio = mode.ratio
         if (containerW <= 0 || containerH <= 0) {
             rv.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)

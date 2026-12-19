@@ -178,7 +178,7 @@ class RetroQuickMenu(
                     val keepOpen = item.action in setOf(
                         Action.SHADER, Action.ASPECT, Action.PRESET,
                         Action.TURBO, Action.MUTE, Action.AUTO_HIDE_PAD,
-                        Action.SWAP_PLAYERS, Action.TV_STREAM,
+                        Action.SWAP_PLAYERS,
                     )
                     if (!keepOpen) hide()
                     onAction(item.action)

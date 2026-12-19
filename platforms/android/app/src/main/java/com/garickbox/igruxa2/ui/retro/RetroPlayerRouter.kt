@@ -15,6 +15,7 @@ object RetroPlayerRouter {
     fun reset() {
         padOrder.clear()
         swapped = false
+        Port1Priority.clearDeviceCache()
     }
 
     fun isAutoHideEnabled(context: Context): Boolean =
@@ -38,6 +39,8 @@ object RetroPlayerRouter {
     fun playersLabel(): String = when {
         Port1Priority.current.value == Port1Mode.TOUCH_P1_PHYSICAL_P2 ->
             if (swapped) "Экран=И2 / Пад=И1" else "Экран=И1 / Пад=И2"
+        Port1Priority.current.value == Port1Mode.SWAP_PHYSICAL ->
+            if (swapped) "Пад1=И1 / Пад2=И2" else "Пад2=И1 / Пад1=И2"
         swapped -> "И1 ↔ И2 (смена)"
         else -> "Авто (И1 / И2)"
     }
@@ -48,8 +51,12 @@ object RetroPlayerRouter {
     }
 
     fun portForDevice(deviceId: Int): Int {
-        if (Port1Priority.current.value == Port1Mode.TOUCH_P1_PHYSICAL_P2) {
+        val mode = Port1Priority.current.value
+        if (mode == Port1Mode.TOUCH_P1_PHYSICAL_P2) {
             return if (swapped) 0 else 1
+        }
+        if (!Port1Priority.isPhysicalPadCached(deviceId)) {
+            return if (swapped) 1 else 0
         }
         val idx = padOrder.indexOf(deviceId).let { existing ->
             if (existing >= 0) existing
@@ -58,8 +65,9 @@ object RetroPlayerRouter {
                 padOrder.lastIndex
             }
         }
-        val basePort = (idx % 2)
-        return if (swapped) 1 - basePort else basePort
+        val rawPort = idx % 2
+        val modePort = if (mode == Port1Mode.SWAP_PHYSICAL) 1 - rawPort else rawPort
+        return if (swapped) 1 - modePort else modePort
     }
 
     fun connectedPadCount(): Int = padOrder.size

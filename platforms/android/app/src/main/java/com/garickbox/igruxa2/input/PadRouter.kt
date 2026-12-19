@@ -315,6 +315,7 @@ object PadRouter {
     fun reset() {
         for (i in slots.indices) slots[i] = -1
         pad2Enabled = false
+        Port1Priority.clearDeviceCache()
     }
 
     /** Release the slot a now-departed device held, so a re-enumerated controller re-claims from the
@@ -324,6 +325,7 @@ object PadRouter {
     fun forgetDevice(deviceId: Int) {
         if (deviceId < 0) return
         for (i in slots.indices) if (slots[i] == deviceId) slots[i] = -1
+        Port1Priority.forgetCachedDevice(deviceId)
     }
 
     /** Free every slot whose claimed device is no longer connected. Called on resume / focus regain
@@ -332,7 +334,10 @@ object PadRouter {
     fun pruneStale(activeDeviceIds: IntArray) {
         for (i in slots.indices) {
             val id = slots[i]
-            if (id >= 0 && id !in activeDeviceIds) slots[i] = -1
+            if (id >= 0 && id !in activeDeviceIds) {
+                slots[i] = -1
+                Port1Priority.forgetCachedDevice(id)
+            }
         }
     }
 
@@ -463,7 +468,7 @@ object PadRouter {
     /** Resolves device slot and applies IGRUXA Port1Priority 4-mode policy. */
     fun portForDevice(deviceId: Int): Int {
         val raw = rawPortForDevice(deviceId)
-        val mapped = Port1Priority.applyToSlot(raw, Port1Priority.isPhysicalPad(deviceId))
+        val mapped = Port1Priority.applyToSlot(raw, Port1Priority.isPhysicalPadCached(deviceId))
         if (mapped == 1 && !pad2Enabled) {
             pad2Enabled = true
             onPlayer2Joined?.invoke()

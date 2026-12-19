@@ -1,6 +1,9 @@
 package com.garickbox.igruxa2.ui.retro
 
+import android.Manifest
 import android.app.UiModeManager
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -17,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -26,7 +30,11 @@ import com.garickbox.igruxa2.bios.Ps1BiosManager
 import com.garickbox.igruxa2.catalog.ConsoleSystem
 import com.garickbox.igruxa2.input.Port1Mode
 import com.garickbox.igruxa2.input.Port1Priority
+import com.garickbox.igruxa2.remoteplay.RetroCaptureService
 import com.garickbox.igruxa2.remoteplay.RetroTvStreamer
+import com.garickbox.igruxa2.remoteplay.TvStreamQuality
+import com.garickbox.igruxa2.ui.remoteplay.PhoneScreenMode
+import com.garickbox.igruxa2.ui.remoteplay.PhoneStreamState
 import com.garickbox.igruxa2.rom.RetroRomRepository
 import com.garickbox.igruxa2.rom.RomEntry
 import com.swordfish.libretrodroid.GLRetroView
@@ -47,8 +55,39 @@ class RetroEmulationActivity : ComponentActivity() {
     private var muted = false
     private var exiting = false
     private var tvStreamer: RetroTvStreamer? = null
+    private var tvQrOverlay: RetroTvQrOverlay? = null
     private var tvStatusLabel = "На ТВ"
+    private var tvAudioStatus = "Звук на ТВ: не включён"
+    private var gamepadCurtain: View? = null
     private var oledCurtain: View? = null
+
+    private val audioPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchMediaProjectionPrompt()
+        else {
+            tvAudioStatus = "Без звука: нет разрешения записи"
+            refreshTvQr()
+        }
+    }
+
+    private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val data = res.data
+        if (res.resultCode == RESULT_OK && data != null) {
+            RetroCaptureService.startAndAwait(this) {
+                val mpm = getSystemService(MediaProjectionManager::class.java)
+                val proj = runCatching { mpm?.getMediaProjection(res.resultCode, data) }.getOrNull()
+                if (proj != null) {
+                    tvAudioStatus = "Звук на ТВ: 48 kHz стерео (захват игры)"
+                    tvStreamer?.attachAudioProjection(proj)
+                } else {
+                    tvAudioStatus = "Без звука: захват недоступен"
+                }
+                refreshTvQr()
+            }
+        } else {
+            tvAudioStatus = "Без звука: захват экрана отклонён"
+            refreshTvQr()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,6 +119,12 @@ class RetroEmulationActivity : ComponentActivity() {
             RetroDisplayController.applyAspectLayout(rv, r - l, b - t, RetroDisplayController.getAspect(this))
         }
 
+        val padBg = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            isClickable = false
+        }.also { gamepadCurtain = it }
+        root.addView(padBg, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val isTv = (getSystemService(UI_MODE_SERVICE) as? UiModeManager)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
         val toolbar = RetroLayoutToolbar(
             context = this,
@@ -117,7 +162,7 @@ class RetroEmulationActivity : ComponentActivity() {
             text = "📺 Идёт стрим на ТВ\nНажмите, чтобы показать экран"
             visibility = View.GONE
             isClickable = true
-            setOnClickListener { visibility = View.GONE }
+            setOnClickListener { applyPhoneScreenMode(PhoneScreenMode.NORMAL) }
         }.also { oledCurtain = it }
         root.addView(curtain, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val toolbarLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 16; leftMargin = 24; rightMargin = 24 }
@@ -132,7 +177,31 @@ class RetroEmulationActivity : ComponentActivity() {
             }
             insets
         }
+        val tvOverlay = RetroTvQrOverlay(
+            context = this,
+            onQualityChanged = { preset, fps, buf ->
+                val s = tvStreamer
+                if (s != null) s.applyLiveQuality(preset, fps, buf)
+                else {
+                    TvStreamQuality.setPreset(this, preset)
+                    TvStreamQuality.setFps(this, fps)
+                    TvStreamQuality.setBufferMode(this, buf)
+                }
+                refreshTvQr()
+            },
+            onPhoneModeChanged = { mode -> applyPhoneScreenMode(mode) },
+            onRequestAudio = { requestTvAudioCapture() },
+            onStop = {
+                tvStreamer?.stop()
+                tvStreamer = null
+                tvStatusLabel = "На ТВ"
+                tvAudioStatus = "Звук на ТВ: не включён"
+                applyPhoneScreenMode(PhoneScreenMode.NORMAL)
+                refreshMenuLabels()
+            },
+        ).also { tvQrOverlay = it }
         root.addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(tvOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(
             TextView(this).apply {
                 text = "✿ Меню"; textSize = 12f; setTextColor(Color.WHITE)
@@ -145,8 +214,11 @@ class RetroEmulationActivity : ComponentActivity() {
         setContentView(root)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (layoutToolbar?.visibility == View.VISIBLE) touchBridge?.exitEditMode(save = true)
-                else quickMenu?.toggle()
+                when {
+                    tvQrOverlay?.visibility == View.VISIBLE -> tvQrOverlay?.hide()
+                    layoutToolbar?.visibility == View.VISIBLE -> touchBridge?.exitEditMode(save = true)
+                    else -> quickMenu?.toggle()
+                }
             }
         })
     }
@@ -229,24 +301,31 @@ class RetroEmulationActivity : ComponentActivity() {
                 Toast.makeText(this, if (on) "Автоскрытие макета: ВКЛ" else "Автоскрытие макета: ВЫКЛ", Toast.LENGTH_SHORT).show()
             }
             RetroQuickMenu.Action.TV_STREAM -> {
-                val cur = tvStreamer
-                if (cur != null && cur.isRunning) {
-                    cur.stop()
-                    tvStreamer = null
-                    tvStatusLabel = "На ТВ"
-                    oledCurtain?.visibility = View.GONE
-                    Toast.makeText(this, "Стрим на ТВ остановлен", Toast.LENGTH_SHORT).show()
-                } else {
-                    val s = RetroTvStreamer(this, rv, active.title) { running, status ->
-                        runOnUiThread {
-                            tvStatusLabel = if (running) status.removePrefix("ТВ стрим: ") else "На ТВ"
-                            refreshMenuLabels()
-                        }
-                    }
+                var s = tvStreamer
+                if (s == null || !s.isRunning) {
+                    s = RetroTvStreamer(
+                        context = this,
+                        surfaceView = rv,
+                        gameTitle = active.title,
+                        onStateChanged = { running, status ->
+                            runOnUiThread {
+                                tvStatusLabel = if (running) status.removePrefix("ТВ стрим: ") else "На ТВ"
+                                refreshMenuLabels()
+                                refreshTvQr()
+                            }
+                        },
+                        onAudioStatus = { msg ->
+                            runOnUiThread {
+                                tvAudioStatus = msg
+                                refreshTvQr()
+                            }
+                        },
+                    )
                     tvStreamer = s
-                    val msg = s.start()
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    tvStatusLabel = s.start().removePrefix("ТВ стрим: ")
+                    requestTvAudioCapture()
                 }
+                tvQrOverlay?.show(s.pairingUri, tvStatusLabel, tvAudioStatus)
                 refreshMenuLabels()
             }
             RetroQuickMenu.Action.SWAP_PLAYERS -> {
@@ -270,6 +349,7 @@ class RetroEmulationActivity : ComponentActivity() {
         if (exiting) return
         exiting = true
         runCatching { tvStreamer?.stop() }; tvStreamer = null
+        RetroCaptureService.stop(this)
         runCatching { retroView?.audioEnabled = false }
         runCatching { retroView?.frameSpeed = 0 }
         saveSram()
@@ -280,6 +360,53 @@ class RetroEmulationActivity : ComponentActivity() {
             }
         }
         finish()
+    }
+
+    private fun requestTvAudioCapture() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            tvAudioStatus = "Без звука: нужен Android 10+"
+            refreshTvQr()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            launchMediaProjectionPrompt()
+        }
+    }
+
+    private fun launchMediaProjectionPrompt() {
+        val mpm = getSystemService(MediaProjectionManager::class.java) ?: return
+        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
+    private fun applyPhoneScreenMode(mode: PhoneScreenMode) {
+        PhoneStreamState.mode.value = mode
+        val attrs = window.attributes
+        when (mode) {
+            PhoneScreenMode.NORMAL -> {
+                gamepadCurtain?.visibility = View.GONE
+                oledCurtain?.visibility = View.GONE
+                attrs.screenBrightness = -1f
+            }
+            PhoneScreenMode.GAMEPAD_ONLY -> {
+                gamepadCurtain?.visibility = View.VISIBLE
+                oledCurtain?.visibility = View.GONE
+                touchBridge?.showTouchControls()
+                attrs.screenBrightness = -1f
+            }
+            PhoneScreenMode.BLACK_OFF -> {
+                gamepadCurtain?.visibility = View.GONE
+                oledCurtain?.visibility = View.VISIBLE
+                attrs.screenBrightness = 0.01f
+            }
+        }
+        window.attributes = attrs
+    }
+
+    private fun refreshTvQr() {
+        val s = tvStreamer
+        tvQrOverlay?.update(s?.pairingUri, tvStatusLabel, tvAudioStatus)
     }
 
     private fun refreshMenuLabels() {
@@ -320,11 +447,16 @@ class RetroEmulationActivity : ComponentActivity() {
 
     override fun onDestroy() {
         runCatching { tvStreamer?.stop() }; tvStreamer = null
+        RetroCaptureService.stop(this)
         if (!exiting && !isChangingConfigurations) saveSram()
         super.onDestroy()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (tvQrOverlay?.visibility == View.VISIBLE) {
+            if (event.action == KeyEvent.ACTION_DOWN && tvQrOverlay?.handlePadKey(event.keyCode) == true) return true
+            return super.dispatchKeyEvent(event)
+        }
         if (quickMenu?.visibility == View.VISIBLE) {
             if (event.action == KeyEvent.ACTION_DOWN && quickMenu?.handlePadKey(event.keyCode) == true) return true
             return super.dispatchKeyEvent(event)
@@ -344,7 +476,7 @@ class RetroEmulationActivity : ComponentActivity() {
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         val rv = retroView ?: return super.dispatchGenericMotionEvent(ev)
         val isPad = ev.isFromSource(InputDevice.SOURCE_JOYSTICK) || ev.isFromSource(InputDevice.SOURCE_GAMEPAD)
-        if (isPad && ev.action == MotionEvent.ACTION_MOVE && quickMenu?.visibility != View.VISIBLE) {
+        if (isPad && ev.action == MotionEvent.ACTION_MOVE && quickMenu?.visibility != View.VISIBLE && tvQrOverlay?.visibility != View.VISIBLE) {
             val hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X); val hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
             val moved = abs(hx) > 0.4f || abs(hy) > 0.4f || abs(ev.getAxisValue(MotionEvent.AXIS_X)) > 0.35f || abs(ev.getAxisValue(MotionEvent.AXIS_Y)) > 0.35f
             if (moved) touchBridge?.hideForGamepad()

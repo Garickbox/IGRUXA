@@ -99,8 +99,9 @@ object RgPackInstaller {
             }
 
             val fallbackName = sourceLabel.substringBeforeLast('.')
-            val manifest = if (manifestText != null) {
-                RgPackManifest.fromJson(manifestText!!, fallbackName)
+            val mt = manifestText
+            val manifest = if (mt != null) {
+                RgPackManifest.fromJson(mt, fallbackName)
             } else {
                 synthesizeManifest(fallbackName, extractedFiles)
             }

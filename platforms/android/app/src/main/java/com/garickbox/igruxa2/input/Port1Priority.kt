@@ -3,6 +3,7 @@ package com.garickbox.igruxa2.input
 import android.content.Context
 import android.view.InputDevice
 import androidx.compose.runtime.mutableStateOf
+import java.util.concurrent.ConcurrentHashMap
 
 enum class Port1Mode(
     val id: String,
@@ -47,6 +48,7 @@ enum class Port1Mode(
 
 object Port1Priority {
     private const val PREF_KEY = "igruxa_port1_mode_v2"
+    private val physicalPadCache = ConcurrentHashMap<Int, Boolean>()
     val current = mutableStateOf(Port1Mode.PHYSICAL_1P)
 
     fun load(context: Context) {
@@ -77,13 +79,26 @@ object Port1Priority {
     fun applyToSlot(rawSlot: Int, isPhysical: Boolean): Int {
         return when (current.value) {
             Port1Mode.PHYSICAL_1P, Port1Mode.PHYSICAL_P1_TOUCH_P2 -> rawSlot
-            Port1Mode.TOUCH_P1_PHYSICAL_P2 -> if (isPhysical && rawSlot == 0) 1 else rawSlot
+            Port1Mode.TOUCH_P1_PHYSICAL_P2 -> if (isPhysical && rawSlot < 7) rawSlot + 1 else rawSlot
             Port1Mode.SWAP_PHYSICAL -> when (rawSlot) {
                 0 -> 1
                 1 -> 0
                 else -> rawSlot
             }
         }
+    }
+
+    fun clearDeviceCache() {
+        physicalPadCache.clear()
+    }
+
+    fun forgetCachedDevice(deviceId: Int) {
+        physicalPadCache.remove(deviceId)
+    }
+
+    fun isPhysicalPadCached(deviceId: Int): Boolean {
+        if (deviceId < 0) return false
+        return physicalPadCache[deviceId] ?: isPhysicalPad(deviceId).also { physicalPadCache[deviceId] = it }
     }
 
     fun isPhysicalPad(deviceId: Int): Boolean {
