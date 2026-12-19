@@ -151,8 +151,7 @@ class RetroQuickMenu(
             add(Item(Action.ASPECT, "📐", aspectLabel))
             add(Item(Action.TURBO, "⏩", if (turboOn) "Турбо 2×" else "Турбо"))
             add(Item(Action.MUTE, if (muted) "🔇" else "🔊", if (muted) "Звук ВЫКЛ" else "Звук ВКЛ"))
-            add(Item(Action.TV_STREAM, "📺", if (tvActive) "ТВ ВКЛ
-$tvLabel" else "На ТВ"))
+            add(Item(Action.TV_STREAM, "📺", if (tvActive) "ТВ ВКЛ\n$tvLabel" else "На ТВ"))
             add(Item(Action.EDIT_LAYOUT, "🎛", "Макет"))
             add(Item(Action.AUTO_HIDE_PAD, "👻", if (autoHideOn) "Автоскрытие" else "Тач всегда"))
             add(Item(Action.SWAP_PLAYERS, "🎮", playersLabel))
@@ -167,8 +166,7 @@ $tvLabel" else "На ТВ"))
         val cellH = (dm.heightPixels / 5.2f).toInt().coerceIn(82, 118)
         items.forEach { item ->
             val tv = TextView(context).apply {
-                text = "${item.icon}
-${item.label}"
+                text = "${item.icon}\n${item.label}"
                 textSize = 11f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
