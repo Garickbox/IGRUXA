@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -42,6 +43,7 @@ fun TvDaisyOverlay(
     val initialFocus = remember { FocusRequester() }
     AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
         LaunchedEffect(Unit) {
+            withFrameNanos { }
             runCatching { initialFocus.requestFocus() }
         }
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.68f)), contentAlignment = Alignment.Center) {

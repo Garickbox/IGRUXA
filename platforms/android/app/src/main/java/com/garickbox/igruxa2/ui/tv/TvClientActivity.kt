@@ -56,6 +56,7 @@ class TvClientActivity : ComponentActivity() {
     private val connectedHost = mutableStateOf<String?>(null)
     private val statusText = mutableStateOf("Поиск телефона с IGRUXA 2.0 в локальной сети...")
     private var session: TvStreamSession? = null
+    private var swallowUpKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,7 +73,15 @@ class TvClientActivity : ComponentActivity() {
                         val targetRatio = videoAspect.floatValue.coerceIn(0.5f, 3.0f)
                         val mod = if (fillScreen.value) Modifier.fillMaxSize()
                         else Modifier.aspectRatio(targetRatio, matchHeightConstraintsFirst = containerRatio > targetRatio)
-                        AndroidView(factory = { view.detachedFromParent() }, modifier = mod)
+                        AndroidView(
+                            factory = {
+                                view.detachedFromParent().also {
+                                    it.isFocusable = false
+                                    it.isFocusableInTouchMode = false
+                                }
+                            },
+                            modifier = mod,
+                        )
                         TvDaisyOverlay(
                             visible = hudVisible.value,
                             fillScreen = fillScreen.value,
@@ -176,12 +185,19 @@ class TvClientActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (connectedHost.value != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            when (TvInputHandler.resolve(event.keyCode, hudVisible.value)) {
-                TvInputHandler.Action.OPEN_HUD -> { hudVisible.value = true; return true }
-                TvInputHandler.Action.CLOSE_HUD -> { hudVisible.value = false; return true }
-                TvInputHandler.Action.CYCLE_ASPECT -> { fillScreen.value = !fillScreen.value; return true }
-                TvInputHandler.Action.NONE -> {}
+        if (connectedHost.value != null) {
+            val kc = event.keyCode
+            if (event.action == KeyEvent.ACTION_UP && kc == swallowUpKeyCode) {
+                swallowUpKeyCode = KeyEvent.KEYCODE_UNKNOWN
+                return true
+            }
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                when (TvInputHandler.resolve(kc, hudVisible.value)) {
+                    TvInputHandler.Action.OPEN_HUD -> { hudVisible.value = true; swallowUpKeyCode = kc; return true }
+                    TvInputHandler.Action.CLOSE_HUD -> { hudVisible.value = false; swallowUpKeyCode = kc; return true }
+                    TvInputHandler.Action.CYCLE_ASPECT -> { fillScreen.value = !fillScreen.value; swallowUpKeyCode = kc; return true }
+                    TvInputHandler.Action.NONE -> {}
+                }
             }
         }
         return super.dispatchKeyEvent(event)

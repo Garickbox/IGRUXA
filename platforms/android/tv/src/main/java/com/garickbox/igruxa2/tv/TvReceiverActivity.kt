@@ -68,6 +68,7 @@ class TvReceiverActivity : ComponentActivity() {
     private val hudVisible = mutableStateOf(false)
     private val statusText = mutableStateOf("Поиск телефона с IGRUXA 2.0 в Wi-Fi...")
     private var session: TvRtcSession? = null
+    private var swallowUpKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,8 +89,10 @@ class TvReceiverActivity : ComponentActivity() {
                 if (host != null && view != null) {
                     Box(Modifier.fillMaxSize().background(Color.Black)) {
                         AndroidView(
-                            factory = { v ->
+                            factory = {
                                 (view.parent as? ViewGroup)?.removeView(view)
+                                view.isFocusable = false
+                                view.isFocusableInTouchMode = false
                                 view
                             },
                             modifier = Modifier.fillMaxSize(),
@@ -245,18 +248,50 @@ class TvReceiverActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (connectedHost.value != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                    hudVisible.value = !hudVisible.value
-                    return true
+        if (connectedHost.value != null) {
+            val kc = event.keyCode
+            if (event.action == KeyEvent.ACTION_UP && kc == swallowUpKeyCode) {
+                swallowUpKeyCode = KeyEvent.KEYCODE_UNKNOWN
+                return true
+            }
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (hudVisible.value) {
+                    when (kc) {
+                        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
+                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                            hudVisible.value = false
+                            swallowUpKeyCode = kc
+                            return true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_TOP_MENU, KeyEvent.KEYCODE_GUIDE -> {
+                            val next = zoomMode.value.next()
+                            zoomMode.value = next
+                            persistSettings()
+                            session?.setZoomMode(next)
+                            swallowUpKeyCode = kc
+                            return true
+                        }
+                    }
+                    // Let DPAD arrows / OK / ENTER pass straight to Compose TvHudPanel buttons
+                    return super.dispatchKeyEvent(event)
                 }
-                KeyEvent.KEYCODE_MEDIA_TOP_MENU, KeyEvent.KEYCODE_GUIDE -> {
-                    val next = zoomMode.value.next()
-                    zoomMode.value = next
-                    persistSettings()
-                    session?.setZoomMode(next)
-                    return true
+                when (kc) {
+                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO,
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                        hudVisible.value = true
+                        swallowUpKeyCode = kc
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_TOP_MENU, KeyEvent.KEYCODE_GUIDE -> {
+                        val next = zoomMode.value.next()
+                        zoomMode.value = next
+                        persistSettings()
+                        session?.setZoomMode(next)
+                        swallowUpKeyCode = kc
+                        return true
+                    }
                 }
             }
         }
