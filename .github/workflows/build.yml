@@ -147,10 +147,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: platforms/android/.swanstation-cache
-          key: swanstation-gles3-v1-${{ steps.week.outputs.key }}
-          restore-keys: swanstation-gles3-v1-
+          key: swanstation-gles3-v2-${{ steps.week.outputs.key }}
+          restore-keys: swanstation-gles3-v2-
 
-      - name: Build & install patched SwanStation (GLES3 prefer_gles fix)
+      - name: Build & install patched SwanStation (GLES3 prefer_gles + VAO reset)
         run: |
           CACHE_DIR=".swanstation-cache"
           OUT_SO="app/src/main/jniLibs/arm64-v8a/libswanstation.so"
@@ -159,19 +159,51 @@ jobs:
             echo "Building patched SwanStation (arm64-v8a GLES3 fix)..."
             TMP_SW="$(mktemp -d)"
             if git clone --depth 1 https://github.com/libretro/swanstation.git "$TMP_SW/src"; then
-              python3 - "$TMP_SW/src/src/libretro/libretro_host_interface.cpp" <<'PYEOF'
+              python3 - "$TMP_SW/src/src/libretro/libretro_host_interface.cpp" "$TMP_SW/src/src/core/gpu_hw_opengl.cpp" <<'PYEOF'
           import sys
-          p = sys.argv[1]
-          s = open(p, "r", encoding="utf-8").read()
-          old = "(preferred_renderer == RETRO_HW_CONTEXT_OPENGLES2 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES_VERSION)"
-          new = "(preferred_renderer == RETRO_HW_CONTEXT_OPENGLES2 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES3 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES_VERSION)"
-          if new in s:
+          p_hi, p_gl = sys.argv[1], sys.argv[2]
+
+          s_hi = open(p_hi, "r", encoding="utf-8").read()
+          old_hi = "(preferred_renderer == RETRO_HW_CONTEXT_OPENGLES2 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES_VERSION)"
+          new_hi = "(preferred_renderer == RETRO_HW_CONTEXT_OPENGLES2 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES3 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES_VERSION)"
+          if new_hi in s_hi:
               print("Already patched prefer_gles")
-          elif old in s:
-              open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+          elif old_hi in s_hi:
+              open(p_hi, "w", encoding="utf-8").write(s_hi.replace(old_hi, new_hi, 1))
               print("Patched prefer_gles for RETRO_HW_CONTEXT_OPENGLES3!")
           else:
               raise SystemExit("prefer_gles pattern not found in libretro_host_interface.cpp")
+
+          # Reset GLES3 state before handing control back to LibretroDroid Video::renderFrame(),
+          # which uses client-side vertex arrays (illegal with non-zero VAO or bound ARRAY_BUFFER).
+          s_gl = open(p_gl, "r", encoding="utf-8").read()
+          marker = "  glBindVertexArray(0);\n  glBindBuffer(GL_ARRAY_BUFFER, 0);"
+          old_gl = "  g_retro_video_refresh_callback(RETRO_HW_FRAME_BUFFER_VALID, display_width, display_height, 0);\n\n  GL::Program::ResetLastProgram();\n  return true;"
+          new_gl = (
+              "  glBindSampler(0, 0);\n"
+              "  glActiveTexture(GL_TEXTURE0);\n"
+              "  glBindTexture(GL_TEXTURE_2D, 0);\n"
+              "  glBindVertexArray(0);\n"
+              "  glBindBuffer(GL_ARRAY_BUFFER, 0);\n"
+              "  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);\n"
+              "  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);\n"
+              "  glBindBuffer(GL_UNIFORM_BUFFER, 0);\n"
+              "  glDisable(GL_BLEND);\n"
+              "  glDisable(GL_SCISSOR_TEST);\n"
+              "  glDisable(GL_DEPTH_TEST);\n"
+              "  glDisable(GL_CULL_FACE);\n"
+              "  glUseProgram(0);\n"
+              "  GL::Program::ResetLastProgram();\n\n"
+              "  g_retro_video_refresh_callback(RETRO_HW_FRAME_BUFFER_VALID, display_width, display_height, 0);\n\n"
+              "  return true;"
+          )
+          if marker in s_gl:
+              print("Already patched GLES3 state reset in gpu_hw_opengl.cpp")
+          elif old_gl in s_gl:
+              open(p_gl, "w", encoding="utf-8").write(s_gl.replace(old_gl, new_gl, 1))
+              print("Patched GLES3 VAO/VBO/program reset in LibretroOpenGLHostDisplay::Render()!")
+          else:
+              raise SystemExit("Render() callback pattern not found in gpu_hw_opengl.cpp")
           PYEOF
               CMAKE_BIN="$ANDROID_HOME/cmake/3.31.6/bin/cmake"
               NINJA_BIN="$ANDROID_HOME/cmake/3.31.6/bin/ninja"
@@ -189,7 +221,7 @@ jobs:
               "$CMAKE_BIN" --build "$TMP_SW/build" --target swanstation_libretro -j"$(nproc)" && \
               SO_FOUND="$(find "$TMP_SW/build" -maxdepth 2 -name '*swanstation*.so' | head -n1)" && \
               [ -n "$SO_FOUND" ] && cp -f "$SO_FOUND" "$CACHE_DIR/libswanstation.so" || \
-              echo "::warning::Patched SwanStation GLES3 build failed; falling back to buildbot core"
+              { echo "::error::Patched SwanStation GLES3 build failed!"; rm -rf "$TMP_SW"; exit 1; }
             else
               echo "::warning::Could not clone libretro/swanstation; keeping buildbot core"
             fi

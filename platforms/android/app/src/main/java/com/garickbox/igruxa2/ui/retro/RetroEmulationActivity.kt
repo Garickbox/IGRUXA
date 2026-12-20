@@ -563,8 +563,8 @@ class RetroEmulationActivity : ComponentActivity() {
                     scheduleProbe(2_500L)
                     return@postDelayed
                 }
-                if (rv.holder.surface?.isValid != true) {
-                    scheduleProbe(2_000L)
+                if (rv.holder.surface?.isValid != true || renderedFrames == 0) {
+                    scheduleProbe(3_000L)
                     return@postDelayed
                 }
                 val bmp = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888)
@@ -574,33 +574,40 @@ class RetroEmulationActivity : ComponentActivity() {
                             if (exiting || isChangingConfigurations || isFinishing || swanCheckDone) return@request
                             if (code == PixelCopy.SUCCESS) {
                                 var nonBlack = false
+                                var maxLuma = 0
                                 val px = IntArray(32 * 18)
                                 bmp.getPixels(px, 0, 32, 0, 0, 32, 18)
                                 for (c in px) {
                                     val r = (c shr 16) and 0xFF
                                     val g = (c shr 8) and 0xFF
                                     val b = c and 0xFF
+                                    val l = maxOf(r, maxOf(g, b))
+                                    if (l > maxLuma) maxLuma = l
                                     if (r > 6 || g > 6 || b > 6) {
                                         nonBlack = true
-                                        break
                                     }
                                 }
                                 if (nonBlack) {
                                     swanCheckDone = true
-                                    LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: кадр ОК (HD/PGXP активен)")
+                                    Ps1AutoTune.markSwanOpenGlOk(this, activeRom.id)
+                                    val casting = tvStreamer?.isRunning == true
+                                    rv.updateVariables(*RetroHostConfig.coreVariables(this, activeRom.system, activeRom.id, casting, warmupSafeFilter = false))
+                                    LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: кадр ОК (maxLuma=$maxLuma, frames=$renderedFrames → HD/PGXP/JINC2 активен)")
                                 } else {
                                     swanBlackHits++
-                                    if (swanBlackHits >= 2) {
+                                    LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: чёрный кадр #$swanBlackHits/3 (maxLuma=$maxLuma, frames=$renderedFrames)")
+                                    if (swanBlackHits >= 3) {
                                         swanCheckDone = true
-                                        Ps1AutoTune.markSwanOpenGlFailed(this, activeRom.id, "чёрный экран (2 пробы)")
+                                        Ps1AutoTune.markSwanOpenGlFailed(this, activeRom.id, "чёрный экран 3 пробы (frames=$renderedFrames, maxLuma=$maxLuma)")
                                         Toast.makeText(this, "DuckStation OpenGL: чёрный экран → Software HD", Toast.LENGTH_LONG).show()
                                         saveSram(); recreate()
                                     } else {
-                                        scheduleProbe(4_000L)
+                                        scheduleProbe(5_000L)
                                     }
                                 }
                             } else {
-                                scheduleProbe(4_000L)
+                                LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: PixelCopy code=$code (frames=$renderedFrames)")
+                                scheduleProbe(5_000L)
                             }
                         } finally {
                             bmp.recycle()
@@ -608,11 +615,11 @@ class RetroEmulationActivity : ComponentActivity() {
                     }, swanCheckHandler)
                 }.onFailure {
                     bmp.recycle()
-                    scheduleProbe(4_000L)
+                    scheduleProbe(5_000L)
                 }
             }, delayMs)
         }
-        scheduleProbe(9_500L)
+        scheduleProbe(14_000L)
     }
 
     override fun onDestroy() {

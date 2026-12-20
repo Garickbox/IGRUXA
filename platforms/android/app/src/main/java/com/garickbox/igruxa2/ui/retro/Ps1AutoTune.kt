@@ -27,7 +27,7 @@ object Ps1AutoTune {
     private const val KEY_PREFIX = "game_"
     private const val CORE_PREFIX = "core_"
     private const val CONFIG_FILE = "ps1_autotune.json"
-    private const val TUNING_VERSION = 7
+    private const val TUNING_VERSION = 8
 
     const val MIN_LEVEL = 0
     const val MAX_LEVEL = 4
@@ -59,6 +59,7 @@ object Ps1AutoTune {
         val goodStreak: Int,
         val badStreak: Int,
         val changes: List<String>,
+        val swanLastReason: String = "",
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("tuningVersion", tuningVersion)
@@ -78,6 +79,7 @@ object Ps1AutoTune {
             .put("goodStreak", goodStreak)
             .put("badStreak", badStreak)
             .put("changes", JSONArray(changes))
+            .put("swanLastReason", swanLastReason)
 
         companion object {
             fun fromJson(o: JSONObject): Record {
@@ -104,6 +106,7 @@ object Ps1AutoTune {
                     goodStreak = o.optInt("goodStreak", 0),
                     badStreak = o.optInt("badStreak", 0),
                     changes = list,
+                    swanLastReason = o.optString("swanLastReason", ""),
                 )
             }
         }
@@ -310,7 +313,7 @@ object Ps1AutoTune {
                 } else {
                     maxOf(existing.qualityLevel, healedLevel).coerceIn(MIN_LEVEL, MAX_LEVEL)
                 }
-                val retryOpenGl = activeCore == Ps1CoreChoice.SWANSTATION && existing.tuningVersion < 7
+                val retryOpenGl = activeCore == Ps1CoreChoice.SWANSTATION && existing.tuningVersion < 8
                 val renderer = if (activeCore == Ps1CoreChoice.SWANSTATION) {
                     if (retryOpenGl || !existing.swanFailed) defaultSwanRenderer(context) else "Software"
                 } else existing.swanRenderer
@@ -324,6 +327,7 @@ object Ps1AutoTune {
                     tvMaxLevel = if (existing.manualDisabled) existing.tvMaxLevel else MAX_TV_LEVEL,
                     swanRenderer = renderer,
                     swanFailed = if (retryOpenGl) false else existing.swanFailed,
+                    swanLastReason = if (retryOpenGl) "" else existing.swanLastReason,
                     goodStreak = 0,
                     badStreak = 0,
                     changes = changesFor(context, activeCore, targetLevel, biosOk, existing.targetFps, renderer),
@@ -379,6 +383,7 @@ object Ps1AutoTune {
                 appliedCore = nextCore.id,
                 swanRenderer = renderer,
                 swanFailed = false,
+                swanLastReason = "",
                 goodStreak = 0,
                 badStreak = 0,
                 changes = changesFor(context, nextCore, existing.qualityLevel, biosOk, existing.targetFps, renderer),
@@ -425,6 +430,7 @@ object Ps1AutoTune {
         val updated = rec.copy(
             swanRenderer = "Software",
             swanFailed = true,
+            swanLastReason = reason,
             appliedCore = core.id,
             goodStreak = 0,
             badStreak = 0,
@@ -432,6 +438,14 @@ object Ps1AutoTune {
         )
         saveForCore(context, romId, core, updated)
         LibrarySystemDirs.appendLaunchLog(context, "DuckStation/Swan OpenGL: $reason → авто-откат на Software HD")
+    }
+
+    fun markSwanOpenGlOk(context: Context, romId: String) {
+        val core = Ps1CoreChoice.SWANSTATION
+        val rec = loadForCore(context, romId, core) ?: return
+        if (rec.swanFailed || rec.swanLastReason.isNotBlank() || rec.swanRenderer != "OpenGL") {
+            saveForCore(context, romId, core, rec.copy(swanRenderer = "OpenGL", swanFailed = false, swanLastReason = ""))
+        }
     }
 
     fun effectiveCore(context: Context, romId: String?): Ps1CoreChoice {
@@ -641,6 +655,7 @@ object Ps1AutoTune {
         val rec = loadForCore(context, romId, active) ?: return "Автоподстройка не запускалась"
         if (rec.manualDisabled) return "Отключена для ${active.label} (ручная настройка)"
         val extra = if (active == Ps1CoreChoice.SWANSTATION) " [${effectiveSwanRenderer(context, romId)}]" else ""
-        return "${rec.tierLabel}$extra [ур.${rec.qualityLevel}/$MAX_LEVEL, ТВ до ${rec.tvMaxLevel}/$MAX_LEVEL]: ${rec.changes.joinToString(", ")}"
+        val failNote = if (active == Ps1CoreChoice.SWANSTATION && rec.swanFailed && rec.swanLastReason.isNotBlank()) " [причина SW: ${rec.swanLastReason}]" else ""
+        return "${rec.tierLabel}$extra [ур.${rec.qualityLevel}/$MAX_LEVEL, ТВ до ${rec.tvMaxLevel}/$MAX_LEVEL]: ${rec.changes.joinToString(", ")}$failNote"
     }
 }

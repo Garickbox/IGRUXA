@@ -17,7 +17,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 object RetroHostConfig {
-    fun coreVariables(context: Context, system: ConsoleSystem, romId: String? = null, tvStreaming: Boolean = false): Array<Variable> = when (system) {
+    fun coreVariables(context: Context, system: ConsoleSystem, romId: String? = null, tvStreaming: Boolean = false, warmupSafeFilter: Boolean = false): Array<Variable> = when (system) {
         ConsoleSystem.NES -> arrayOf(
             Variable("fceumm_nospritelimit", "enabled"),
             Variable("fceumm_overclocking", "2x-Postrender"),
@@ -38,7 +38,7 @@ object RetroHostConfig {
                 val pgxpUltra = if (!isSoftware && level >= 4) "true" else "false"
                 val texFilter = when {
                     isSoftware -> "Nearest"
-                    level >= 3 -> "JINC2BinAlpha"
+                    level >= 3 -> if (warmupSafeFilter) "BilinearBinAlpha" else "JINC2BinAlpha"
                     level >= 2 -> "BilinearBinAlpha"
                     else -> "Nearest"
                 }
@@ -121,7 +121,8 @@ object RetroHostConfig {
         } else {
             RetroDiagnostics.resolveCoreFile(context, rom.system)
         }
-        val vars = coreVariables(context, rom.system, rom.id, tvStreaming)
+        val useWarmup = rom.system == ConsoleSystem.PS1 && Ps1AutoTune.effectiveCore(context, rom.id) == Ps1CoreChoice.SWANSTATION && Ps1AutoTune.effectiveSwanRenderer(context, rom.id) == "OpenGL"
+        val vars = coreVariables(context, rom.system, rom.id, tvStreaming, warmupSafeFilter = useWarmup)
         val biosStatus = if (rom.system == ConsoleSystem.PS1) Ps1BiosManager.getStatus(context) else null
         LibrarySystemDirs.writeLaunchLog(
             context,
