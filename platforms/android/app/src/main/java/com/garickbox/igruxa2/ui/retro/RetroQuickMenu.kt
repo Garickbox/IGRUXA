@@ -17,13 +17,14 @@ class RetroQuickMenu(
     context: Context,
     private val title: String,
     private val showPs1CoreSwitch: Boolean,
+    private val showPs1AutoTune: Boolean = false,
     private val onAction: (Action) -> Unit,
 ) : FrameLayout(context) {
 
     enum class Action {
         SAVE, LOAD, SHADER, ASPECT, PRESET, TURBO, MUTE,
         EDIT_LAYOUT, AUTO_HIDE_PAD, SWAP_PLAYERS, TV_STREAM,
-        CORE_SWITCH, RESUME, EXIT
+        CORE_SWITCH, AUTO_TUNE, RESUME, EXIT
     }
 
     private data class Item(val action: Action, val icon: String, val label: String)
@@ -36,6 +37,7 @@ class RetroQuickMenu(
     private var turboOn = false
     private var muted = false
     private var coreLabel = "PCSX-ReARMed"
+    private var autoTuneLabel = "Авто"
     private var autoHideOn = true
     private var playersLabel = "Авто (И1 / И2)"
     private var tvActive = false
@@ -99,6 +101,7 @@ class RetroQuickMenu(
         players: String = playersLabel,
         tvStreaming: Boolean = tvActive,
         tvStatus: String = tvLabel,
+        autoTune: String = autoTuneLabel,
     ) {
         shaderLabel = shader
         aspectLabel = aspect
@@ -110,6 +113,7 @@ class RetroQuickMenu(
         playersLabel = players
         tvActive = tvStreaming
         tvLabel = tvStatus
+        autoTuneLabel = autoTune
         rebuildItems()
     }
 
@@ -156,6 +160,7 @@ class RetroQuickMenu(
             add(Item(Action.AUTO_HIDE_PAD, "👻", if (autoHideOn) "Автоскрытие" else "Тач всегда"))
             add(Item(Action.SWAP_PLAYERS, "🎮", playersLabel))
             if (showPs1CoreSwitch) add(Item(Action.CORE_SWITCH, "⚙", coreLabel))
+            if (showPs1AutoTune) add(Item(Action.AUTO_TUNE, "🤖", autoTuneLabel))
             add(Item(Action.RESUME, "▶", "Играть"))
             add(Item(Action.EXIT, "■", "На главную"))
         }

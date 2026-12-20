@@ -78,13 +78,24 @@ object GameCatalogClient {
     ): Result<CatalogInstallResult> = runCatching {
         val safeName = item.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "${item.system.id}.bin" }
         if (item.system == ConsoleSystem.PS2) {
-            val ps2Dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "ps2_roms").apply { mkdirs() }
-            val dst = File(ps2Dir, safeName)
-            downloadToFile(item.downloadUrl, dst, onProgress)
+            val (stageDir, inConfiguredRaw) = LibraryDownloadTarget.stagingFolder(context, ConsoleSystem.PS2, item.id)
+            val archive = File(stageDir, safeName)
+            downloadToFile(item.downloadUrl, archive, onProgress)
+            val kind = ArchiveExtractor.detect(archive)
+            val files: List<File>
+            val boot: File
+            if (kind != ArchiveExtractor.Kind.NONE) {
+                files = ArchiveExtractor.extractAndMaybeDelete(archive, stageDir).getOrThrow()
+                boot = ArchiveExtractor.pickBootFile(files)
+            } else {
+                files = listOf(archive)
+                boot = archive
+            }
+            val saved = LibraryDownloadTarget.finalizePs2Files(context, files, boot, inConfiguredRaw)
             return@runCatching CatalogInstallResult(
                 installedRom = null,
-                savedFilePath = dst.absolutePath,
-                installedMessage = "PS2 образ скачан: ${dst.name}. Добавьте папку ps2_roms в библиотеку PS2.",
+                savedFilePath = saved.directPath,
+                installedMessage = "PS2 готова: ${boot.name} → ${saved.displayLocation}",
             )
         }
         val tmp = File(context.cacheDir, "cat_${System.currentTimeMillis()}_$safeName")

@@ -16,7 +16,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 object RetroHostConfig {
-    fun coreVariables(context: Context, system: ConsoleSystem): Array<Variable> = when (system) {
+    fun coreVariables(context: Context, system: ConsoleSystem, romId: String? = null): Array<Variable> = when (system) {
         ConsoleSystem.NES -> arrayOf(
             Variable("fceumm_nospritelimit", "enabled"),
             Variable("fceumm_overclocking", "2x-Postrender"),
@@ -26,8 +26,8 @@ object RetroHostConfig {
             Variable("genesis_plus_gx_blargg_ntsc_filter", "disabled"),
         )
         ConsoleSystem.PS1 -> {
-            val core = RetroDiagnostics.getPs1CoreChoice(context)
-            val preset = RetroDisplayController.getPreset(context)
+            val core = Ps1AutoTune.effectiveCore(context, romId)
+            val preset = Ps1AutoTune.effectivePreset(context, romId)
             val useHle = Ps1BiosManager.isPreferHle(context) || !Ps1BiosManager.hasValidBios(context)
             if (core == Ps1CoreChoice.SWANSTATION) {
                 val scale = when (preset) {
@@ -67,7 +67,12 @@ object RetroHostConfig {
     }
 
     fun buildData(context: Context, repo: RetroRomRepository, rom: RomEntry): GLRetroViewData {
-        val coreFile = RetroDiagnostics.resolveCoreFile(context, rom.system)
+        val coreFile = if (rom.system == ConsoleSystem.PS1) {
+            val autoCore = Ps1AutoTune.effectiveCore(context, rom.id)
+            java.io.File(context.applicationInfo.nativeLibraryDir, autoCore.soName)
+        } else {
+            RetroDiagnostics.resolveCoreFile(context, rom.system)
+        }
         val shaderMode = RetroDisplayController.getShader(context)
         return GLRetroViewData(context).apply {
             coreFilePath = coreFile.absolutePath
@@ -76,7 +81,7 @@ object RetroHostConfig {
             savesDirectory = repo.getSavesDirectory().absolutePath
             saveRAMState = repo.loadSram(rom.id)
             shader = shaderMode.toConfig()
-            variables = coreVariables(context, rom.system)
+            variables = coreVariables(context, rom.system, rom.id)
             preferLowLatencyAudio = true
             rumbleEventsEnabled = rom.system in setOf(ConsoleSystem.PS1, ConsoleSystem.N64, ConsoleSystem.GBA)
         }

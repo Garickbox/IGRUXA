@@ -266,12 +266,7 @@ object DownloadQueueManager {
     private fun installDownloaded(ctx: Context, task: DownloadTask, part: File) {
         val sys = ConsoleSystem.fromId(task.systemId)
         val safeName = task.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "${sys.id}.bin" }
-        val baseDir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
-        val dstFolder = if (sys == ConsoleSystem.PS2) {
-            File(baseDir, "ps2_roms").apply { mkdirs() }
-        } else {
-            File(baseDir, "retro_roms/${sys.id}/${task.id.replace(Regex("[^a-zA-Z0-9_]"), "_")}").apply { mkdirs() }
-        }
+        val (dstFolder, inConfiguredRaw) = LibraryDownloadTarget.stagingFolder(ctx, sys, task.id)
         val archiveFile = File(dstFolder, safeName)
         if (archiveFile.exists()) archiveFile.delete()
         if (!part.renameTo(archiveFile)) {
@@ -290,7 +285,9 @@ object DownloadQueueManager {
         }
 
         val kind = ArchiveExtractor.detect(archiveFile)
-        val installedFile: File = if (kind != ArchiveExtractor.Kind.NONE) {
+        val extractedList: List<File>
+        val installedFile: File
+        if (kind != ArchiveExtractor.Kind.NONE) {
             updateTask(ctx, task.id) { it.copy(status = DownloadStatus.EXTRACTING, note = "Распаковка ${kind.name}...") }
             val extRes = ArchiveExtractor.extractAndMaybeDelete(archiveFile, dstFolder) { st ->
                 updateTask(ctx, task.id) { it.copy(note = st) }
@@ -305,14 +302,17 @@ object DownloadQueueManager {
                 }
                 return
             }
-            ArchiveExtractor.pickBootFile(extRes.getOrThrow())
+            extractedList = extRes.getOrThrow()
+            installedFile = ArchiveExtractor.pickBootFile(extractedList)
         } else {
-            archiveFile
+            extractedList = listOf(archiveFile)
+            installedFile = archiveFile
         }
-
         if (sys == ConsoleSystem.PS2) {
+            updateTask(ctx, task.id) { it.copy(status = DownloadStatus.EXTRACTING, note = "Перенос в библиотеку...") }
+            val saved = LibraryDownloadTarget.finalizePs2Files(ctx, extractedList, installedFile, inConfiguredRaw)
             updateTask(ctx, task.id) {
-                it.copy(status = DownloadStatus.DONE, note = "Готово: ${installedFile.name} (папка ps2_roms)", speedBps = 0L)
+                it.copy(status = DownloadStatus.DONE, note = "Готово: ${installedFile.name} → ${saved.displayLocation}", speedBps = 0L)
             }
         } else {
             val repo = RetroRomRepository(ctx)
@@ -321,8 +321,9 @@ object DownloadQueueManager {
                 updateTask(ctx, task.id) { it.copy(status = DownloadStatus.ERROR, error = reg.exceptionOrNull()?.message ?: "Ошибка импорта") }
                 return
             }
+            val where = if (inConfiguredRaw) "в папку библиотеки" else "в память приложения"
             updateTask(ctx, task.id) {
-                it.copy(status = DownloadStatus.DONE, note = "Установлено: ${reg.getOrThrow().title}", speedBps = 0L)
+                it.copy(status = DownloadStatus.DONE, note = "Установлено $where: ${reg.getOrThrow().title}", speedBps = 0L)
             }
         }
         _completedSeq.value += 1

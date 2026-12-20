@@ -77,7 +77,6 @@ internal class RetroAudioCapturer(
         return runCatching {
             ar.startRecording()
             record = ar
-            onStatus("Звук на ТВ: 48 kHz стерео (захват игры)")
             worker = thread(name = "rp-retro-audio", isDaemon = true) {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
                 readLoop(ar, chunkBytes)
@@ -94,7 +93,14 @@ internal class RetroAudioCapturer(
     private fun readLoop(ar: AudioRecord, chunkBytes: Int) {
         val raw = ByteArray(chunkBytes)
         val pcm = ByteBuffer.allocateDirect(chunkBytes).order(ByteOrder.LITTLE_ENDIAN)
+        var opus: OpusEncoder? = OpusEncoder.create()
+        if (opus != null) {
+            onStatus("Звук на ТВ: Opus 128 kbps · 48 kHz (FEC)")
+        } else {
+            onStatus("Звук на ТВ: PCM 48 kHz стерео (захват игры)")
+        }
         var seq = 0
+        var previous: ByteArray? = null
         try {
             while (running.get()) {
                 val read = ar.read(raw, 0, raw.size, AudioRecord.READ_BLOCKING)
@@ -104,15 +110,34 @@ internal class RetroAudioCapturer(
                 val frames = usable / 4
                 val ch = channelProvider() ?: continue
                 if (ch.state() != DataChannel.State.OPEN) continue
-                if (ch.bufferedAmount() > MAX_BUFFERED_BYTES) continue
+                val behind = ch.bufferedAmount() > MAX_BUFFERED_BYTES
                 pcm.clear()
                 pcm.put(raw, 0, usable)
                 pcm.flip()
-                ch.send(DataChannel.Buffer(RemotePlayProtocol.encodeAudio(seq++, pcm, frames), true))
+                val enc = opus
+                if (enc == null) {
+                    if (!behind) ch.send(DataChannel.Buffer(RemotePlayProtocol.encodeAudio(seq++, pcm, frames), true))
+                    continue
+                }
+                try {
+                    enc.encode(pcm, frames) { packet ->
+                        // Keep incrementing seq even when skipping so the receiver plays the FEC copy
+                        if (!behind) ch.send(DataChannel.Buffer(RemotePlayProtocol.encodeOpus(seq, packet, previous), true))
+                        seq++
+                        previous = packet
+                    }
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "Opus encoder failed in retro stream, falling back to PCM", e)
+                    runCatching { enc.release() }
+                    opus = null
+                    previous = null
+                    onStatus("Звук на ТВ: PCM 48 kHz стерео (fallback)")
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "retro audio loop ended", t)
         } finally {
+            runCatching { opus?.release() }
             runCatching { ar.stop() }
             runCatching { ar.release() }
         }
