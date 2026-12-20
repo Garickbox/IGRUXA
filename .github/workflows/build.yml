@@ -147,10 +147,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: platforms/android/.swanstation-cache
-          key: swanstation-gles3-v2-${{ steps.week.outputs.key }}
-          restore-keys: swanstation-gles3-v2-
+          key: swanstation-gles3-v3-${{ steps.week.outputs.key }}
+          restore-keys: swanstation-gles3-v3-
 
-      - name: Build & install patched SwanStation (GLES3 prefer_gles + VAO reset)
+      - name: Build & install patched SwanStation (GLES3 prefer_gles + VAO reset + FBO fit)
         run: |
           CACHE_DIR=".swanstation-cache"
           OUT_SO="app/src/main/jniLibs/arm64-v8a/libswanstation.so"
@@ -200,10 +200,73 @@ jobs:
           if marker in s_gl:
               print("Already patched GLES3 state reset in gpu_hw_opengl.cpp")
           elif old_gl in s_gl:
-              open(p_gl, "w", encoding="utf-8").write(s_gl.replace(old_gl, new_gl, 1))
+              s_gl = s_gl.replace(old_gl, new_gl, 1)
+              open(p_gl, "w", encoding="utf-8").write(s_gl)
               print("Patched GLES3 VAO/VBO/program reset in LibretroOpenGLHostDisplay::Render()!")
           else:
               raise SystemExit("Render() callback pattern not found in gpu_hw_opengl.cpp")
+
+          # Sync SwanStation draw dimensions to the REAL LibretroDroid FBO attachment size
+          # so switching 1x-6x or PS1 video modes (BIOS/FMV/gameplay) never clips to a corner.
+          fbo_marker = "glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0"
+          old_draw = (
+              "  glEnable(GL_SCISSOR_TEST);\n"
+              "  glScissor(0, 0, display_width, display_height);\n"
+              "  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);\n"
+              "  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);\n"
+              "  glClear(GL_COLOR_BUFFER_BIT);\n"
+              "  glDisable(GL_SCISSOR_TEST);\n\n"
+              "  {\n"
+              "    const auto [left, top, width, height] = CalculateDrawRect(display_width, display_height, 0, false);"
+          )
+          new_draw = (
+              "  uint32_t out_width = display_width;\n"
+              "  uint32_t out_height = display_height;\n"
+              "  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);\n"
+              "  if (fbo != 0 && (GLAD_GL_ES_VERSION_3_1 || GLAD_GL_VERSION_3_0))\n"
+              "  {\n"
+              "    GLint att_type = 0, att_name = 0;\n"
+              "    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &att_type);\n"
+              "    if (att_type == GL_TEXTURE)\n"
+              "    {\n"
+              "      glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &att_name);\n"
+              "      if (att_name != 0)\n"
+              "      {\n"
+              "        GLint prev_tex = 0, fbo_w = 0, fbo_h = 0;\n"
+              "        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);\n"
+              "        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(att_name));\n"
+              "        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &fbo_w);\n"
+              "        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &fbo_h);\n"
+              "        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));\n"
+              "        if (fbo_w > 0 && fbo_h > 0)\n"
+              "        {\n"
+              "          out_width = static_cast<uint32_t>(fbo_w);\n"
+              "          out_height = static_cast<uint32_t>(fbo_h);\n"
+              "        }\n"
+              "      }\n"
+              "    }\n"
+              "  }\n\n"
+              "  glEnable(GL_SCISSOR_TEST);\n"
+              "  glScissor(0, 0, out_width, out_height);\n"
+              "  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);\n"
+              "  glClear(GL_COLOR_BUFFER_BIT);\n"
+              "  glDisable(GL_SCISSOR_TEST);\n\n"
+              "  {\n"
+              "    const auto [left, top, width, height] = CalculateDrawRect(out_width, out_height, 0, false);"
+          )
+          if fbo_marker in s_gl:
+              print("Already patched FBO size sync in gpu_hw_opengl.cpp")
+          elif old_draw in s_gl:
+              s_gl = s_gl.replace(old_draw, new_draw, 1)
+              s_gl = s_gl.replace(
+                  "g_retro_video_refresh_callback(RETRO_HW_FRAME_BUFFER_VALID, display_width, display_height, 0);",
+                  "g_retro_video_refresh_callback(RETRO_HW_FRAME_BUFFER_VALID, out_width, out_height, 0);",
+                  1,
+              )
+              open(p_gl, "w", encoding="utf-8").write(s_gl)
+              print("Patched FBO size sync in LibretroOpenGLHostDisplay::Render()!")
+          else:
+              raise SystemExit("Render() draw block pattern not found in gpu_hw_opengl.cpp")
           PYEOF
               CMAKE_BIN="$ANDROID_HOME/cmake/3.31.6/bin/cmake"
               NINJA_BIN="$ANDROID_HOME/cmake/3.31.6/bin/ninja"

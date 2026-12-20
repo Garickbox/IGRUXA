@@ -28,21 +28,12 @@ object RetroHostConfig {
         )
         ConsoleSystem.PS1 -> {
             val core = Ps1AutoTune.effectiveCore(context, romId)
-            val level = Ps1AutoTune.effectiveQualityLevel(context, romId, tvStreaming)
             val useHle = Ps1BiosManager.isPreferHle(context) || !Ps1BiosManager.hasValidBios(context)
             if (core == Ps1CoreChoice.SWANSTATION) {
-                val renderer = Ps1AutoTune.effectiveSwanRenderer(context, romId)
-                val isSoftware = renderer == "Software"
-                val scale = Ps1AutoTune.swanResolutionScale(context, renderer, level).toString()
-                val pgxp = if (!isSoftware && level >= 3) "true" else "false"
-                val pgxpUltra = if (!isSoftware && level >= 4) "true" else "false"
-                val texFilter = when {
-                    isSoftware -> "Nearest"
-                    level >= 3 -> if (warmupSafeFilter) "BilinearBinAlpha" else "JINC2BinAlpha"
-                    level >= 2 -> "BilinearBinAlpha"
-                    else -> "Nearest"
-                }
-                val msaa = if (!isSoftware && level >= 4 && !tvStreaming && com.garickbox.igruxa2.DeviceTier.coreCount() >= 8 && !com.garickbox.igruxa2.DeviceTier.isLowEnd(context)) "2" else "1"
+                val eff = Ps1AutoTune.resolveSwan(context, romId, tvStreaming, warmupSafeFilter)
+                val isSoftware = eff.renderer == "Software"
+                val pgxpOn = if (!isSoftware && eff.pgxp != "off") "true" else "false"
+                val pgxpUltra = if (!isSoftware && eff.pgxp == "ultra") "true" else "false"
                 val useThread = if (isSoftware) "true" else "false"
                 arrayOf(
                     Variable("swanstation_BIOS_PatchFastBoot", "true"),
@@ -52,39 +43,32 @@ object RetroHostConfig {
                     Variable("swanstation_CPU_FastmemMode", "LUT"),
                     Variable("swanstation_CDROM_ReadThread", "true"),
                     Variable("swanstation_CDROM_ReadaheadSectors", "8"),
-                    Variable("swanstation_GPU_Renderer", renderer),
+                    Variable("swanstation_GPU_Renderer", eff.renderer),
                     Variable("swanstation_GPU_ShaderPrecompile", "Lazy"),
-                    Variable("swanstation_GPU_ResolutionScale", scale),
+                    Variable("swanstation_GPU_ResolutionScale", eff.scale.toString()),
                     Variable("swanstation_GPU_UseThread", useThread),
-                    Variable("swanstation_GPU_TrueColor", if (level >= 2) "true" else "false"),
+                    Variable("swanstation_GPU_TrueColor", if (eff.trueColor) "true" else "false"),
                     Variable("swanstation_GPU_ScaledDithering", "true"),
                     Variable("swanstation_GPU_DisableInterlacing", "true"),
-                    Variable("swanstation_GPU_ChromaSmoothing24Bit", if (level >= 2) "true" else "false"),
-                    Variable("swanstation_GPU_TextureFilter", texFilter),
-                    Variable("swanstation_GPU_MSAA", msaa),
-                    Variable("swanstation_GPU_PGXPEnable", pgxp),
-                    Variable("swanstation_GPU_PGXPCulling", pgxp),
-                    Variable("swanstation_GPU_PGXPTextureCorrection", pgxp),
+                    Variable("swanstation_GPU_ChromaSmoothing24Bit", if (eff.chroma) "true" else "false"),
+                    Variable("swanstation_GPU_TextureFilter", eff.texFilter),
+                    Variable("swanstation_GPU_MSAA", eff.msaa),
+                    Variable("swanstation_GPU_WidescreenHack", if (eff.widescreen) "true" else "false"),
+                    Variable("swanstation_GPU_PGXPEnable", pgxpOn),
+                    Variable("swanstation_GPU_PGXPCulling", pgxpOn),
+                    Variable("swanstation_GPU_PGXPTextureCorrection", pgxpOn),
                     Variable("swanstation_GPU_PGXPColorCorrection", pgxpUltra),
                     Variable("swanstation_GPU_PGXPPreserveProjFP", pgxpUltra),
-                    Variable("swanstation_Display_CropMode", "Borders"),
+                    Variable("swanstation_Display_CropMode", eff.cropMode),
                 )
             } else {
-                // Full verified PCSX-ReARMed options (libretro/pcsx_rearmed):
-                // NEON 2x + no_main, multi-threaded DRC/GPU/SPU, psxclock,
-                // smart frameskip_type=auto, SPU cubic + reverb, interlace_v2.
-                val skipType = if (level <= 0) "auto" else "disabled"
-                val neonEnh = if (level >= 2) "enabled" else "disabled"
-                val neonNoMain = if (level == 2) "enabled" else "disabled"
+                val eff = Ps1AutoTune.resolvePcsx(context, romId, tvStreaming)
+                val neonEnh = if (eff.enh == "1x") "disabled" else "enabled"
+                val neonNoMain = if (eff.enh == "2x_fast") "enabled" else "disabled"
+                val level = Ps1AutoTune.effectiveQualityLevel(context, romId, tvStreaming)
                 val gpuThread = if (level >= 2) "enabled" else "auto"
                 val drcThread = if (level >= 1) "enabled" else "auto"
                 val spuThread = if (level >= 2) "enabled" else "disabled"
-                val dither = if (level <= 0 || level >= 4) "disabled" else "enabled"
-                val psxClock = when {
-                    level >= 4 -> "100"
-                    level == 3 -> "85"
-                    else -> "auto"
-                }
                 val spuInterp = if (level >= 3) "cubic" else "gaussian"
                 val spuReverb = if (level >= 3) "enabled" else "disabled"
                 arrayOf(
@@ -93,13 +77,13 @@ object RetroHostConfig {
                     Variable("pcsx_rearmed_drc_thread", drcThread),
                     Variable("pcsx_rearmed_gpu_thread_rendering", gpuThread),
                     Variable("pcsx_rearmed_spu_thread", spuThread),
-                    Variable("pcsx_rearmed_frameskip_type", skipType),
+                    Variable("pcsx_rearmed_frameskip_type", eff.skip),
                     Variable("pcsx_rearmed_frameskip_threshold", "33"),
                     Variable("pcsx_rearmed_neon_enhancement_enable", neonEnh),
                     Variable("pcsx_rearmed_neon_enhancement_no_main", neonNoMain),
                     Variable("pcsx_rearmed_neon_interlace_enable_v2", "auto"),
-                    Variable("pcsx_rearmed_dithering", dither),
-                    Variable("pcsx_rearmed_psxclock", psxClock),
+                    Variable("pcsx_rearmed_dithering", eff.dither),
+                    Variable("pcsx_rearmed_psxclock", eff.clock),
                     Variable("pcsx_rearmed_spu_interpolation", spuInterp),
                     Variable("pcsx_rearmed_spu_reverb", spuReverb),
                 )

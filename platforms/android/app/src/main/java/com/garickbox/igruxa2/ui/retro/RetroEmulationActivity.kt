@@ -73,6 +73,12 @@ class RetroEmulationActivity : ComponentActivity() {
     private var swanWatchdogStarted = false
     private var swanBlackHits = 0
     private var swanCheckDone = false
+    private var menuPaused = false
+    private var lastMeasuredFps = 0f
+    private val previewPulseHandler = Handler(Looper.getMainLooper())
+    private val endPulseRunnable = Runnable {
+        if (menuPaused && !exiting) retroView?.frameSpeed = 0
+    }
 
     private val audioPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchMediaProjectionPrompt()
@@ -174,6 +180,9 @@ class RetroEmulationActivity : ComponentActivity() {
             showPs1CoreSwitch = activeRom.system == ConsoleSystem.PS1 && Ps1CoreChoice.entries.count { it.available(this) } > 1,
             showPs1AutoTune = activeRom.system == ConsoleSystem.PS1,
             onAction = { handleMenuAction(it) },
+            onVisibilityChanged = { open -> setMenuPaused(open) },
+            onDropdownSelected = { key, value -> handleDropdownSelected(key, value) },
+            optionsProvider = { key -> buildDropdownOptions(key) },
         ).also { quickMenu = it }
         refreshMenuLabels()
 
@@ -276,7 +285,7 @@ class RetroEmulationActivity : ComponentActivity() {
                         renderedFrames++
                         if (activeRom.system == ConsoleSystem.PS1 && !exiting) {
                             val now = android.os.SystemClock.elapsedRealtime()
-                            val pausedOrTurbo = ffActive || quickMenu?.visibility == View.VISIBLE || tvQrOverlay?.visibility == View.VISIBLE
+                            val pausedOrTurbo = menuPaused || ffActive || quickMenu?.visibility == View.VISIBLE || tvQrOverlay?.visibility == View.VISIBLE
                             if (now < windowStartMs || pausedOrTurbo) {
                                 // Skip warm-up (logos/loading), pause menu, QR overlay, and Turbo mode.
                                 if (pausedOrTurbo && now >= windowStartMs) {
@@ -288,20 +297,27 @@ class RetroEmulationActivity : ComponentActivity() {
                                 val elapsed = now - windowStartMs
                                 if (elapsed >= Ps1AutoTune.WINDOW_MS) {
                                     val fps = windowFrames * 1000f / elapsed.toFloat()
+                                    lastMeasuredFps = fps
                                     windowFrames = 0
                                     windowStartMs = now
                                     val casting = tvStreamer?.isRunning == true
+                                    runOnUiThread { quickMenu?.updateFps(fps) }
                                     when (val step = Ps1AutoTune.evaluateWindow(this@RetroEmulationActivity, activeRom.id, fps, casting, now)) {
-                                    is Ps1AutoTune.StepDecision.None -> Unit
-                                    is Ps1AutoTune.StepDecision.UpdateLive -> {
-                                        runOnUiThread {
-                                            rv.updateVariables(*RetroHostConfig.coreVariables(this@RetroEmulationActivity, activeRom.system, activeRom.id, casting))
-                                            RetroDisplayController.applyShaderLive(rv, step.shader)
-                                            refreshMenuLabels()
-                                            Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_SHORT).show()
+                                        is Ps1AutoTune.StepDecision.None -> Unit
+                                        is Ps1AutoTune.StepDecision.UpdateLive -> {
+                                            runOnUiThread {
+                                                rv.updateVariables(*RetroHostConfig.coreVariables(this@RetroEmulationActivity, activeRom.system, activeRom.id, casting))
+                                                RetroDisplayController.applyShaderLive(rv, step.shader)
+                                                refreshMenuLabels()
+                                                Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        is Ps1AutoTune.StepDecision.Warning -> {
+                                            runOnUiThread {
+                                                Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_LONG).show()
+                                            }
                                         }
                                     }
-                                }
                                 }
                             }
                         }
@@ -372,10 +388,10 @@ class RetroEmulationActivity : ComponentActivity() {
                 Toast.makeText(this, "Режим: ${next.label}", Toast.LENGTH_SHORT).show()
             }
             RetroQuickMenu.Action.TURBO -> {
-                ffActive = !ffActive; rv.frameSpeed = if (ffActive) 2 else 1; refreshMenuLabels()
+                ffActive = !ffActive; if (!menuPaused) rv.frameSpeed = if (ffActive) 2 else 1; refreshMenuLabels()
             }
             RetroQuickMenu.Action.MUTE -> {
-                muted = !muted; rv.audioEnabled = !muted; refreshMenuLabels()
+                muted = !muted; if (!menuPaused) rv.audioEnabled = !muted; refreshMenuLabels()
             }
             RetroQuickMenu.Action.EDIT_LAYOUT -> touchBridge?.enterEditMode()
             RetroQuickMenu.Action.AUTO_HIDE_PAD -> {
@@ -512,23 +528,246 @@ class RetroEmulationActivity : ComponentActivity() {
         tvQrOverlay?.update(s?.pairingUri, tvStatusLabel, tvAudioStatus)
     }
 
+    private fun setMenuPaused(paused: Boolean) {
+        menuPaused = paused
+        val rv = retroView ?: return
+        previewPulseHandler.removeCallbacks(endPulseRunnable)
+        if (paused) {
+            rv.audioEnabled = false
+            rv.frameSpeed = 0
+            quickMenu?.updateFps(lastMeasuredFps)
+            refreshMenuLabels()
+        } else if (!exiting) {
+            rv.frameSpeed = if (ffActive) 2 else 1
+            rv.audioEnabled = !muted
+        }
+    }
+
+    private fun pulsePreviewFrames(durationMs: Long = 140L) {
+        val rv = retroView ?: return
+        if (!menuPaused || exiting) return
+        previewPulseHandler.removeCallbacks(endPulseRunnable)
+        rv.frameSpeed = 1
+        previewPulseHandler.postDelayed(endPulseRunnable, durationMs)
+    }
+
+    private fun buildDropdownOptions(key: String): Pair<String?, List<Pair<String?, String>>> {
+        val active = rom ?: return null to emptyList()
+        val isPs1 = active.system == ConsoleSystem.PS1
+        val casting = tvStreamer?.isRunning == true
+        return when (key) {
+            "autoMode" -> {
+                val cur = Ps1AutoTune.getAutoMode(this, active.id)
+                cur to listOf(
+                    Ps1AutoTune.MODE_BALANCED to "Авто · Баланс (растёт до предела)",
+                    Ps1AutoTune.MODE_COMPACT to "Авто · Компакт + макс. фильтры",
+                    Ps1AutoTune.MODE_HD to "Авто · Чистое HD / 2K",
+                )
+            }
+            "core" -> {
+                val cur = Ps1AutoTune.effectiveCore(this, active.id).id
+                cur to Ps1CoreChoice.entries.filter { it.available(this) }.map { it.id to it.label }
+            }
+            "aspect" -> {
+                val cur = RetroDisplayController.getAspect(this).id
+                cur to RetroAspectMode.entries.map { it.id to it.label }
+            }
+            "preset" -> {
+                val cur = RetroDisplayController.getPreset(this).id
+                cur to EnginePreset.entries.map { it.id to it.label }
+            }
+            Ps1AutoTune.PIN_SHADER -> {
+                val cur = if (isPs1) Ps1AutoTune.getPin(this, active.id, key) else RetroDisplayController.getShader(this).id
+                val items = buildList {
+                    if (isPs1) add(null to "Авто")
+                    RetroShaderMode.entries.forEach { add(it.id to it.label) }
+                }
+                cur to items
+            }
+            Ps1AutoTune.PIN_RES_SCALE -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(
+                    null to "Авто",
+                    "1" to "1× (240p оригинал)",
+                    "2" to "2× (480p баланс)",
+                    "3" to "3× (720p HD)",
+                    "4" to "4× (960–1080p)",
+                    "5" to "5× (1200p)",
+                    "6" to "6× (2K+ флагман)",
+                )
+            }
+            Ps1AutoTune.PIN_TEX_FILTER -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(
+                    null to "Авто",
+                    "Nearest" to "Nearest (чётки пиксели)",
+                    "Bilinear" to "Bilinear (мягко)",
+                    "BilinearBinAlpha" to "BilinearBinAlpha (быстрый топ)",
+                    "JINC2" to "JINC2 (тяжёлый)",
+                    "JINC2BinAlpha" to "JINC2BinAlpha (тяжёлый топ)",
+                    "xBR" to "xBR (сглаживание краёв)",
+                    "xBRBinAlpha" to "xBRBinAlpha",
+                )
+            }
+            Ps1AutoTune.PIN_PGXP -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(
+                    null to "Авто",
+                    "off" to "Выкл",
+                    "std" to "Стандарт (без дрожания)",
+                    "ultra" to "Ультра (+Color +ProjFP)",
+                )
+            }
+            Ps1AutoTune.PIN_MSAA -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "1" to "Выкл", "2" to "2× MSAA", "4" to "4× MSAA")
+            }
+            Ps1AutoTune.PIN_TRUE_COLOR -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "true" to "TrueColor (24-bit)", "false" to "16-bit (оригинал)")
+            }
+            Ps1AutoTune.PIN_CHROMA -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "true" to "Вкл (FMV глаже)", "false" to "Выкл")
+            }
+            Ps1AutoTune.PIN_WIDESCREEN -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "true" to "Вкл (16:9 в 3D)", "false" to "Выкл")
+            }
+            Ps1AutoTune.PIN_CROP_MODE -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "OnlyOverscan" to "OnlyOverscan", "None" to "None (без обрезки)", "Borders" to "Borders (с полями)")
+            }
+            Ps1AutoTune.PIN_PCSX_ENH -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "1x" to "1× (240p)", "2x_fast" to "2× NEON лёгкий", "2x_full" to "2× NEON полный")
+            }
+            Ps1AutoTune.PIN_PCSX_SKIP -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "disabled" to "Выкл", "auto" to "Auto (по FPS)")
+            }
+            Ps1AutoTune.PIN_PCSX_DITHER -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "enabled" to "Вкл", "disabled" to "Выкл")
+            }
+            Ps1AutoTune.PIN_PCSX_CLOCK -> {
+                val cur = Ps1AutoTune.getPin(this, active.id, key)
+                cur to listOf(null to "Авто", "auto" to "Auto", "85" to "85%", "100" to "100%")
+            }
+            else -> null to emptyList()
+        }
+    }
+
+    private fun handleDropdownSelected(key: String, value: String?) {
+        val rv = retroView ?: return
+        val active = rom ?: return
+        val isPs1 = active.system == ConsoleSystem.PS1
+        val casting = tvStreamer?.isRunning == true
+        when (key) {
+            "autoMode" -> if (isPs1 && value != null) {
+                Ps1AutoTune.setAutoMode(this, active.id, value)
+                rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, casting))
+                RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, active.id, casting))
+                pulsePreviewFrames(220L)
+            }
+            "resetPins" -> if (isPs1) {
+                Ps1AutoTune.clearAllOverrides(this, active.id)
+                rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, casting))
+                RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, active.id, casting))
+                pulsePreviewFrames(220L)
+                Toast.makeText(this, "Все настройки возвращены в Авто", Toast.LENGTH_SHORT).show()
+            }
+            "core" -> if (isPs1 && value != null) {
+                val next = Ps1CoreChoice.fromId(value)
+                if (next != Ps1AutoTune.effectiveCore(this, active.id)) {
+                    Ps1AutoTune.switchCore(this, active.id, next)
+                    Toast.makeText(this, "Запуск ${next.label}...", Toast.LENGTH_SHORT).show()
+                    quickMenu?.hide()
+                    saveSram(); recreate()
+                    return
+                }
+            }
+            "aspect" -> if (value != null) {
+                val mode = RetroAspectMode.fromId(value)
+                RetroDisplayController.setAspect(this, mode)
+                rootView?.let { RetroDisplayController.applyAspectLayout(rv, it.width, it.height, mode, force = true) }
+                pulsePreviewFrames(100L)
+            }
+            "preset" -> if (value != null) {
+                val preset = EnginePreset.fromId(value)
+                RetroDisplayController.applyPresetToRetro(this, preset)
+                RetroDisplayController.applyShaderLive(rv, RetroDisplayController.getShader(this))
+                rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, casting))
+                pulsePreviewFrames(160L)
+            }
+            Ps1AutoTune.PIN_SHADER -> {
+                if (isPs1) {
+                    Ps1AutoTune.setOverride(this, active.id, Ps1AutoTune.PIN_SHADER, value)
+                    RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, active.id, casting))
+                } else if (value != null) {
+                    val sh = RetroShaderMode.fromId(value)
+                    RetroDisplayController.setShader(this, sh)
+                    RetroDisplayController.applyShaderLive(rv, sh)
+                }
+                pulsePreviewFrames(120L)
+            }
+            else -> if (isPs1) {
+                Ps1AutoTune.setOverride(this, active.id, key, value)
+                rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, casting))
+                rootView?.let { RetroDisplayController.applyAspectLayout(rv, it.width, it.height, RetroDisplayController.getAspect(this), force = true) }
+                pulsePreviewFrames(240L)
+            }
+        }
+        refreshMenuLabels()
+    }
+
     private fun refreshMenuLabels() {
         val activeId = rom?.id
         val isPs1 = rom?.system == ConsoleSystem.PS1
-        val coreLabel = if (isPs1) Ps1AutoTune.effectiveCore(this, activeId).label else ""
-        val autoLabel = if (isPs1) Ps1AutoTune.shortLabel(this, activeId) else "Авто"
+        val casting = tvStreamer?.isRunning == true
+        val core = if (isPs1) Ps1AutoTune.effectiveCore(this, activeId) else Ps1CoreChoice.PCSX_REARMED
+        val isSwan = isPs1 && core == Ps1CoreChoice.SWANSTATION
+        val rec = if (isPs1 && !activeId.isNullOrBlank()) Ps1AutoTune.load(this, activeId) else null
+        val pins = rec?.pins?.keys ?: emptySet()
+        val swan = if (isSwan) Ps1AutoTune.resolveSwan(this, activeId, casting) else null
+        val pcsx = if (isPs1 && !isSwan) Ps1AutoTune.resolvePcsx(this, activeId, casting) else null
+        val pgxpTxt = when (swan?.pgxp) {
+            "ultra" -> "Ультра"
+            "std" -> "Стандарт"
+            else -> "Выкл"
+        }
+        val enhTxt = when (pcsx?.enh) {
+            "2x_full" -> "2× полный"
+            "2x_fast" -> "2× лёгкий"
+            else -> "1×"
+        }
         quickMenu?.updateState(
-            shader = (if (isPs1) Ps1AutoTune.effectiveShader(this, activeId, tvStreamer?.isRunning == true) else RetroDisplayController.getShader(this)).label,
+            shader = (if (isPs1) Ps1AutoTune.effectiveShader(this, activeId, casting) else RetroDisplayController.getShader(this)).label,
             aspect = RetroDisplayController.getAspect(this).label,
             preset = (if (isPs1) Ps1AutoTune.effectivePreset(this, activeId) else RetroDisplayController.getPreset(this)).shortLabel,
             turbo = ffActive,
             muted = muted,
-            core = coreLabel,
+            core = if (isPs1) core.label else "",
             autoHide = RetroPlayerRouter.isAutoHideEnabled(this),
             players = RetroPlayerRouter.playersLabel(),
-            tvStreaming = tvStreamer?.isRunning == true,
+            tvStreaming = casting,
             tvStatus = tvStatusLabel,
-            autoTune = autoLabel,
+            autoTune = if (isPs1) Ps1AutoTune.shortLabel(this, activeId) else "Авто",
+            isSwan = isSwan,
+            autoMode = if (isPs1) Ps1AutoTune.autoModeLabel(Ps1AutoTune.getAutoMode(this, activeId)) else "Авто",
+            res = if (swan != null) (if (swan.renderer == "Software") "1× SW" else "${swan.scale}×") else "Авто",
+            filter = swan?.texFilter ?: "Авто",
+            pgxp = pgxpTxt,
+            msaa = if (swan?.msaa == "1" || swan == null) "Выкл" else "${swan.msaa}×",
+            trueColor = if (swan?.trueColor == true) "24-bit" else "16-bit",
+            chroma = if (swan?.chroma == true) "Вкл" else "Выкл",
+            wide = if (swan?.widescreen == true) "Вкл" else "Выкл",
+            crop = swan?.cropMode ?: "Авто",
+            pcsxEnh = enhTxt,
+            pcsxSkip = if (pcsx?.skip == "auto") "Auto" else "Выкл",
+            pcsxDither = if (pcsx?.dither == "enabled") "Вкл" else "Выкл",
+            pcsxClock = pcsx?.clock ?: "Auto",
+            pins = pins,
         )
     }
 
@@ -592,7 +831,8 @@ class RetroEmulationActivity : ComponentActivity() {
                                     Ps1AutoTune.markSwanOpenGlOk(this, activeRom.id)
                                     val casting = tvStreamer?.isRunning == true
                                     rv.updateVariables(*RetroHostConfig.coreVariables(this, activeRom.system, activeRom.id, casting, warmupSafeFilter = false))
-                                    LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: кадр ОК (maxLuma=$maxLuma, frames=$renderedFrames → HD/PGXP/JINC2 активен)")
+                                    val eff = Ps1AutoTune.resolveSwan(this, activeRom.id, casting)
+                                    LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: кадр ОК (maxLuma=$maxLuma, frames=$renderedFrames, ${eff.scale}× ${eff.texFilter}, ${eff.shader.label})")
                                 } else {
                                     swanBlackHits++
                                     LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: чёрный кадр #$swanBlackHits/3 (maxLuma=$maxLuma, frames=$renderedFrames)")
@@ -624,6 +864,7 @@ class RetroEmulationActivity : ComponentActivity() {
 
     override fun onDestroy() {
         swanCheckHandler.removeCallbacksAndMessages(null)
+        previewPulseHandler.removeCallbacksAndMessages(null)
         runCatching { tvStreamer?.stop() }; tvStreamer = null
         RetroCaptureService.stop(this)
         if (!exiting && !isChangingConfigurations) saveSram()

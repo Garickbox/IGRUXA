@@ -117,9 +117,9 @@ object RetroDisplayController {
     private var lastH = -1
     private var lastMode: RetroAspectMode? = null
 
-    fun applyAspectLayout(rv: GLRetroView, containerW: Int, containerH: Int, mode: RetroAspectMode) {
+    fun applyAspectLayout(rv: GLRetroView, containerW: Int, containerH: Int, mode: RetroAspectMode, force: Boolean = false) {
         val id = System.identityHashCode(rv)
-        if (id == lastRvId && containerW == lastW && containerH == lastH && mode == lastMode) return
+        if (!force && id == lastRvId && containerW == lastW && containerH == lastH && mode == lastMode) return
         lastRvId = id; lastW = containerW; lastH = containerH; lastMode = mode
         val ratio = mode.ratio
         if (containerW <= 0 || containerH <= 0) {
@@ -164,6 +164,8 @@ object RetroDisplayController {
                 rv.scaleY = 1f
             }
         }
+        rv.pivotX = (if (lp.width > 0) lp.width else containerW) * 0.5f
+        rv.pivotY = (if (lp.height > 0) lp.height else containerH) * 0.5f
         rv.viewport = RectF(0f, 0f, 1f, 1f)
         rv.requestLayout()
     }
