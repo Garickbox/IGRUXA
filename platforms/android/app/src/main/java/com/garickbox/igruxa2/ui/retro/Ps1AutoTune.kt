@@ -9,34 +9,39 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Live PS1 Auto-Tune v3 (donor zero-restart contract):
- * - Always runs inside ONE core (PCSX-ReARMed) with zero mid-game `recreate()`.
- * - Auto-migrates stale Auto-Tune records that picked SwanStation (black HW GLES
- *   frames on LibretroDroid 0.13.2 / Adreno 619).
- * - Walks a 5-step beauty ladder (0..4) using real verified PCSX-ReARMed levers
- *   (NEON 2x + no_main, multi-thread DRC/GPU/SPU, psxclock, dithering, SPU cubic
- *   + reverb) paired with LibretroDroid shaders (Sharp -> CUT -> CUT2 -> CUT3).
- * - Separate TV profile keeps NEON 2x on CPU while capping fragment shader at CUT
- *   to preserve GPU headroom for the TV stream encoder.
- * - Mirrors every per-game record into `<romsDir>/system/config/ps1_autotune.json`.
+ * Live PS1 Auto-Tune v4 (donor observation contract, zero restarts):
+ * - Runs strictly inside ONE core (PCSX-ReARMed) with zero `recreate()`.
+ * - Auto-detects PAL (50 Hz) vs NTSC (60 Hz) from observed frame rate so
+ *   49 fps on PAL titles is treated as ~98% full speed, never as lag.
+ * - Uses donor-style warm-up (20s), 10s usable windows (skips menu/turbo),
+ *   and MEDIAN verdicts over a 2-minute downgrade observation window (6 bad
+ *   windows) so loading screens and cutscenes never crush image quality.
+ * - Protects non-low-end 6+/8-core phones with a NEON 2x beauty floor unless
+ *   severe lag (< 70% of target) persists.
+ * - Auto-heals records written by older versions (`tuningVersion < 4`).
+ * - Mirrors per-game state into `<romsDir>/system/config/ps1_autotune.json`.
  */
 object Ps1AutoTune {
     private const val PREFS = "igruxa_ps1_autotune"
     private const val KEY_PREFIX = "game_"
     private const val CONFIG_FILE = "ps1_autotune.json"
+    private const val TUNING_VERSION = 4
 
-    // 0 = save FPS: frameskip=auto, no NEON 2x, Sharp
-    // 1 = clean 1x: frameskip=off, dither=on, SPU gaussian, Sharp
-    // 2 = light HD: NEON 2x (no_main), multi-thread, CUT
-    // 3 = full HD:  NEON 2x (full), multi-thread, psxclock=85, SPU cubic+reverb, CUT2
-    // 4 = ultra HD: NEON 2x (full), multi-thread, psxclock=100, dither=off, SPU cubic+reverb, CUT3
     const val MIN_LEVEL = 0
     const val MAX_LEVEL = 4
     const val MAX_TV_LEVEL = 2
-    private const val OVERHEAT_CPU_C = 72f
-    private const val OVERHEAT_BAT_C = 42f
+
+    // Donor-style patience timings
+    const val WARMUP_MS = 20_000L
+    const val WINDOW_MS = 10_000L
+    private const val DOWNGRADE_COOLDOWN_MS = 120_000L // At least 2 minutes before lowering quality
+    private const val DOWNGRADE_BAD_WINDOWS = 6        // 6 x 10s = 60s sustained bad median
+    private const val UPGRADE_GOOD_WINDOWS = 3         // 3 x 10s = 30s steady cool headroom
+    private const val OVERHEAT_CPU_C = 74f
+    private const val OVERHEAT_BAT_C = 43f
 
     data class Record(
+        val tuningVersion: Int,
         val enabled: Boolean,
         val manualDisabled: Boolean,
         val tierLabel: String,
@@ -47,12 +52,15 @@ object Ps1AutoTune {
         val qualityLevel: Int,
         val maxSafeLevel: Int,
         val tvMaxLevel: Int,
+        val targetFps: Int, // 0 = auto-detect, 50 = PAL, 60 = NTSC
         val swanRenderer: String,
         val swanFailed: Boolean,
         val goodStreak: Int,
+        val badStreak: Int,
         val changes: List<String>,
     ) {
         fun toJson(): JSONObject = JSONObject()
+            .put("tuningVersion", tuningVersion)
             .put("enabled", enabled)
             .put("manualDisabled", manualDisabled)
             .put("tierLabel", tierLabel)
@@ -63,9 +71,11 @@ object Ps1AutoTune {
             .put("qualityLevel", qualityLevel)
             .put("maxSafeLevel", maxSafeLevel)
             .put("tvMaxLevel", tvMaxLevel)
+            .put("targetFps", targetFps)
             .put("swanRenderer", swanRenderer)
             .put("swanFailed", swanFailed)
             .put("goodStreak", goodStreak)
+            .put("badStreak", badStreak)
             .put("changes", JSONArray(changes))
 
         companion object {
@@ -76,6 +86,7 @@ object Ps1AutoTune {
                 }.filter { it.isNotBlank() }
                 val lvl = o.optInt("qualityLevel", 3).coerceIn(MIN_LEVEL, MAX_LEVEL)
                 return Record(
+                    tuningVersion = o.optInt("tuningVersion", 1),
                     enabled = o.optBoolean("enabled", true),
                     manualDisabled = o.optBoolean("manualDisabled", false),
                     tierLabel = o.optString("tierLabel", ""),
@@ -86,9 +97,11 @@ object Ps1AutoTune {
                     qualityLevel = lvl,
                     maxSafeLevel = o.optInt("maxSafeLevel", MAX_LEVEL).coerceIn(MIN_LEVEL, MAX_LEVEL),
                     tvMaxLevel = o.optInt("tvMaxLevel", MAX_TV_LEVEL).coerceIn(MIN_LEVEL, MAX_TV_LEVEL),
+                    targetFps = o.optInt("targetFps", 0),
                     swanRenderer = o.optString("swanRenderer", "Software").ifBlank { "Software" },
                     swanFailed = o.optBoolean("swanFailed", false),
                     goodStreak = o.optInt("goodStreak", 0),
+                    badStreak = o.optInt("badStreak", 0),
                     changes = list,
                 )
             }
@@ -98,6 +111,15 @@ object Ps1AutoTune {
     sealed class StepDecision {
         data object None : StepDecision()
         data class UpdateLive(val message: String, val level: Int, val shader: RetroShaderMode) : StepDecision()
+    }
+
+    // Per-session in-memory rolling FPS samples for median verdicts (like donor AutoTuneSampler)
+    private val sessionSamples = mutableMapOf<String, MutableList<Float>>()
+    private val sessionLastChangeMs = mutableMapOf<String, Long>()
+
+    fun beginSession(romId: String, nowMs: Long) {
+        sessionSamples[romId] = mutableListOf()
+        sessionLastChangeMs[romId] = nowMs
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -138,7 +160,7 @@ object Ps1AutoTune {
         else -> EnginePreset.GRAPHICS
     }
 
-    private fun changesFor(level: Int, biosOk: Boolean): List<String> = when {
+    private fun changesFor(level: Int, biosOk: Boolean, targetFps: Int): List<String> = when {
         level <= 0 -> listOf("PCSX-ReARMed", "frameskip → auto", "NEON 2× → выкл", "шейдер → Sharp")
         level == 1 -> listOf("PCSX-ReARMed", "frameskip → выкл", "dither → вкл", "шейдер → Sharp")
         level == 2 -> listOf("PCSX-ReARMed", "NEON 2× (no_main)", "потоки → вкл", "шейдер → CUT")
@@ -150,49 +172,67 @@ object Ps1AutoTune {
             add("dither → выкл")
             add("SPU cubic+reverb")
             add("шейдер → CUT3")
+            if (targetFps == 50) add("PAL 50Hz") else if (targetFps == 60) add("NTSC 60Hz")
             if (biosOk) add("BIOS: MD5/OK") else add("BIOS: HLE")
         }
+    }
+
+    private fun median(values: List<Float>): Float {
+        if (values.isEmpty()) return 0f
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) * 0.5f
+    }
+
+    private fun startLevelForDevice(context: Context): Pair<Int, String> {
+        val lowEnd = DeviceTier.isLowEnd(context)
+        val cores = DeviceTier.coreCount()
+        val soc = DeviceTier.socModel()
+        val level = when {
+            lowEnd -> 1
+            cores >= 8 -> 3
+            cores >= 6 -> 2
+            else -> 1
+        }
+        val label = when {
+            lowEnd -> "Эконом ($cores ядер · $soc)"
+            level >= 3 -> "Ультра HD ($cores ядер · $soc)"
+            level == 2 -> "HD ($cores ядер · $soc)"
+            else -> "Баланс ($cores ядер · $soc)"
+        }
+        return level to label
     }
 
     fun ensureApplied(context: Context, romId: String): Record {
         val biosOk = Ps1BiosManager.hasValidBios(context) && !Ps1BiosManager.isPreferHle(context)
         load(context, romId)?.let { existing ->
-            // Auto-migrate stale Auto-Tune records away from SwanStation (black HW GLES screen).
-            if (existing.enabled && !existing.manualDisabled && existing.appliedCore != Ps1CoreChoice.PCSX_REARMED.id) {
-                val migratedLevel = existing.qualityLevel.coerceIn(3, MAX_LEVEL)
-                val fixed = existing.copy(
+            // Heal poisoned records from older versions (e.g. PAL 49 fps wrongly degraded to 0/0).
+            if (existing.enabled && !existing.manualDisabled && (existing.tuningVersion < TUNING_VERSION || existing.appliedCore != Ps1CoreChoice.PCSX_REARMED.id)) {
+                val (healedLevel, tierLabel) = startLevelForDevice(context)
+                val healed = existing.copy(
+                    tuningVersion = TUNING_VERSION,
+                    tierLabel = tierLabel,
                     appliedCore = Ps1CoreChoice.PCSX_REARMED.id,
-                    appliedPreset = presetForLevel(migratedLevel).id,
-                    qualityLevel = migratedLevel,
+                    appliedPreset = presetForLevel(healedLevel).id,
+                    qualityLevel = healedLevel,
                     maxSafeLevel = MAX_LEVEL,
                     tvMaxLevel = MAX_TV_LEVEL,
+                    targetFps = 0,
                     swanRenderer = "Software",
                     goodStreak = 0,
-                    changes = changesFor(migratedLevel, biosOk),
+                    badStreak = 0,
+                    changes = changesFor(healedLevel, biosOk, 0),
                 )
-                save(context, romId, fixed)
-                LibrarySystemDirs.appendLaunchLog(context, "AutoTune v3: авто-миграция на PCSX-ReARMed NEON 2x + ${shaderForLevel(migratedLevel).label} (без сбросов)")
-                return fixed
+                save(context, romId, healed)
+                LibrarySystemDirs.appendLaunchLog(context, "AutoTune v4: сброс старого потолка → ур.$healedLevel (PAL 50Hz / 2 мин тест)")
+                return healed
             }
             return existing
         }
 
-        val lowEnd = DeviceTier.isLowEnd(context)
-        val cores = DeviceTier.coreCount()
-        val soc = DeviceTier.socModel()
-        val startLevel = when {
-            lowEnd -> 1
-            cores >= 8 -> 3 // Start crisp (NEON 2x + CUT2 + multi-thread); climbs live to 4 (CUT3)
-            cores >= 6 -> 2
-            else -> 1
-        }
-        val tierLabel = when {
-            lowEnd -> "Эконом ($cores ядер · $soc)"
-            startLevel >= 3 -> "Ультра HD ($cores ядер · $soc)"
-            startLevel == 2 -> "HD ($cores ядер · $soc)"
-            else -> "Баланс ($cores ядер · $soc)"
-        }
+        val (startLevel, tierLabel) = startLevelForDevice(context)
         val record = Record(
+            tuningVersion = TUNING_VERSION,
             enabled = true,
             manualDisabled = false,
             tierLabel = tierLabel,
@@ -203,10 +243,12 @@ object Ps1AutoTune {
             qualityLevel = startLevel,
             maxSafeLevel = MAX_LEVEL,
             tvMaxLevel = MAX_TV_LEVEL,
+            targetFps = 0,
             swanRenderer = "Software",
             swanFailed = false,
             goodStreak = 0,
-            changes = changesFor(startLevel, biosOk),
+            badStreak = 0,
+            changes = changesFor(startLevel, biosOk, 0),
         )
         save(context, romId, record)
         return record
@@ -269,62 +311,109 @@ object Ps1AutoTune {
     }
 
     /**
-     * Evaluates a rolling frame-rate window (~4s) together with donor [Thermals].
-     * Always applies changes LIVE inside PCSX-ReARMed — never restarts the console.
+     * Evaluates a 10s usable window with donor-style median logic:
+     * - Auto-detects PAL (50 Hz) vs NTSC (60 Hz)
+     * - Never downgrades before 2 full minutes (120s) + 6 consecutive bad windows
+     * - Protects 8-core devices with a NEON 2x floor (level 2) unless severe lag
      */
-    fun evaluateWindow(context: Context, romId: String, measuredFps: Float, tvStreaming: Boolean): StepDecision {
+    fun evaluateWindow(
+        context: Context,
+        romId: String,
+        measuredFps: Float,
+        tvStreaming: Boolean,
+        nowMs: Long,
+    ): StepDecision {
         val rec = load(context, romId) ?: return StepDecision.None
         if (!rec.enabled || rec.manualDisabled) return StepDecision.None
+        if (measuredFps < 10f) return StepDecision.None // Ignore paused/blank/disc-swap pauses
 
-        Thermals.poll(context, 4000L)
+        val samples = sessionSamples.getOrPut(romId) { mutableListOf() }
+        samples.add(measuredFps)
+        if (samples.size > 6) samples.removeAt(0)
+        val med = median(samples)
+
+        // Detect PAL (50 Hz) vs NTSC (60 Hz) dynamically
+        var target = rec.targetFps
+        if (measuredFps >= 55f) {
+            target = 60
+        } else if (target == 0 && samples.size >= 2 && med in 47f..52.5f) {
+            target = 50
+            LibrarySystemDirs.appendLaunchLog(context, "AutoTune: определена частота PAL 50Hz (медиана ${med.toInt()} fps — это норма)")
+        }
+        val effectiveTarget = if (target == 50) 50f else 60f
+        val healthyFloor = effectiveTarget * 0.94f // 47.0 fps PAL / 56.4 fps NTSC
+        val badFloor = effectiveTarget * 0.88f     // 44.0 fps PAL / 52.8 fps NTSC
+        val severeFloor = effectiveTarget * 0.70f  // 35.0 fps PAL / 42.0 fps NTSC
+
+        Thermals.poll(context, WINDOW_MS)
         val overheated = (Thermals.cpu != Thermals.NONE && Thermals.cpu >= OVERHEAT_CPU_C) ||
             (Thermals.battery != Thermals.NONE && Thermals.battery >= OVERHEAT_BAT_C)
         val biosOk = Ps1BiosManager.hasValidBios(context) && !Ps1BiosManager.isPreferHle(context)
         val hardCap = if (tvStreaming) rec.tvMaxLevel.coerceAtMost(MAX_TV_LEVEL) else rec.maxSafeLevel
         val cur = rec.qualityLevel.coerceIn(MIN_LEVEL, hardCap)
-        val dropThreshold = if (tvStreaming) 54f else 50f
-        val climbThreshold = if (tvStreaming) 58f else 56f
+        val lastChange = sessionLastChangeMs.getOrPut(romId) { nowMs }
+        val elapsedSinceChange = nowMs - lastChange
 
-        if (measuredFps < dropThreshold || (overheated && cur > 1)) {
-            if (cur <= MIN_LEVEL) return StepDecision.None
-            val nextLevel = cur - 1
-            val newCeil = (cur - 1).coerceAtLeast(MIN_LEVEL)
-            val updated = rec.copy(
-                qualityLevel = nextLevel,
-                maxSafeLevel = if (tvStreaming) rec.maxSafeLevel else minOf(rec.maxSafeLevel, newCeil),
-                tvMaxLevel = if (tvStreaming) minOf(rec.tvMaxLevel, newCeil) else rec.tvMaxLevel,
-                appliedCore = Ps1CoreChoice.PCSX_REARMED.id,
-                appliedPreset = presetForLevel(nextLevel).id,
-                goodStreak = 0,
-                changes = changesFor(nextLevel, biosOk),
-            )
-            save(context, romId, updated)
-            val sh = shaderForLevel(nextLevel)
-            val reason = if (overheated) "нагрев" else "${measuredFps.toInt()} fps"
-            val tag = if (tvStreaming) "ТВ-авто" else "Авто"
-            LibrarySystemDirs.appendLaunchLog(context, "$tag: на лету $cur→$nextLevel ($reason, ${sh.label})")
-            return StepDecision.UpdateLive("$tag: $reason → ур.$nextLevel (${sh.label})", nextLevel, sh)
+        // If game is healthy (including PAL 49 fps!), reset bad streak and consider climbing
+        if (med >= healthyFloor && !overheated) {
+            val newGood = rec.goodStreak + 1
+            if (cur < hardCap && newGood >= UPGRADE_GOOD_WINDOWS) {
+                val nextLevel = cur + 1
+                val updated = rec.copy(
+                    qualityLevel = nextLevel,
+                    appliedCore = Ps1CoreChoice.PCSX_REARMED.id,
+                    appliedPreset = presetForLevel(nextLevel).id,
+                    targetFps = target,
+                    goodStreak = 0,
+                    badStreak = 0,
+                    changes = changesFor(nextLevel, biosOk, target),
+                )
+                save(context, romId, updated)
+                sessionLastChangeMs[romId] = nowMs
+                samples.clear()
+                val sh = shaderForLevel(nextLevel)
+                val tag = if (tvStreaming) "ТВ-авто" else "Авто"
+                val hz = if (target == 50) "PAL" else "NTSC"
+                LibrarySystemDirs.appendLaunchLog(context, "$tag: вверх $cur→$nextLevel (медиана ${med.toInt()} fps, $hz, ${sh.label})")
+                return StepDecision.UpdateLive("$tag: супер-картинка ур.$nextLevel (${sh.label})", nextLevel, sh)
+            }
+            save(context, romId, rec.copy(targetFps = target, goodStreak = newGood, badStreak = 0))
+            return StepDecision.None
         }
 
-        if (measuredFps >= climbThreshold && !overheated && cur < hardCap) {
-            val streak = rec.goodStreak + 1
-            if (streak < 2) {
-                save(context, romId, rec.copy(goodStreak = streak))
-                return StepDecision.None
+        // Only downgrade after sustained observation (2+ minutes + 6 consecutive bad 10s windows)
+        if (med < badFloor || overheated) {
+            val newBad = rec.badStreak + 1
+            val beautyFloor = if (!DeviceTier.isLowEnd(context) && DeviceTier.coreCount() >= 6 && med >= severeFloor && !overheated) 2 else MIN_LEVEL
+            if (cur > beautyFloor && newBad >= DOWNGRADE_BAD_WINDOWS && elapsedSinceChange >= DOWNGRADE_COOLDOWN_MS) {
+                val nextLevel = cur - 1
+                val updated = rec.copy(
+                    qualityLevel = nextLevel,
+                    maxSafeLevel = if (tvStreaming) rec.maxSafeLevel else minOf(rec.maxSafeLevel, nextLevel),
+                    tvMaxLevel = if (tvStreaming) minOf(rec.tvMaxLevel, nextLevel) else rec.tvMaxLevel,
+                    appliedCore = Ps1CoreChoice.PCSX_REARMED.id,
+                    appliedPreset = presetForLevel(nextLevel).id,
+                    targetFps = target,
+                    goodStreak = 0,
+                    badStreak = 0,
+                    changes = changesFor(nextLevel, biosOk, target),
+                )
+                save(context, romId, updated)
+                sessionLastChangeMs[romId] = nowMs
+                samples.clear()
+                val sh = shaderForLevel(nextLevel)
+                val reason = if (overheated) "нагрев" else "медиана ${med.toInt()} fps за 2 мин"
+                val tag = if (tvStreaming) "ТВ-авто" else "Авто"
+                LibrarySystemDirs.appendLaunchLog(context, "$tag: вниз $cur→$nextLevel ($reason, ${sh.label})")
+                return StepDecision.UpdateLive("$tag: $reason → ур.$nextLevel (${sh.label})", nextLevel, sh)
             }
-            val nextLevel = cur + 1
-            val updated = rec.copy(
-                qualityLevel = nextLevel,
-                appliedCore = Ps1CoreChoice.PCSX_REARMED.id,
-                appliedPreset = presetForLevel(nextLevel).id,
-                goodStreak = 0,
-                changes = changesFor(nextLevel, biosOk),
-            )
-            save(context, romId, updated)
-            val sh = shaderForLevel(nextLevel)
-            val tag = if (tvStreaming) "ТВ-авто" else "Авто"
-            LibrarySystemDirs.appendLaunchLog(context, "$tag: на лету $cur→$nextLevel (${measuredFps.toInt()} fps, ${sh.label})")
-            return StepDecision.UpdateLive("$tag: супер-картинка ур.$nextLevel (${sh.label})", nextLevel, sh)
+            save(context, romId, rec.copy(targetFps = target, goodStreak = 0, badStreak = newBad))
+            return StepDecision.None
+        }
+
+        // Middle deadband (88%..94% of target): hold steady, no oscillation
+        if (target != rec.targetFps) {
+            save(context, romId, rec.copy(targetFps = target))
         }
         return StepDecision.None
     }
@@ -345,6 +434,8 @@ object Ps1AutoTune {
         rec.previousPreset?.let { prev ->
             RetroDisplayController.setPreset(context, EnginePreset.fromId(prev))
         }
+        sessionSamples.remove(romId)
+        sessionLastChangeMs.remove(romId)
         save(context, romId, null)
         return true
     }
@@ -358,6 +449,7 @@ object Ps1AutoTune {
     fun describe(context: Context, romId: String): String {
         val rec = load(context, romId) ?: return "Авто-подбор не применялся"
         if (rec.manualDisabled) return "Выкл (ручные настройки приоритетны)"
-        return "${rec.tierLabel} [ур.${rec.qualityLevel}/${rec.maxSafeLevel}]: ${rec.changes.joinToString(", ")}"
+        val hz = if (rec.targetFps == 50) " · PAL 50Hz" else if (rec.targetFps == 60) " · NTSC 60Hz" else ""
+        return "${rec.tierLabel} [ур.${rec.qualityLevel}/${rec.maxSafeLevel}$hz]: ${rec.changes.joinToString(", ")}"
     }
 }

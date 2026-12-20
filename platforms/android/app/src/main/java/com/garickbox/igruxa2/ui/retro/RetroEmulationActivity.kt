@@ -245,7 +245,9 @@ class RetroEmulationActivity : ComponentActivity() {
     private fun observeStreams(rv: GLRetroView, activeRom: RomEntry) {
         renderedFrames = 0
         windowFrames = 0
-        windowStartMs = android.os.SystemClock.elapsedRealtime()
+        val launchMs = android.os.SystemClock.elapsedRealtime()
+        windowStartMs = launchMs + Ps1AutoTune.WARMUP_MS
+        if (activeRom.system == ConsoleSystem.PS1) Ps1AutoTune.beginSession(activeRom.id, launchMs)
         // Donor live-only contract: never recreate() the console during Auto-Tune.
         lifecycleScope.launch {
             rv.getGLRetroEvents().collectLatest { ev ->
@@ -262,15 +264,23 @@ class RetroEmulationActivity : ComponentActivity() {
                     is GLRetroView.GLRetroEvents.FrameRendered -> {
                         renderedFrames++
                         if (activeRom.system == ConsoleSystem.PS1 && !exiting) {
-                            windowFrames++
                             val now = android.os.SystemClock.elapsedRealtime()
-                            val elapsed = now - windowStartMs
-                            if (elapsed >= 4000L) {
-                                val fps = windowFrames * 1000f / elapsed.toFloat()
-                                windowFrames = 0
-                                windowStartMs = now
-                                val casting = tvStreamer?.isRunning == true
-                                when (val step = Ps1AutoTune.evaluateWindow(this@RetroEmulationActivity, activeRom.id, fps, casting)) {
+                            val pausedOrTurbo = ffActive || quickMenu?.visibility == View.VISIBLE || tvQrOverlay?.visibility == View.VISIBLE
+                            if (now < windowStartMs || pausedOrTurbo) {
+                                // Skip warm-up (logos/loading), pause menu, QR overlay, and Turbo mode.
+                                if (pausedOrTurbo && now >= windowStartMs) {
+                                    windowFrames = 0
+                                    windowStartMs = now
+                                }
+                            } else {
+                                windowFrames++
+                                val elapsed = now - windowStartMs
+                                if (elapsed >= Ps1AutoTune.WINDOW_MS) {
+                                    val fps = windowFrames * 1000f / elapsed.toFloat()
+                                    windowFrames = 0
+                                    windowStartMs = now
+                                    val casting = tvStreamer?.isRunning == true
+                                    when (val step = Ps1AutoTune.evaluateWindow(this@RetroEmulationActivity, activeRom.id, fps, casting, now)) {
                                     is Ps1AutoTune.StepDecision.None -> Unit
                                     is Ps1AutoTune.StepDecision.UpdateLive -> {
                                         runOnUiThread {
@@ -280,6 +290,7 @@ class RetroEmulationActivity : ComponentActivity() {
                                             Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_SHORT).show()
                                         }
                                     }
+                                }
                                 }
                             }
                         }
