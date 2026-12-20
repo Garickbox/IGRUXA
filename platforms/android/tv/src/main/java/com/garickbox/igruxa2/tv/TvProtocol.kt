@@ -81,7 +81,8 @@ enum class TvQualityPreset(val id: String, val label: String, val width: Int, va
     P540("540p", "540p", 960, 540, 6_000_000),
     P720("720p", "720p", 1280, 720, 10_000_000),
     P900("900p", "900p", 1600, 900, 14_000_000),
-    P1080("1080p", "1080p", 1920, 1080, 18_000_000);
+    P1080("1080p", "1080p", 1920, 1080, 18_000_000),
+    P1440("1440p", "2K", 2560, 1440, 28_000_000);
 
     companion object {
         fun fromId(id: String?): TvQualityPreset =

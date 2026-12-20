@@ -161,7 +161,7 @@ class RetroTvStreamer(
     private fun calcBitrate(p: TvQualityPreset, b: TvBufferMode): RemotePlayProtocol.Bitrate {
         val min = if (b == TvBufferMode.SMOOTH) (p.bitrateBps * 4 / 5).coerceAtLeast(1_500_000) else (p.bitrateBps * 3 / 5).coerceAtLeast(1_000_000)
         val start = if (b == TvBufferMode.SMOOTH) p.bitrateBps else (p.bitrateBps * 9 / 10).coerceAtLeast(1_200_000)
-        val max = if (b == TvBufferMode.SMOOTH) (p.bitrateBps * 12 / 10).coerceAtMost(24_000_000) else p.bitrateBps
+        val max = if (b == TvBufferMode.SMOOTH) (p.bitrateBps * 12 / 10).coerceAtMost(36_000_000) else p.bitrateBps
         return RemotePlayProtocol.Bitrate(min, start, max)
     }
 
@@ -283,8 +283,8 @@ class RetroTvStreamer(
             try {
                 while (captureRunning.get() && !stopped.get()) {
                     val startMs = SystemClock.elapsedRealtime()
-                    val w = ((currentPreset.width.coerceIn(320, 1920)) / 2) * 2
-                    val h = ((currentPreset.height.coerceIn(180, 1080)) / 2) * 2
+                    val w = ((currentPreset.width.coerceIn(320, 2560)) / 2) * 2
+                    val h = ((currentPreset.height.coerceIn(180, 1440)) / 2) * 2
                     if (bmp == null || bmp.width != w || bmp.height != h) {
                         bmp?.recycle()
                         bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -303,7 +303,7 @@ class RetroTvStreamer(
                                 latch.countDown()
                             }, handler)
                         }.onFailure { latch.countDown() }
-                        latch.await(100, TimeUnit.MILLISECONDS)
+                        latch.await(150, TimeUnit.MILLISECONDS)
                     }
                     if (ok && captureRunning.get()) {
                         target.getPixels(argb, 0, w, 0, 0, w, h)

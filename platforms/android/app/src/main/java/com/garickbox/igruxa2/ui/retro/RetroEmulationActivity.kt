@@ -7,12 +7,16 @@ import android.media.projection.MediaProjectionManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -65,6 +69,10 @@ class RetroEmulationActivity : ComponentActivity() {
     private var tvAudioStatus = "Звук на ТВ: не включён"
     private var gamepadCurtain: View? = null
     private var oledCurtain: View? = null
+    private val swanCheckHandler = Handler(Looper.getMainLooper())
+    private var swanWatchdogStarted = false
+    private var swanBlackHits = 0
+    private var swanCheckDone = false
 
     private val audioPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchMediaProjectionPrompt()
@@ -255,9 +263,12 @@ class RetroEmulationActivity : ComponentActivity() {
                     is GLRetroView.GLRetroEvents.SurfaceCreated -> {
                         runOnUiThread {
                             val startShader = if (activeRom.system == ConsoleSystem.PS1) Ps1AutoTune.effectiveShader(this@RetroEmulationActivity, activeRom.id, tvStreamer?.isRunning == true) else RetroDisplayController.getShader(this@RetroEmulationActivity)
-                        RetroDisplayController.applyShaderLive(rv, startShader)
+                            RetroDisplayController.applyShaderLive(rv, startShader)
                             rootView?.let { root ->
                                 RetroDisplayController.applyAspectLayout(rv, root.width, root.height, RetroDisplayController.getAspect(this@RetroEmulationActivity))
+                            }
+                            if (activeRom.system == ConsoleSystem.PS1 && launchedCore == Ps1CoreChoice.SWANSTATION && Ps1AutoTune.effectiveSwanRenderer(this@RetroEmulationActivity, activeRom.id) == "OpenGL") {
+                                startSwanBlackScreenWatchdog(rv, activeRom)
                             }
                         }
                     }
@@ -308,8 +319,16 @@ class RetroEmulationActivity : ComponentActivity() {
                         else -> "Ошибка эмуляции ($coreName, код $code)"
                     }
                     LibrarySystemDirs.appendLaunchLog(this@RetroEmulationActivity, "ERROR code=$code core=$coreName msg=$msg")
-                    Toast.makeText(this@RetroEmulationActivity, msg, Toast.LENGTH_LONG).show()
-                    exitToAppHome()
+                    if (activeRom.system == ConsoleSystem.PS1 && launchedCore == Ps1CoreChoice.SWANSTATION && !swanCheckDone && Ps1AutoTune.effectiveSwanRenderer(this@RetroEmulationActivity, activeRom.id) == "OpenGL") {
+                        swanCheckDone = true
+                        swanCheckHandler.removeCallbacksAndMessages(null)
+                        Ps1AutoTune.markSwanOpenGlFailed(this@RetroEmulationActivity, activeRom.id, "GL error=$code")
+                        Toast.makeText(this@RetroEmulationActivity, "DuckStation OpenGL не стартовал → авто-откат на Software HD", Toast.LENGTH_LONG).show()
+                        saveSram(); recreate()
+                    } else {
+                        Toast.makeText(this@RetroEmulationActivity, msg, Toast.LENGTH_LONG).show()
+                        exitToAppHome()
+                    }
                 }
             }
         }
@@ -407,11 +426,10 @@ class RetroEmulationActivity : ComponentActivity() {
                 Toast.makeText(this, "Игроки: ${RetroPlayerRouter.playersLabel()}", Toast.LENGTH_SHORT).show()
             }
             RetroQuickMenu.Action.CORE_SWITCH -> {
-                val cur = RetroDiagnostics.getPs1CoreChoice(this)
+                val cur = Ps1AutoTune.effectiveCore(this, active.id)
                 val next = if (cur == Ps1CoreChoice.PCSX_REARMED) Ps1CoreChoice.SWANSTATION else Ps1CoreChoice.PCSX_REARMED
-                Ps1AutoTune.markManualOverride(this, active.id)
-                RetroDiagnostics.setPs1CoreChoice(this, next)
-                Toast.makeText(this, "Перезапуск с ядром ${next.label}...", Toast.LENGTH_SHORT).show()
+                Ps1AutoTune.switchCore(this, active.id, next)
+                Toast.makeText(this, "Запуск ${next.label} (Автотюн v5 ВКЛ)...", Toast.LENGTH_SHORT).show()
                 saveSram(); recreate()
             }
             RetroQuickMenu.Action.AUTO_TUNE -> {
@@ -534,7 +552,71 @@ class RetroEmulationActivity : ComponentActivity() {
         super.onPause()
     }
 
+    private fun startSwanBlackScreenWatchdog(rv: GLRetroView, activeRom: RomEntry) {
+        if (swanWatchdogStarted || swanCheckDone) return
+        swanWatchdogStarted = true
+        swanBlackHits = 0
+        fun scheduleProbe(delayMs: Long) {
+            swanCheckHandler.postDelayed({
+                if (exiting || isChangingConfigurations || isFinishing || swanCheckDone) return@postDelayed
+                if (quickMenu?.visibility == View.VISIBLE || tvQrOverlay?.visibility == View.VISIBLE) {
+                    scheduleProbe(2_500L)
+                    return@postDelayed
+                }
+                if (rv.holder.surface?.isValid != true) {
+                    scheduleProbe(2_000L)
+                    return@postDelayed
+                }
+                val bmp = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888)
+                runCatching {
+                    PixelCopy.request(rv, bmp, { code ->
+                        try {
+                            if (exiting || isChangingConfigurations || isFinishing || swanCheckDone) return@request
+                            if (code == PixelCopy.SUCCESS) {
+                                var nonBlack = false
+                                val px = IntArray(32 * 18)
+                                bmp.getPixels(px, 0, 32, 0, 0, 32, 18)
+                                for (c in px) {
+                                    val r = (c shr 16) and 0xFF
+                                    val g = (c shr 8) and 0xFF
+                                    val b = c and 0xFF
+                                    if (r > 6 || g > 6 || b > 6) {
+                                        nonBlack = true
+                                        break
+                                    }
+                                }
+                                if (nonBlack) {
+                                    swanCheckDone = true
+                                    LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: кадр ОК (HD/PGXP активен)")
+                                } else {
+                                    swanBlackHits++
+                                    if (swanBlackHits >= 2) {
+                                        swanCheckDone = true
+                                        Ps1AutoTune.markSwanOpenGlFailed(this, activeRom.id, "чёрный экран (2 пробы)")
+                                        Toast.makeText(this, "DuckStation OpenGL: чёрный экран → Software HD", Toast.LENGTH_LONG).show()
+                                        saveSram(); recreate()
+                                    } else {
+                                        scheduleProbe(3_000L)
+                                    }
+                                }
+                            } else {
+                                scheduleProbe(3_000L)
+                            }
+                        } finally {
+                            bmp.recycle()
+                        }
+                    }, swanCheckHandler)
+                }.onFailure {
+                    bmp.recycle()
+                    scheduleProbe(3_000L)
+                }
+            }, delayMs)
+        }
+        scheduleProbe(5_500L)
+    }
+
     override fun onDestroy() {
+        swanCheckHandler.removeCallbacksAndMessages(null)
         runCatching { tvStreamer?.stop() }; tvStreamer = null
         RetroCaptureService.stop(this)
         if (!exiting && !isChangingConfigurations) saveSram()

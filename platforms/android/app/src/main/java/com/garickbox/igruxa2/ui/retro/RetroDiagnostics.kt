@@ -9,7 +9,7 @@ import java.util.Locale
 
 enum class Ps1CoreChoice(val id: String, val label: String, val soName: String) {
     PCSX_REARMED("pcsx_rearmed", "PCSX-ReARMed (быстро)", "libpcsx_rearmed.so"),
-    SWANSTATION("swanstation", "SwanStation (HD)", "libswanstation.so");
+    SWANSTATION("swanstation", "DuckStation / Swan (HD)", "libswanstation.so");
 
     fun available(context: Context): Boolean =
         File(context.applicationInfo.nativeLibraryDir, soName).isFile

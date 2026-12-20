@@ -763,7 +763,7 @@ private class HostSession(
         if (!online) {
             val minBps = if (currentBuffer == TvBufferMode.SMOOTH) (currentPreset.bitrateBps * 4 / 5).coerceAtLeast(1_500_000) else (currentPreset.bitrateBps * 3 / 5).coerceAtLeast(1_000_000)
             val startBps = if (currentBuffer == TvBufferMode.SMOOTH) currentPreset.bitrateBps else (currentPreset.bitrateBps * 9 / 10).coerceAtLeast(1_200_000)
-            val maxBps = if (currentBuffer == TvBufferMode.SMOOTH) (currentPreset.bitrateBps * 12 / 10).coerceAtMost(24_000_000) else currentPreset.bitrateBps
+            val maxBps = if (currentBuffer == TvBufferMode.SMOOTH) (currentPreset.bitrateBps * 12 / 10).coerceAtMost(36_000_000) else currentPreset.bitrateBps
             bitrate = RemotePlayProtocol.Bitrate(min = minBps, start = startBps, max = maxBps)
             pc.setBitrate(bitrate.min, bitrate.start, bitrate.max)
         }
@@ -974,7 +974,7 @@ private class HostSession(
         if (!online) {
             val minBps = if (buffer == TvBufferMode.SMOOTH) (preset.bitrateBps * 4 / 5).coerceAtLeast(1_500_000) else (preset.bitrateBps * 3 / 5).coerceAtLeast(1_000_000)
             val startBps = if (buffer == TvBufferMode.SMOOTH) preset.bitrateBps else (preset.bitrateBps * 9 / 10).coerceAtLeast(1_200_000)
-            val maxBps = if (buffer == TvBufferMode.SMOOTH) (preset.bitrateBps * 12 / 10).coerceAtMost(24_000_000) else preset.bitrateBps
+            val maxBps = if (buffer == TvBufferMode.SMOOTH) (preset.bitrateBps * 12 / 10).coerceAtMost(36_000_000) else preset.bitrateBps
             bitrate = RemotePlayProtocol.Bitrate(min = minBps, start = startBps, max = maxBps)
             peer?.setBitrate(bitrate.min, bitrate.start, bitrate.max)
         }

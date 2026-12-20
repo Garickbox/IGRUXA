@@ -33,24 +33,40 @@ object RetroHostConfig {
             if (core == Ps1CoreChoice.SWANSTATION) {
                 val renderer = Ps1AutoTune.effectiveSwanRenderer(context, romId)
                 val isSoftware = renderer == "Software"
-                val maxScale = if (tvStreaming) 2 else 3
-                val scale = if (isSoftware) "1" else when {
-                    level >= 4 -> maxScale
-                    level >= 3 -> 2
-                    else -> 1
-                }.toString()
-                val pgxp = if (!isSoftware && level >= 4 && !tvStreaming) "true" else "false"
+                val scale = Ps1AutoTune.swanResolutionScale(context, renderer, level).toString()
+                val pgxp = if (!isSoftware && level >= 3) "true" else "false"
+                val pgxpUltra = if (!isSoftware && level >= 4) "true" else "false"
+                val texFilter = when {
+                    isSoftware -> "Nearest"
+                    level >= 3 -> "JINC2BinAlpha"
+                    level >= 2 -> "BilinearBinAlpha"
+                    else -> "Nearest"
+                }
+                val msaa = if (!isSoftware && level >= 4 && !tvStreaming && com.garickbox.igruxa2.runtime.DeviceTier.coreCount() >= 8 && !com.garickbox.igruxa2.runtime.DeviceTier.isLowEnd(context)) "2" else "1"
                 val useThread = if (isSoftware) "true" else "false"
                 arrayOf(
                     Variable("swanstation_BIOS_PatchFastBoot", "true"),
+                    Variable("swanstation_Main_ApplyGameSettings", "true"),
+                    Variable("swanstation_CPU_ExecutionMode", "Recompiler"),
+                    Variable("swanstation_CPU_RecompilerBlockLinking", "true"),
+                    Variable("swanstation_CPU_FastmemMode", "LUT"),
+                    Variable("swanstation_CDROM_ReadThread", "true"),
+                    Variable("swanstation_CDROM_ReadaheadSectors", "8"),
                     Variable("swanstation_GPU_Renderer", renderer),
                     Variable("swanstation_GPU_ResolutionScale", scale),
                     Variable("swanstation_GPU_UseThread", useThread),
-                    Variable("swanstation_GPU_TrueColor", if (level >= 3) "true" else "false"),
+                    Variable("swanstation_GPU_TrueColor", if (level >= 2) "true" else "false"),
                     Variable("swanstation_GPU_ScaledDithering", "true"),
+                    Variable("swanstation_GPU_DisableInterlacing", "true"),
+                    Variable("swanstation_GPU_ChromaSmoothing24Bit", if (level >= 2) "true" else "false"),
+                    Variable("swanstation_GPU_TextureFilter", texFilter),
+                    Variable("swanstation_GPU_MSAA", msaa),
                     Variable("swanstation_GPU_PGXPEnable", pgxp),
                     Variable("swanstation_GPU_PGXPCulling", pgxp),
                     Variable("swanstation_GPU_PGXPTextureCorrection", pgxp),
+                    Variable("swanstation_GPU_PGXPColorCorrection", pgxpUltra),
+                    Variable("swanstation_GPU_PGXPPreserveProjFP", pgxpUltra),
+                    Variable("swanstation_Display_CropMode", "Borders"),
                 )
             } else {
                 // Full verified PCSX-ReARMed options (libretro/pcsx_rearmed):
@@ -119,7 +135,7 @@ object RetroHostConfig {
                     add("biosValid=${biosStatus.hasValidBios} md5Ok=${biosStatus.hasMd5VerifiedBios} preferHle=${biosStatus.preferHle} best=${biosStatus.bestFileName}")
                     add("autoTune=${Ps1AutoTune.describe(context, rom.id)}")
                 }
-                add("tvStreaming=$tvStreaming")
+                add("tvStreaming=$tvStreaming tvPreset=${com.garickbox.igruxa2.remoteplay.TvStreamQuality.summary()}")
                 add("vars=${vars.joinToString("; ") { "${it.key}=${it.value}" }}")
             },
         )
