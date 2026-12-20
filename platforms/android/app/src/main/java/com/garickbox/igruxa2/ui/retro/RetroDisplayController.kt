@@ -34,13 +34,17 @@ enum class RetroShaderMode(val id: String, val label: String) {
     SHARP("sharp", "Sharp чётко"),
     LCD("lcd", "LCD пиксели"),
     CRT("crt", "CRT ЭЛТ"),
-    CUT3("cut3", "CUT3 HD");
+    CUT("cut", "CUT лёгкий HD"),
+    CUT2("cut2", "CUT2 чёткий HD"),
+    CUT3("cut3", "CUT3 ультра HD");
 
     fun toConfig(): ShaderConfig = when (this) {
         OFF -> ShaderConfig.Default
         SHARP -> ShaderConfig.Sharp
         LCD -> ShaderConfig.LCD
         CRT -> ShaderConfig.CRT
+        CUT -> ShaderConfig.CUT()
+        CUT2 -> ShaderConfig.CUT2()
         CUT3 -> ShaderConfig.CUT3()
     }
 
@@ -99,9 +103,7 @@ object RetroDisplayController {
             }
             EnginePreset.GRAPHICS -> {
                 setShader(context, RetroShaderMode.CUT3)
-                if (Ps1CoreChoice.SWANSTATION.available(context)) {
-                    RetroDiagnostics.setPs1CoreChoice(context, Ps1CoreChoice.SWANSTATION)
-                }
+                RetroDiagnostics.setPs1CoreChoice(context, Ps1CoreChoice.PCSX_REARMED)
             }
             EnginePreset.PERFORMANCE -> {
                 setShader(context, RetroShaderMode.OFF)

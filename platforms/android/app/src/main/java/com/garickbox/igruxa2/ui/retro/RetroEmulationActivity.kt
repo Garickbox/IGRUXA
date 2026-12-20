@@ -213,6 +213,7 @@ class RetroEmulationActivity : ComponentActivity() {
                 tvAudioStatus = "Звук на ТВ: не включён"
                 if (activeRom.system == ConsoleSystem.PS1) {
                     rv.updateVariables(*RetroHostConfig.coreVariables(this, activeRom.system, activeRom.id, tvStreaming = false))
+                    RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, activeRom.id, tvStreaming = false))
                 }
                 applyPhoneScreenMode(PhoneScreenMode.NORMAL)
                 refreshMenuLabels()
@@ -245,24 +246,14 @@ class RetroEmulationActivity : ComponentActivity() {
         renderedFrames = 0
         windowFrames = 0
         windowStartMs = android.os.SystemClock.elapsedRealtime()
-        if (activeRom.system == ConsoleSystem.PS1 && launchedCore == Ps1CoreChoice.SWANSTATION) {
-            lifecycleScope.launch {
-                kotlinx.coroutines.delay(3500L)
-                if (!exiting && renderedFrames == 0) {
-                    val msg = Ps1AutoTune.recordSwanBlackScreen(this@RetroEmulationActivity, activeRom.id)
-                    runOnUiThread {
-                        Toast.makeText(this@RetroEmulationActivity, msg, Toast.LENGTH_LONG).show()
-                        saveSram(); recreate()
-                    }
-                }
-            }
-        }
+        // Donor live-only contract: never recreate() the console during Auto-Tune.
         lifecycleScope.launch {
             rv.getGLRetroEvents().collectLatest { ev ->
                 when (ev) {
                     is GLRetroView.GLRetroEvents.SurfaceCreated -> {
                         runOnUiThread {
-                            RetroDisplayController.applyShaderLive(rv, RetroDisplayController.getShader(this@RetroEmulationActivity))
+                            val startShader = if (activeRom.system == ConsoleSystem.PS1) Ps1AutoTune.effectiveShader(this@RetroEmulationActivity, activeRom.id, tvStreamer?.isRunning == true) else RetroDisplayController.getShader(this@RetroEmulationActivity)
+                        RetroDisplayController.applyShaderLive(rv, startShader)
                             rootView?.let { root ->
                                 RetroDisplayController.applyAspectLayout(rv, root.width, root.height, RetroDisplayController.getAspect(this@RetroEmulationActivity))
                             }
@@ -284,14 +275,9 @@ class RetroEmulationActivity : ComponentActivity() {
                                     is Ps1AutoTune.StepDecision.UpdateLive -> {
                                         runOnUiThread {
                                             rv.updateVariables(*RetroHostConfig.coreVariables(this@RetroEmulationActivity, activeRom.system, activeRom.id, casting))
+                                            RetroDisplayController.applyShaderLive(rv, step.shader)
                                             refreshMenuLabels()
                                             Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                    is Ps1AutoTune.StepDecision.Restart -> {
-                                        runOnUiThread {
-                                            Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_LONG).show()
-                                            saveSram(); recreate()
                                         }
                                     }
                                 }
@@ -333,6 +319,7 @@ class RetroEmulationActivity : ComponentActivity() {
             }
             RetroQuickMenu.Action.SHADER -> {
                 val next = RetroDisplayController.getShader(this).next()
+                if (active.system == ConsoleSystem.PS1) Ps1AutoTune.markManualOverride(this, active.id)
                 RetroDisplayController.setShader(this, next)
                 RetroDisplayController.applyShaderLive(rv, next)
                 refreshMenuLabels()
@@ -377,6 +364,10 @@ class RetroEmulationActivity : ComponentActivity() {
                         onStateChanged = { running, status ->
                             runOnUiThread {
                                 tvStatusLabel = if (running) status.removePrefix("ТВ стрим: ") else "На ТВ"
+                                if (active.system == ConsoleSystem.PS1 && !exiting) {
+                                    rv.updateVariables(*RetroHostConfig.coreVariables(this@RetroEmulationActivity, active.system, active.id, tvStreaming = running))
+                                    RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this@RetroEmulationActivity, active.id, tvStreaming = running))
+                                }
                                 refreshMenuLabels()
                                 refreshTvQr()
                             }
@@ -394,6 +385,7 @@ class RetroEmulationActivity : ComponentActivity() {
                 }
                 if (active.system == ConsoleSystem.PS1) {
                     rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, tvStreaming = true))
+                    RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, active.id, tvStreaming = true))
                 }
                 tvQrOverlay?.show(s.pairingUri, tvStatusLabel, tvAudioStatus)
                 refreshMenuLabels()
@@ -497,7 +489,7 @@ class RetroEmulationActivity : ComponentActivity() {
         val coreLabel = if (isPs1) Ps1AutoTune.effectiveCore(this, activeId).label else ""
         val autoLabel = if (isPs1) Ps1AutoTune.shortLabel(this, activeId) else "Авто"
         quickMenu?.updateState(
-            shader = RetroDisplayController.getShader(this).label,
+            shader = (if (isPs1) Ps1AutoTune.effectiveShader(this, activeId, tvStreamer?.isRunning == true) else RetroDisplayController.getShader(this)).label,
             aspect = RetroDisplayController.getAspect(this).label,
             preset = (if (isPs1) Ps1AutoTune.effectivePreset(this, activeId) else RetroDisplayController.getPreset(this)).shortLabel,
             turbo = ffActive,

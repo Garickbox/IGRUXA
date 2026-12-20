@@ -32,16 +32,16 @@ object RetroHostConfig {
             val useHle = Ps1BiosManager.isPreferHle(context) || !Ps1BiosManager.hasValidBios(context)
             if (core == Ps1CoreChoice.SWANSTATION) {
                 val renderer = Ps1AutoTune.effectiveSwanRenderer(context, romId)
+                val isSoftware = renderer == "Software"
                 val maxScale = if (tvStreaming) 2 else 3
-                val scale = when {
+                val scale = if (isSoftware) "1" else when {
                     level >= 4 -> maxScale
                     level >= 3 -> 2
                     else -> 1
                 }.toString()
-                val pgxp = if (level >= 4 && !tvStreaming) "true" else "false"
-                val useThread = if (renderer == "Software") "true" else "false"
+                val pgxp = if (!isSoftware && level >= 4 && !tvStreaming) "true" else "false"
+                val useThread = if (isSoftware) "true" else "false"
                 arrayOf(
-                    // Modern libretro/swanstation keys (verified against libretro_core_options.h)
                     Variable("swanstation_BIOS_PatchFastBoot", "true"),
                     Variable("swanstation_GPU_Renderer", renderer),
                     Variable("swanstation_GPU_ResolutionScale", scale),
@@ -53,17 +53,38 @@ object RetroHostConfig {
                     Variable("swanstation_GPU_PGXPTextureCorrection", pgxp),
                 )
             } else {
-                val frameSkip = if (level <= 0) "1" else "0"
+                // Full verified PCSX-ReARMed options (libretro/pcsx_rearmed):
+                // NEON 2x + no_main, multi-threaded DRC/GPU/SPU, psxclock,
+                // smart frameskip_type=auto, SPU cubic + reverb, interlace_v2.
+                val skipType = if (level <= 0) "auto" else "disabled"
                 val neonEnh = if (level >= 2) "enabled" else "disabled"
-                val dither = if (level <= 0) "disabled" else "enabled"
+                val neonNoMain = if (level == 2) "enabled" else "disabled"
+                val gpuThread = if (level >= 2) "enabled" else "auto"
+                val drcThread = if (level >= 1) "enabled" else "auto"
+                val spuThread = if (level >= 2) "enabled" else "disabled"
+                val dither = if (level <= 0 || level >= 4) "disabled" else "enabled"
+                val psxClock = when {
+                    level >= 4 -> "100"
+                    level == 3 -> "85"
+                    else -> "auto"
+                }
+                val spuInterp = if (level >= 3) "cubic" else "gaussian"
+                val spuReverb = if (level >= 3) "enabled" else "disabled"
                 arrayOf(
                     Variable("pcsx_rearmed_bios", if (useHle) "HLE" else "auto"),
                     Variable("pcsx_rearmed_drc", "enabled"),
-                    Variable("pcsx_rearmed_frameskip", frameSkip),
+                    Variable("pcsx_rearmed_drc_thread", drcThread),
+                    Variable("pcsx_rearmed_gpu_thread_rendering", gpuThread),
+                    Variable("pcsx_rearmed_spu_thread", spuThread),
+                    Variable("pcsx_rearmed_frameskip_type", skipType),
+                    Variable("pcsx_rearmed_frameskip_threshold", "33"),
                     Variable("pcsx_rearmed_neon_enhancement_enable", neonEnh),
-                    Variable("pcsx_rearmed_neon_interlace_enable", "disabled"),
+                    Variable("pcsx_rearmed_neon_enhancement_no_main", neonNoMain),
+                    Variable("pcsx_rearmed_neon_interlace_enable_v2", "auto"),
                     Variable("pcsx_rearmed_dithering", dither),
-                    Variable("pcsx_rearmed_spu_interpolation", "gaussian"),
+                    Variable("pcsx_rearmed_psxclock", psxClock),
+                    Variable("pcsx_rearmed_spu_interpolation", spuInterp),
+                    Variable("pcsx_rearmed_spu_reverb", spuReverb),
                 )
             }
         }
@@ -102,7 +123,7 @@ object RetroHostConfig {
                 add("vars=${vars.joinToString("; ") { "${it.key}=${it.value}" }}")
             },
         )
-        val shaderMode = RetroDisplayController.getShader(context)
+        val shaderMode = if (rom.system == ConsoleSystem.PS1) Ps1AutoTune.effectiveShader(context, rom.id, tvStreaming) else RetroDisplayController.getShader(context)
         return GLRetroViewData(context).apply {
             coreFilePath = coreFile.absolutePath
             gameFilePath = rom.filePath
