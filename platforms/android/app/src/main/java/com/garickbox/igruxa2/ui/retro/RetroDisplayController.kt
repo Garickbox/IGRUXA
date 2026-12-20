@@ -116,57 +116,87 @@ object RetroDisplayController {
     private var lastW = -1
     private var lastH = -1
     private var lastMode: RetroAspectMode? = null
+    private var lastContentRatio: Float = 0f
+    private var lastIsSwan: Boolean = false
 
-    fun applyAspectLayout(rv: GLRetroView, containerW: Int, containerH: Int, mode: RetroAspectMode, force: Boolean = false) {
+    fun needsNativeReload(isSwanCore: Boolean, prev: RetroAspectMode, next: RetroAspectMode): Boolean {
+        if (!isSwanCore || prev == next) return false
+        fun nativeGroup(m: RetroAspectMode): String = when (m) {
+            RetroAspectMode.STRETCH -> "stretch"
+            RetroAspectMode.RATIO_16_9 -> "16_9"
+            RetroAspectMode.RATIO_4_3, RetroAspectMode.AUTO, RetroAspectMode.CROP -> "4_3"
+        }
+        return nativeGroup(prev) != nativeGroup(next)
+    }
+
+    fun applyAspectLayout(
+        rv: GLRetroView,
+        containerW: Int,
+        containerH: Int,
+        mode: RetroAspectMode,
+        force: Boolean = false,
+        contentRatio: Float = 4f / 3f,
+        isSwanCore: Boolean = false,
+    ) {
+        val safeContent = contentRatio.coerceIn(1.0f, 2.4f)
         val id = System.identityHashCode(rv)
-        if (!force && id == lastRvId && containerW == lastW && containerH == lastH && mode == lastMode) return
+        if (!force && id == lastRvId && containerW == lastW && containerH == lastH && mode == lastMode &&
+            isSwanCore == lastIsSwan && kotlin.math.abs(safeContent - lastContentRatio) < 0.01f
+        ) return
         lastRvId = id; lastW = containerW; lastH = containerH; lastMode = mode
-        val ratio = mode.ratio
+        lastContentRatio = safeContent; lastIsSwan = isSwanCore
+
+        // SurfaceView hardware overlays ignore ViewGroup clipping in Android.
+        // NEVER set scaleX/scaleY != 1f on GLRetroView — that makes video escape the screen!
+        (rv.parent as? ViewGroup)?.let { p ->
+            p.clipChildren = true
+            p.clipToPadding = true
+        }
+        rv.scaleX = 1f
+        rv.scaleY = 1f
+        rv.translationX = 0f
+        rv.translationY = 0f
+
         if (containerW <= 0 || containerH <= 0) {
             rv.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
-            rv.scaleX = 1f
-            rv.scaleY = 1f
             rv.viewport = RectF(0f, 0f, 1f, 1f)
             rv.requestLayout()
             return
         }
+
         val containerRatio = containerW.toFloat() / containerH.toFloat()
-        val baseRatio = 4f / 3f
-        val lp = when (mode) {
-            RetroAspectMode.STRETCH, RetroAspectMode.CROP ->
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
-            else -> {
-                val targetR = ratio ?: baseRatio
-                if (containerRatio > targetR) {
-                    val targetW = (containerH * targetR).toInt().coerceIn(1, containerW)
-                    FrameLayout.LayoutParams(targetW, containerH, Gravity.CENTER)
-                } else {
-                    val targetH = (containerW / targetR).toInt().coerceIn(1, containerH)
-                    FrameLayout.LayoutParams(containerW, targetH, Gravity.CENTER)
-                }
+
+        // Non-Swan cores in LibretroDroid 0.13.2 lack aspectRatioOverride, so RATIO_16_9
+        // uses a strictly bounded centered FrameLayout box (never wider/taller than screen).
+        val lp = if (!isSwanCore && mode == RetroAspectMode.RATIO_16_9) {
+            val targetR = 16f / 9f
+            if (containerRatio > targetR) {
+                val targetW = (containerH * targetR).toInt().coerceIn(1, containerW)
+                FrameLayout.LayoutParams(targetW, containerH, Gravity.CENTER)
+            } else {
+                val targetH = (containerW / targetR).toInt().coerceIn(1, containerH)
+                FrameLayout.LayoutParams(containerW, targetH, Gravity.CENTER)
             }
+        } else {
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
         }
         rv.layoutParams = lp
-        // LibretroDroid:0.13.2 has no aspectRatioOverride: scale GLRetroView inside FrameLayout.
-        when (mode) {
-            RetroAspectMode.STRETCH -> {
-                val sx = (containerRatio / baseRatio).coerceIn(1f, 2.2f)
-                rv.scaleX = sx
-                rv.scaleY = 1f
-            }
+
+        // Use GPU-clipped viewport NDC zoom for CROP (and non-Swan fallback when stretched):
+        // OpenGL clips cleanly at [-1, +1] so ZERO pixels can ever escape screen bounds!
+        val vp = when (mode) {
             RetroAspectMode.CROP -> {
-                val sc = (containerRatio / baseRatio).coerceIn(1f, 1.85f)
-                rv.scaleX = sc
-                rv.scaleY = sc
+                val zoom = if (containerRatio >= safeContent) {
+                    (containerRatio / safeContent)
+                } else {
+                    (safeContent / containerRatio)
+                }
+                val pad = ((zoom - 1f) * 0.5f).coerceIn(0f, 0.45f)
+                RectF(-pad, -pad, 1f + pad, 1f + pad)
             }
-            else -> {
-                rv.scaleX = 1f
-                rv.scaleY = 1f
-            }
+            else -> RectF(0f, 0f, 1f, 1f)
         }
-        rv.pivotX = (if (lp.width > 0) lp.width else containerW) * 0.5f
-        rv.pivotY = (if (lp.height > 0) lp.height else containerH) * 0.5f
-        rv.viewport = RectF(0f, 0f, 1f, 1f)
+        rv.viewport = vp
         rv.requestLayout()
     }
 

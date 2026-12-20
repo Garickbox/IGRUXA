@@ -35,6 +35,20 @@ object RetroHostConfig {
                 val pgxpOn = if (!isSoftware && eff.pgxp != "off") "true" else "false"
                 val pgxpUltra = if (!isSoftware && eff.pgxp == "ultra") "true" else "false"
                 val useThread = if (isSoftware) "true" else "false"
+                val aspectMode = RetroDisplayController.getAspect(context)
+                val dm = context.resources.displayMetrics
+                val scrLong = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
+                val scrShort = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
+                val scrRatio = (scrLong.toFloat() / scrShort.toFloat()).coerceIn(1.2f, 2.5f)
+                val swanAspect = when {
+                    aspectMode == RetroAspectMode.STRETCH -> "Custom"
+                    aspectMode == RetroAspectMode.RATIO_16_9 -> "16:9"
+                    aspectMode == RetroAspectMode.RATIO_4_3 -> "4:3"
+                    eff.widescreen -> "16:9"
+                    else -> "4:3"
+                }
+                val customNum = kotlin.math.round(scrRatio * 18f).toInt().coerceIn(18, 50).toString()
+                val customDen = "18"
                 arrayOf(
                     Variable("swanstation_BIOS_PatchFastBoot", "true"),
                     Variable("swanstation_Main_ApplyGameSettings", "true"),
@@ -60,6 +74,9 @@ object RetroHostConfig {
                     Variable("swanstation_GPU_PGXPColorCorrection", pgxpUltra),
                     Variable("swanstation_GPU_PGXPPreserveProjFP", pgxpUltra),
                     Variable("swanstation_Display_CropMode", eff.cropMode),
+                    Variable("swanstation_Display_AspectRatio", swanAspect),
+                    Variable("swanstation_Display_CustomAspectRatioNumerator", customNum),
+                    Variable("swanstation_Display_CustomAspectRatioDenominator", customDen),
                 )
             } else {
                 val eff = Ps1AutoTune.resolvePcsx(context, romId, tvStreaming)
@@ -134,7 +151,7 @@ object RetroHostConfig {
             saveRAMState = repo.loadSram(rom.id)
             shader = shaderMode.toConfig()
             variables = vars
-            preferLowLatencyAudio = true
+            preferLowLatencyAudio = false
             rumbleEventsEnabled = rom.system in setOf(ConsoleSystem.PS1, ConsoleSystem.N64, ConsoleSystem.GBA)
         }
     }

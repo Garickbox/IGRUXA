@@ -79,6 +79,94 @@ class RetroEmulationActivity : ComponentActivity() {
     private val endPulseRunnable = Runnable {
         if (menuPaused && !exiting) retroView?.frameSpeed = 0
     }
+    private var calibrationStartMs = 0L
+    private var pendingHotStateBytes: ByteArray? = null
+    private var hotStateRestored = false
+    private val aspectRealignHandler = Handler(Looper.getMainLooper())
+    private val shaderDebounceHandler = Handler(Looper.getMainLooper())
+    private var pendingShaderRunnable: Runnable? = null
+
+    private fun hotStateFile(romId: String): java.io.File =
+        java.io.File(cacheDir, "igruxa_hot_state_${romId.replace(Regex("[^A-Za-z0-9._-]"), "_")}.bin")
+
+    private fun isSwanActive(activeRom: RomEntry?): Boolean =
+        activeRom?.system == ConsoleSystem.PS1 && Ps1AutoTune.effectiveCore(this, activeRom.id) == Ps1CoreChoice.SWANSTATION
+
+    private fun currentContentRatio(activeRom: RomEntry?): Float {
+        if (isSwanActive(activeRom)) {
+            val eff = Ps1AutoTune.resolveSwan(this, activeRom!!.id, tvStreamer?.isRunning == true)
+            if (eff.widescreen) return 16f / 9f
+        }
+        return 4f / 3f
+    }
+
+    private fun scheduleAspectRealign(rv: GLRetroView, force: Boolean = true) {
+        val activeRom = rom
+        val mode = RetroDisplayController.getAspect(this)
+        val contentRatio = currentContentRatio(activeRom)
+        val isSwan = isSwanActive(activeRom)
+        fun applyOnce(f: Boolean) {
+            if (exiting || isFinishing) return
+            rootView?.let { root ->
+                if (root.width > 0 && root.height > 0) {
+                    RetroDisplayController.applyAspectLayout(
+                        rv, root.width, root.height, mode,
+                        force = f, contentRatio = contentRatio, isSwanCore = isSwan,
+                    )
+                }
+            }
+        }
+        aspectRealignHandler.removeCallbacksAndMessages(null)
+        applyOnce(force)
+        aspectRealignHandler.postDelayed({ applyOnce(true) }, 240L)
+        aspectRealignHandler.postDelayed({ applyOnce(true) }, 600L)
+    }
+
+    private fun performHotReload(rv: GLRetroView, activeRom: RomEntry, toastText: String) {
+        val state = runCatching { rv.serializeState() }.getOrNull()
+        val file = hotStateFile(activeRom.id)
+        if (state != null && state.isNotEmpty()) {
+            runCatching { file.writeBytes(state) }
+                .onSuccess {
+                    LibrarySystemDirs.appendLaunchLog(this, "HotReload save-state OK (${state.size} B)")
+                }
+                .onFailure {
+                    runCatching { file.delete() }
+                }
+        } else {
+            runCatching { file.delete() }
+        }
+        Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
+        quickMenu?.hide()
+        saveSram()
+        recreate()
+    }
+
+    private fun tryRestoreHotState(rv: GLRetroView, activeRom: RomEntry) {
+        if (hotStateRestored) return
+        val bytes = pendingHotStateBytes ?: return
+        hotStateRestored = true
+        pendingHotStateBytes = null
+        runCatching {
+            val ok = rv.unserializeState(bytes)
+            LibrarySystemDirs.appendLaunchLog(this, "HotReload restore: ok=$ok (${bytes.size} B)")
+        }.onFailure { err ->
+            LibrarySystemDirs.appendLaunchLog(this, "HotReload restore err: ${err.message}")
+        }
+        scheduleAspectRealign(rv, force = true)
+    }
+
+    private fun applyShaderDebounced(rv: GLRetroView, mode: RetroShaderMode, delayMs: Long = 160L) {
+        pendingShaderRunnable?.let { shaderDebounceHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (!exiting && !isFinishing) {
+                RetroDisplayController.applyShaderLive(rv, mode)
+                pulsePreviewFrames(140L)
+            }
+        }
+        pendingShaderRunnable = r
+        shaderDebounceHandler.postDelayed(r, delayMs)
+    }
 
     private val audioPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchMediaProjectionPrompt()
@@ -136,7 +224,22 @@ class RetroEmulationActivity : ComponentActivity() {
         }
         applyFullscreen()
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }.also { rootView = it }
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            clipChildren = true
+            clipToPadding = true
+        }.also { rootView = it }
+        runCatching {
+            val hf = hotStateFile(activeRom.id)
+            if (hf.isFile && hf.length() > 0L) {
+                pendingHotStateBytes = hf.readBytes()
+                hotStateRestored = false
+                hf.delete()
+            } else {
+                pendingHotStateBytes = null
+                hotStateRestored = true
+            }
+        }
         val rv = GLRetroView(this, RetroHostConfig.buildData(this, repo, activeRom)).also {
             retroView = it
             lifecycle.addObserver(it)
@@ -144,7 +247,10 @@ class RetroEmulationActivity : ComponentActivity() {
         observeStreams(rv, activeRom)
         root.addView(rv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
-            RetroDisplayController.applyAspectLayout(rv, r - l, b - t, RetroDisplayController.getAspect(this))
+            RetroDisplayController.applyAspectLayout(
+                rv, r - l, b - t, RetroDisplayController.getAspect(this),
+                contentRatio = currentContentRatio(activeRom), isSwanCore = isSwanActive(activeRom),
+            )
         }
 
         val padBg = View(this).apply {
@@ -263,7 +369,8 @@ class RetroEmulationActivity : ComponentActivity() {
         renderedFrames = 0
         windowFrames = 0
         val launchMs = android.os.SystemClock.elapsedRealtime()
-        windowStartMs = launchMs + Ps1AutoTune.WARMUP_MS
+        calibrationStartMs = launchMs + Ps1AutoTune.WARMUP_MS
+        windowStartMs = calibrationStartMs
         if (activeRom.system == ConsoleSystem.PS1) Ps1AutoTune.beginSession(activeRom.id, launchMs)
         // Donor live-only contract: never recreate() the console during Auto-Tune.
         lifecycleScope.launch {
@@ -273,9 +380,7 @@ class RetroEmulationActivity : ComponentActivity() {
                         runOnUiThread {
                             val startShader = if (activeRom.system == ConsoleSystem.PS1) Ps1AutoTune.effectiveShader(this@RetroEmulationActivity, activeRom.id, tvStreamer?.isRunning == true) else RetroDisplayController.getShader(this@RetroEmulationActivity)
                             RetroDisplayController.applyShaderLive(rv, startShader)
-                            rootView?.let { root ->
-                                RetroDisplayController.applyAspectLayout(rv, root.width, root.height, RetroDisplayController.getAspect(this@RetroEmulationActivity))
-                            }
+                            scheduleAspectRealign(rv, force = true)
                             if (activeRom.system == ConsoleSystem.PS1 && launchedCore == Ps1CoreChoice.SWANSTATION && Ps1AutoTune.effectiveSwanRenderer(this@RetroEmulationActivity, activeRom.id) == "OpenGL") {
                                 startSwanBlackScreenWatchdog(rv, activeRom)
                             }
@@ -283,11 +388,18 @@ class RetroEmulationActivity : ComponentActivity() {
                     }
                     is GLRetroView.GLRetroEvents.FrameRendered -> {
                         renderedFrames++
+                        if (!hotStateRestored && renderedFrames >= 2) {
+                            val isSwanGl = activeRom.system == ConsoleSystem.PS1 &&
+                                launchedCore == Ps1CoreChoice.SWANSTATION &&
+                                Ps1AutoTune.effectiveSwanRenderer(this@RetroEmulationActivity, activeRom.id) == "OpenGL"
+                            if (!isSwanGl) {
+                                runOnUiThread { tryRestoreHotState(rv, activeRom) }
+                            }
+                        }
                         if (activeRom.system == ConsoleSystem.PS1 && !exiting) {
                             val now = android.os.SystemClock.elapsedRealtime()
                             val pausedOrTurbo = menuPaused || ffActive || quickMenu?.visibility == View.VISIBLE || tvQrOverlay?.visibility == View.VISIBLE
                             if (now < windowStartMs || pausedOrTurbo) {
-                                // Skip warm-up (logos/loading), pause menu, QR overlay, and Turbo mode.
                                 if (pausedOrTurbo && now >= windowStartMs) {
                                     windowFrames = 0
                                     windowStartMs = now
@@ -295,19 +407,38 @@ class RetroEmulationActivity : ComponentActivity() {
                             } else {
                                 windowFrames++
                                 val elapsed = now - windowStartMs
-                                if (elapsed >= Ps1AutoTune.WINDOW_MS) {
+                                val calElapsed = (now - calibrationStartMs).coerceAtLeast(0L)
+                                val targetWindowMs = Ps1AutoTune.windowMsForElapsed(calElapsed)
+                                if (elapsed >= targetWindowMs) {
                                     val fps = windowFrames * 1000f / elapsed.toFloat()
                                     lastMeasuredFps = fps
                                     windowFrames = 0
                                     windowStartMs = now
                                     val casting = tvStreamer?.isRunning == true
+                                    val calNote = if (calElapsed < Ps1AutoTune.CALIBRATION_DURATION_MS) {
+                                        "калибр. ${(calElapsed / 1000L).coerceAtMost(120L)}с/120с"
+                                    } else ""
                                     runOnUiThread { quickMenu?.updateFps(fps) }
-                                    when (val step = Ps1AutoTune.evaluateWindow(this@RetroEmulationActivity, activeRom.id, fps, casting, now)) {
+                                    when (val step = Ps1AutoTune.evaluateWindow(this@RetroEmulationActivity, activeRom.id, fps, casting, now, calNote)) {
                                         is Ps1AutoTune.StepDecision.None -> Unit
                                         is Ps1AutoTune.StepDecision.UpdateLive -> {
                                             runOnUiThread {
-                                                rv.updateVariables(*RetroHostConfig.coreVariables(this@RetroEmulationActivity, activeRom.system, activeRom.id, casting))
-                                                RetroDisplayController.applyShaderLive(rv, step.shader)
+                                                val isSwanGl = launchedCore == Ps1CoreChoice.SWANSTATION &&
+                                                    Ps1AutoTune.effectiveSwanRenderer(this@RetroEmulationActivity, activeRom.id) == "OpenGL"
+                                                if (!isSwanGl) {
+                                                    rv.updateVariables(*RetroHostConfig.coreVariables(this@RetroEmulationActivity, activeRom.system, activeRom.id, casting))
+                                                    RetroDisplayController.applyShaderLive(rv, step.shader)
+                                                } else {
+                                                    // Never yank heavy SwanStation GL options live (prevents torn textures).
+                                                    RetroDisplayController.applyShaderLive(rv, step.shader)
+                                                    if (step.heavyChanged && step.isDowngrade && !menuPaused) {
+                                                        val snap = runCatching { rv.serializeState() }.getOrNull()
+                                                        if (snap != null && snap.isNotEmpty()) {
+                                                            performHotReload(rv, activeRom, step.message)
+                                                            return@runOnUiThread
+                                                        }
+                                                    }
+                                                }
                                                 refreshMenuLabels()
                                                 Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_SHORT).show()
                                             }
@@ -372,9 +503,15 @@ class RetroEmulationActivity : ComponentActivity() {
                 Toast.makeText(this, "Фильтр: ${next.label}", Toast.LENGTH_SHORT).show()
             }
             RetroQuickMenu.Action.ASPECT -> {
-                val next = RetroDisplayController.getAspect(this).next()
+                val prev = RetroDisplayController.getAspect(this)
+                val next = prev.next()
                 RetroDisplayController.setAspect(this, next)
-                rootView?.let { RetroDisplayController.applyAspectLayout(rv, it.width, it.height, next) }
+                val activeRom = rom
+                if (activeRom != null && RetroDisplayController.needsNativeReload(isSwanActive(activeRom), prev, next)) {
+                    performHotReload(rv, activeRom, "Экран: ${next.label}")
+                    return
+                }
+                scheduleAspectRealign(rv, force = true)
                 refreshMenuLabels()
                 Toast.makeText(this, "Экран: ${next.label}", Toast.LENGTH_SHORT).show()
             }
@@ -666,15 +803,31 @@ class RetroEmulationActivity : ComponentActivity() {
         when (key) {
             "autoMode" -> if (isPs1 && value != null) {
                 Ps1AutoTune.setAutoMode(this, active.id, value)
+                calibrationStartMs = android.os.SystemClock.elapsedRealtime()
+                windowStartMs = calibrationStartMs
+                windowFrames = 0
+                val isSwanGl = Ps1AutoTune.effectiveCore(this, active.id) == Ps1CoreChoice.SWANSTATION &&
+                    Ps1AutoTune.effectiveSwanRenderer(this, active.id) == "OpenGL"
+                if (isSwanGl) {
+                    performHotReload(rv, active, "Режим: ${Ps1AutoTune.autoModeLabel(value)}")
+                    return
+                }
                 rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, casting))
-                RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, active.id, casting))
-                pulsePreviewFrames(220L)
+                applyShaderDebounced(rv, Ps1AutoTune.effectiveShader(this, active.id, casting), 120L)
             }
             "resetPins" -> if (isPs1) {
                 Ps1AutoTune.clearAllOverrides(this, active.id)
+                calibrationStartMs = android.os.SystemClock.elapsedRealtime()
+                windowStartMs = calibrationStartMs
+                windowFrames = 0
+                val isSwanGl = Ps1AutoTune.effectiveCore(this, active.id) == Ps1CoreChoice.SWANSTATION &&
+                    Ps1AutoTune.effectiveSwanRenderer(this, active.id) == "OpenGL"
+                if (isSwanGl) {
+                    performHotReload(rv, active, "Сброс в Авто (калибровка 2 мин)...")
+                    return
+                }
                 rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, casting))
-                RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, active.id, casting))
-                pulsePreviewFrames(220L)
+                applyShaderDebounced(rv, Ps1AutoTune.effectiveShader(this, active.id, casting), 120L)
                 Toast.makeText(this, "Все настройки возвращены в Авто", Toast.LENGTH_SHORT).show()
             }
             "core" -> if (isPs1 && value != null) {
@@ -688,9 +841,14 @@ class RetroEmulationActivity : ComponentActivity() {
                 }
             }
             "aspect" -> if (value != null) {
+                val prev = RetroDisplayController.getAspect(this)
                 val mode = RetroAspectMode.fromId(value)
                 RetroDisplayController.setAspect(this, mode)
-                rootView?.let { RetroDisplayController.applyAspectLayout(rv, it.width, it.height, mode, force = true) }
+                if (RetroDisplayController.needsNativeReload(isSwanActive(active), prev, mode)) {
+                    performHotReload(rv, active, "Экран: ${mode.label}")
+                    return
+                }
+                scheduleAspectRealign(rv, force = true)
                 pulsePreviewFrames(100L)
             }
             "preset" -> if (value != null) {
@@ -703,19 +861,27 @@ class RetroEmulationActivity : ComponentActivity() {
             Ps1AutoTune.PIN_SHADER -> {
                 if (isPs1) {
                     Ps1AutoTune.setOverride(this, active.id, Ps1AutoTune.PIN_SHADER, value)
-                    RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, active.id, casting))
+                    applyShaderDebounced(rv, Ps1AutoTune.effectiveShader(this, active.id, casting), 160L)
                 } else if (value != null) {
                     val sh = RetroShaderMode.fromId(value)
                     RetroDisplayController.setShader(this, sh)
-                    RetroDisplayController.applyShaderLive(rv, sh)
+                    applyShaderDebounced(rv, sh, 160L)
                 }
-                pulsePreviewFrames(120L)
             }
             else -> if (isPs1) {
                 Ps1AutoTune.setOverride(this, active.id, key, value)
+                calibrationStartMs = android.os.SystemClock.elapsedRealtime()
+                windowStartMs = calibrationStartMs
+                windowFrames = 0
+                val isSwanGl = Ps1AutoTune.effectiveCore(this, active.id) == Ps1CoreChoice.SWANSTATION &&
+                    Ps1AutoTune.effectiveSwanRenderer(this, active.id) == "OpenGL"
+                if (isSwanGl && Ps1AutoTune.isHeavySwanKey(key)) {
+                    performHotReload(rv, active, "Применяем чисто без сбоя текстур...")
+                    return
+                }
                 rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, casting))
-                rootView?.let { RetroDisplayController.applyAspectLayout(rv, it.width, it.height, RetroDisplayController.getAspect(this), force = true) }
-                pulsePreviewFrames(240L)
+                scheduleAspectRealign(rv, force = true)
+                pulsePreviewFrames(200L)
             }
         }
         refreshMenuLabels()
@@ -830,8 +996,13 @@ class RetroEmulationActivity : ComponentActivity() {
                                     swanCheckDone = true
                                     Ps1AutoTune.markSwanOpenGlOk(this, activeRom.id)
                                     val casting = tvStreamer?.isRunning == true
-                                    rv.updateVariables(*RetroHostConfig.coreVariables(this, activeRom.system, activeRom.id, casting, warmupSafeFilter = false))
-                                    val eff = Ps1AutoTune.resolveSwan(this, activeRom.id, casting)
+                                    val effWarm = Ps1AutoTune.resolveSwan(this, activeRom.id, casting, warmupSafeFilter = true)
+                                    val eff = Ps1AutoTune.resolveSwan(this, activeRom.id, casting, warmupSafeFilter = false)
+                                    if (effWarm.texFilter != eff.texFilter) {
+                                        rv.updateVariables(*RetroHostConfig.coreVariables(this, activeRom.system, activeRom.id, casting, warmupSafeFilter = false))
+                                    }
+                                    tryRestoreHotState(rv, activeRom)
+                                    scheduleAspectRealign(rv, force = true)
                                     LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: кадр ОК (maxLuma=$maxLuma, frames=$renderedFrames, ${eff.scale}× ${eff.texFilter}, ${eff.shader.label})")
                                 } else {
                                     swanBlackHits++
@@ -865,6 +1036,8 @@ class RetroEmulationActivity : ComponentActivity() {
     override fun onDestroy() {
         swanCheckHandler.removeCallbacksAndMessages(null)
         previewPulseHandler.removeCallbacksAndMessages(null)
+        aspectRealignHandler.removeCallbacksAndMessages(null)
+        shaderDebounceHandler.removeCallbacksAndMessages(null)
         runCatching { tvStreamer?.stop() }; tvStreamer = null
         RetroCaptureService.stop(this)
         if (!exiting && !isChangingConfigurations) saveSram()
