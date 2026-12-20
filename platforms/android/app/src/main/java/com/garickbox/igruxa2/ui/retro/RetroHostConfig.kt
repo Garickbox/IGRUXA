@@ -42,7 +42,7 @@ object RetroHostConfig {
                     level >= 2 -> "BilinearBinAlpha"
                     else -> "Nearest"
                 }
-                val msaa = if (!isSoftware && level >= 4 && !tvStreaming && com.garickbox.igruxa2.runtime.DeviceTier.coreCount() >= 8 && !com.garickbox.igruxa2.runtime.DeviceTier.isLowEnd(context)) "2" else "1"
+                val msaa = if (!isSoftware && level >= 4 && !tvStreaming && com.garickbox.igruxa2.DeviceTier.coreCount() >= 8 && !com.garickbox.igruxa2.DeviceTier.isLowEnd(context)) "2" else "1"
                 val useThread = if (isSoftware) "true" else "false"
                 arrayOf(
                     Variable("swanstation_BIOS_PatchFastBoot", "true"),

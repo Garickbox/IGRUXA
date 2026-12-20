@@ -1,36 +1,38 @@
 package com.garickbox.igruxa2.ui.retro
 
 import android.content.Context
+import com.garickbox.igruxa2.DeviceTier
+import com.garickbox.igruxa2.Thermals
 import com.garickbox.igruxa2.bios.Ps1BiosManager
 import com.garickbox.igruxa2.catalog.LibrarySystemDirs
-import com.garickbox.igruxa2.runtime.DeviceTier
-import com.garickbox.igruxa2.runtime.Thermals
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Dual-engine PS1 Smart Auto-Tune (v5):
- * - Supports BOTH PCSX-ReARMed (fast NEON 2x) and SwanStation / DuckStation HD
- *   (Hardware OpenGL 1x..4x + PGXP + JINC2BinAlpha, with safe Software fallback).
- * - Unlocked TV ceiling: MAX_TV_LEVEL = MAX_LEVEL (4). No artificial level-2 cap;
- *   if hardware and stream hold, TV gets maximum quality too.
- * - Auto-detects PAL (50 Hz) vs NTSC (60 Hz) from observed rolling median FPS.
- * - 20s launch warm-up, 10s rolling median windows (skips menu/QR/Turbo).
- * - Never downgrades before 2 full minutes (120s) + 6 consecutive bad windows.
- * - Zero automatic `recreate()` during tuning. (Only a one-time safety fallback
- *   from SwanStation OpenGL -> Software if the GPU produces a black screen.)
+ * Independent Dual-Engine PS1 Smart Auto-Tune (v6):
+ * - You pick ANY engine per game (PCSX-ReARMed OR DuckStation / SwanStation).
+ * - Each (game, engine) pair stores its OWN completely independent Auto-Tune
+ *   profile (`game_<romId>__pcsx_rearmed` and `game_<romId>__swanstation`).
+ * - Switching engines NEVER overwrites the other engine's profile and NEVER
+ *   changes the global default core for other games.
+ * - Neither engine ever jumps to the other automatically.
+ * - Unlocked TV ceiling: MAX_TV_LEVEL = MAX_LEVEL (4).
+ * - Auto-detects PAL (50 Hz) vs NTSC (60 Hz), 20s warm-up, 10s median windows,
+ *   2-minute downgrade patience (6 bad windows), beauty floor on 6+/8-core.
+ * - Zero automatic `recreate()` during tuning. (Only a one-time OpenGL -> Software
+ *   fallback strictly inside SwanStation's own profile on black screen / GL error.)
  */
 object Ps1AutoTune {
     private const val PREFS = "igruxa_ps1_autotune"
     private const val KEY_PREFIX = "game_"
+    private const val CORE_PREFIX = "core_"
     private const val CONFIG_FILE = "ps1_autotune.json"
-    private const val TUNING_VERSION = 5
+    private const val TUNING_VERSION = 6
 
     const val MIN_LEVEL = 0
     const val MAX_LEVEL = 4
-    const val MAX_TV_LEVEL = MAX_LEVEL // Unlocked: TV can reach full ULTRA HD if hardware holds
+    const val MAX_TV_LEVEL = MAX_LEVEL
 
-    // Observation timing: skip logos/loading, wait 2 full minutes before ever degrading
     const val WARMUP_MS = 20_000L
     const val WINDOW_MS = 10_000L
     private const val DOWNGRADE_COOLDOWN_MS = 120_000L
@@ -115,22 +117,71 @@ object Ps1AutoTune {
     private val sessionSamples = mutableMapOf<String, MutableList<Float>>()
     private val sessionLastChangeMs = mutableMapOf<String, Long>()
 
-    fun beginSession(romId: String, nowMs: Long) {
-        sessionSamples[romId] = mutableListOf()
-        sessionLastChangeMs[romId] = nowMs
-    }
-
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(context: Context, romId: String): Record? {
-        val raw = prefs(context).getString(KEY_PREFIX + romId, null) ?: return null
-        return runCatching { Record.fromJson(JSONObject(raw)) }.getOrNull()
+    private fun profileKey(romId: String, core: Ps1CoreChoice): String = "${KEY_PREFIX}${romId}__${core.id}"
+    private fun sessionKey(romId: String, core: Ps1CoreChoice): String = "${romId}__${core.id}"
+
+    private fun resolveCoreChoice(context: Context, id: String?): Ps1CoreChoice {
+        if (!id.isNullOrBlank()) {
+            val wanted = Ps1CoreChoice.fromId(id)
+            if (wanted.available(context)) return wanted
+        }
+        return RetroDiagnostics.getPs1CoreChoice(context)
     }
 
-    private fun save(context: Context, romId: String, record: Record?) {
+    private fun getSelectedCore(context: Context, romId: String): Ps1CoreChoice {
+        val raw = prefs(context).getString(CORE_PREFIX + romId, null)
+        if (!raw.isNullOrBlank()) return resolveCoreChoice(context, raw)
+        // Migrate legacy flat record's core if present
+        val legacyRaw = prefs(context).getString(KEY_PREFIX + romId, null)
+        if (!legacyRaw.isNullOrBlank()) {
+            val legacyCore = runCatching { Record.fromJson(JSONObject(legacyRaw)).appliedCore }.getOrNull()
+            if (!legacyCore.isNullOrBlank()) {
+                val resolved = resolveCoreChoice(context, legacyCore)
+                prefs(context).edit().putString(CORE_PREFIX + romId, resolved.id).apply()
+                return resolved
+            }
+        }
+        return RetroDiagnostics.getPs1CoreChoice(context)
+    }
+
+    private fun setSelectedCore(context: Context, romId: String, core: Ps1CoreChoice) {
+        prefs(context).edit().putString(CORE_PREFIX + romId, core.id).apply()
+        mirrorAllToDisk(context)
+    }
+
+    fun beginSession(romId: String, nowMs: Long) {
+        // Reset session counters cleanly for active game (both keys safe)
+        sessionSamples.keys.filter { it.startsWith("${romId}__") || it == romId }.toList().forEach {
+            sessionSamples[it] = mutableListOf()
+            sessionLastChangeMs[it] = nowMs
+        }
+        val activeKey = romId
+        sessionSamples[activeKey] = mutableListOf()
+        sessionLastChangeMs[activeKey] = nowMs
+    }
+
+    private fun loadForCore(context: Context, romId: String, core: Ps1CoreChoice): Record? {
+        val raw = prefs(context).getString(profileKey(romId, core), null)
+        if (!raw.isNullOrBlank()) {
+            return runCatching { Record.fromJson(JSONObject(raw)) }.getOrNull()
+        }
+        // One-time read migration from legacy flat key only if it belonged to this exact core
+        val legacyRaw = prefs(context).getString(KEY_PREFIX + romId, null) ?: return null
+        val legacy = runCatching { Record.fromJson(JSONObject(legacyRaw)) }.getOrNull() ?: return null
+        val legacyCoreId = legacy.appliedCore ?: Ps1CoreChoice.PCSX_REARMED.id
+        return if (legacyCoreId == core.id) legacy else null
+    }
+
+    fun load(context: Context, romId: String): Record? =
+        loadForCore(context, romId, getSelectedCore(context, romId))
+
+    private fun saveForCore(context: Context, romId: String, core: Ps1CoreChoice, record: Record?) {
         prefs(context).edit().apply {
-            if (record == null) remove(KEY_PREFIX + romId)
-            else putString(KEY_PREFIX + romId, record.toJson().toString())
+            val key = profileKey(romId, core)
+            if (record == null) remove(key)
+            else putString(key, record.toJson().toString())
         }.apply()
         mirrorAllToDisk(context)
     }
@@ -139,8 +190,11 @@ object Ps1AutoTune {
         val all = prefs(context).all
         val root = JSONObject()
         all.entries.sortedBy { it.key }.forEach { (k, v) ->
-            if (k.startsWith(KEY_PREFIX) && v is String) {
-                runCatching { root.put(k.removePrefix(KEY_PREFIX), JSONObject(v)) }
+            when {
+                k.startsWith(CORE_PREFIX) && v is String -> root.put(k, v)
+                k.startsWith(KEY_PREFIX) && v is String -> runCatching {
+                    root.put(k.removePrefix(KEY_PREFIX), JSONObject(v))
+                }
             }
         }
         LibrarySystemDirs.writeConfigJson(context, CONFIG_FILE, root.toString(2))
@@ -222,12 +276,6 @@ object Ps1AutoTune {
         return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) * 0.5f
     }
 
-    private fun resolveCoreChoice(context: Context, id: String?): Ps1CoreChoice {
-        val wanted = Ps1CoreChoice.fromId(id)
-        if (wanted.available(context)) return wanted
-        return RetroDiagnostics.getPs1CoreChoice(context)
-    }
-
     private fun defaultSwanRenderer(context: Context): String =
         if (DeviceTier.isLowEnd(context)) "Software" else "OpenGL"
 
@@ -251,12 +299,17 @@ object Ps1AutoTune {
     }
 
     fun ensureApplied(context: Context, romId: String): Record {
+        val activeCore = getSelectedCore(context, romId)
         val biosOk = Ps1BiosManager.hasValidBios(context) && !Ps1BiosManager.isPreferHle(context)
-        load(context, romId)?.let { existing ->
-            val activeCore = resolveCoreChoice(context, existing.appliedCore ?: RetroDiagnostics.getPs1CoreChoice(context).id)
-            // Heal older records (e.g. v4 artificial tvMaxLevel=2 or old 49 fps downgrade)
-            if (existing.enabled && !existing.manualDisabled && (existing.tuningVersion < TUNING_VERSION || existing.tvMaxLevel < MAX_TV_LEVEL)) {
+        loadForCore(context, romId, activeCore)?.let { existing ->
+            // Heal older records into v6 per-engine slot while preserving this engine's progress
+            if (existing.tuningVersion < TUNING_VERSION || existing.tvMaxLevel < MAX_TV_LEVEL || existing.appliedCore != activeCore.id) {
                 val (healedLevel, tierLabel) = startLevelForDevice(context)
+                val targetLevel = if (existing.manualDisabled) {
+                    existing.qualityLevel.coerceIn(MIN_LEVEL, MAX_LEVEL)
+                } else {
+                    maxOf(existing.qualityLevel, healedLevel).coerceIn(MIN_LEVEL, MAX_LEVEL)
+                }
                 val renderer = if (activeCore == Ps1CoreChoice.SWANSTATION) {
                     if (existing.swanFailed) "Software" else defaultSwanRenderer(context)
                 } else existing.swanRenderer
@@ -264,33 +317,31 @@ object Ps1AutoTune {
                     tuningVersion = TUNING_VERSION,
                     tierLabel = tierLabel,
                     appliedCore = activeCore.id,
-                    appliedPreset = presetForLevel(healedLevel).id,
-                    qualityLevel = maxOf(existing.qualityLevel, healedLevel).coerceIn(MIN_LEVEL, MAX_LEVEL),
-                    maxSafeLevel = MAX_LEVEL,
-                    tvMaxLevel = MAX_TV_LEVEL,
-                    targetFps = existing.targetFps,
+                    appliedPreset = presetForLevel(targetLevel).id,
+                    qualityLevel = targetLevel,
+                    maxSafeLevel = if (existing.manualDisabled) existing.maxSafeLevel else MAX_LEVEL,
+                    tvMaxLevel = if (existing.manualDisabled) existing.tvMaxLevel else MAX_TV_LEVEL,
                     swanRenderer = renderer,
                     goodStreak = 0,
                     badStreak = 0,
-                    changes = changesFor(context, activeCore, maxOf(existing.qualityLevel, healedLevel).coerceIn(MIN_LEVEL, MAX_LEVEL), biosOk, existing.targetFps, renderer),
+                    changes = changesFor(context, activeCore, targetLevel, biosOk, existing.targetFps, renderer),
                 )
-                save(context, romId, healed)
-                LibrarySystemDirs.appendLaunchLog(context, "AutoTune v5: обновлён (${activeCore.label}, ТВ потолок ур.$MAX_TV_LEVEL, старт ур.${healed.qualityLevel})")
+                saveForCore(context, romId, activeCore, healed)
+                LibrarySystemDirs.appendLaunchLog(context, "AutoTune v6 [${activeCore.label}]: отдельный профиль готов (ур.${healed.qualityLevel}, ТВ до ур.${healed.tvMaxLevel})")
                 return healed
             }
             return existing
         }
 
         val (startLevel, tierLabel) = startLevelForDevice(context)
-        val preferred = RetroDiagnostics.getPs1CoreChoice(context)
-        val renderer = defaultSwanRenderer(context)
+        val renderer = if (activeCore == Ps1CoreChoice.SWANSTATION) defaultSwanRenderer(context) else "OpenGL"
         val record = Record(
             tuningVersion = TUNING_VERSION,
             enabled = true,
             manualDisabled = false,
             tierLabel = tierLabel,
-            previousCore = preferred.id,
-            appliedCore = preferred.id,
+            previousCore = activeCore.id,
+            appliedCore = activeCore.id,
             previousPreset = RetroDisplayController.getPreset(context).id,
             appliedPreset = presetForLevel(startLevel).id,
             qualityLevel = startLevel,
@@ -301,73 +352,88 @@ object Ps1AutoTune {
             swanFailed = false,
             goodStreak = 0,
             badStreak = 0,
-            changes = changesFor(context, preferred, startLevel, biosOk, 0, renderer),
+            changes = changesFor(context, activeCore, startLevel, biosOk, 0, renderer),
         )
-        save(context, romId, record)
+        saveForCore(context, romId, activeCore, record)
         return record
     }
 
     /**
-     * Switches PS1 core while keeping Smart Auto-Tune v5 ENABLED for the new core.
+     * Switches PS1 core strictly for THIS game:
+     * - Leaves the other engine's saved Auto-Tune profile completely untouched!
+     * - Does NOT overwrite the global default core for other games!
+     * - Initializes (or resumes) the chosen engine's own independent Auto-Tune profile!
      */
     fun switchCore(context: Context, romId: String, nextCore: Ps1CoreChoice): Record {
-        RetroDiagnostics.setPs1CoreChoice(context, nextCore)
+        setSelectedCore(context, romId, nextCore)
         val biosOk = Ps1BiosManager.hasValidBios(context) && !Ps1BiosManager.isPreferHle(context)
-        val (startLevel, tierLabel) = startLevelForDevice(context)
-        val renderer = if (nextCore == Ps1CoreChoice.SWANSTATION) defaultSwanRenderer(context) else "OpenGL"
-        val prev = load(context, romId)
-        val updated = Record(
-            tuningVersion = TUNING_VERSION,
-            enabled = true,
-            manualDisabled = false,
-            tierLabel = tierLabel,
-            previousCore = prev?.previousCore ?: nextCore.id,
-            appliedCore = nextCore.id,
-            previousPreset = prev?.previousPreset ?: RetroDisplayController.getPreset(context).id,
-            appliedPreset = presetForLevel(startLevel).id,
-            qualityLevel = startLevel,
-            maxSafeLevel = MAX_LEVEL,
-            tvMaxLevel = MAX_TV_LEVEL,
-            targetFps = prev?.targetFps ?: 0,
-            swanRenderer = renderer,
-            swanFailed = false, // Allow fresh Hardware OpenGL attempt when user explicitly switches to DuckStation/Swan
-            goodStreak = 0,
-            badStreak = 0,
-            changes = changesFor(context, nextCore, startLevel, biosOk, prev?.targetFps ?: 0, renderer),
-        )
-        save(context, romId, updated)
-        sessionSamples.remove(romId)
-        sessionLastChangeMs.remove(romId)
-        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v5: смена движка → ${nextCore.label} (renderer=$renderer, ур.$startLevel, Автотюн ВКЛ)")
-        return updated
+        val existing = loadForCore(context, romId, nextCore)
+        val rec = if (existing != null && !existing.manualDisabled) {
+            // Resume this engine's own saved profile (if SwanStation OpenGL previously failed, allow fresh retry on explicit switch)
+            val renderer = if (nextCore == Ps1CoreChoice.SWANSTATION) defaultSwanRenderer(context) else existing.swanRenderer
+            existing.copy(
+                tuningVersion = TUNING_VERSION,
+                enabled = true,
+                appliedCore = nextCore.id,
+                swanRenderer = renderer,
+                swanFailed = false,
+                goodStreak = 0,
+                badStreak = 0,
+                changes = changesFor(context, nextCore, existing.qualityLevel, biosOk, existing.targetFps, renderer),
+            )
+        } else {
+            val (startLevel, tierLabel) = startLevelForDevice(context)
+            val renderer = if (nextCore == Ps1CoreChoice.SWANSTATION) defaultSwanRenderer(context) else "OpenGL"
+            Record(
+                tuningVersion = TUNING_VERSION,
+                enabled = true,
+                manualDisabled = false,
+                tierLabel = tierLabel,
+                previousCore = nextCore.id,
+                appliedCore = nextCore.id,
+                previousPreset = RetroDisplayController.getPreset(context).id,
+                appliedPreset = presetForLevel(startLevel).id,
+                qualityLevel = startLevel,
+                maxSafeLevel = MAX_LEVEL,
+                tvMaxLevel = MAX_TV_LEVEL,
+                targetFps = existing?.targetFps ?: 0,
+                swanRenderer = renderer,
+                swanFailed = false,
+                goodStreak = 0,
+                badStreak = 0,
+                changes = changesFor(context, nextCore, startLevel, biosOk, existing?.targetFps ?: 0, renderer),
+            )
+        }
+        saveForCore(context, romId, nextCore, rec)
+        val sk = sessionKey(romId, nextCore)
+        sessionSamples.remove(sk)
+        sessionLastChangeMs.remove(sk)
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v6: выбран ${nextCore.label} (отдельный профиль, ур.${rec.qualityLevel}, Автотюн ВКЛ)")
+        return rec
     }
 
     /**
-     * Called once by the black-screen watchdog if SwanStation OpenGL outputs pure black
-     * frames or fails context creation on this device GPU.
+     * Strictly inside SwanStation's own profile: if OpenGL outputs black frames or errors,
+     * switch renderer OpenGL -> Software HD once. NEVER touches PCSX-ReARMed.
      */
     fun markSwanOpenGlFailed(context: Context, romId: String, reason: String) {
-        val rec = load(context, romId) ?: return
+        val core = Ps1CoreChoice.SWANSTATION
+        val rec = loadForCore(context, romId, core) ?: return
         val biosOk = Ps1BiosManager.hasValidBios(context) && !Ps1BiosManager.isPreferHle(context)
         val updated = rec.copy(
             swanRenderer = "Software",
             swanFailed = true,
-            appliedCore = Ps1CoreChoice.SWANSTATION.id,
+            appliedCore = core.id,
             goodStreak = 0,
             badStreak = 0,
-            changes = changesFor(context, Ps1CoreChoice.SWANSTATION, rec.qualityLevel, biosOk, rec.targetFps, "Software"),
+            changes = changesFor(context, core, rec.qualityLevel, biosOk, rec.targetFps, "Software"),
         )
-        save(context, romId, updated)
+        saveForCore(context, romId, core, updated)
         LibrarySystemDirs.appendLaunchLog(context, "DuckStation/Swan OpenGL: $reason → авто-откат на Software HD")
     }
 
     fun effectiveCore(context: Context, romId: String?): Ps1CoreChoice {
-        if (!romId.isNullOrBlank()) {
-            val rec = load(context, romId)
-            if (rec != null && rec.enabled && !rec.manualDisabled && !rec.appliedCore.isNullOrBlank()) {
-                return resolveCoreChoice(context, rec.appliedCore)
-            }
-        }
+        if (!romId.isNullOrBlank()) return getSelectedCore(context, romId)
         return RetroDiagnostics.getPs1CoreChoice(context)
     }
 
@@ -414,7 +480,7 @@ object Ps1AutoTune {
     fun effectiveSwanRenderer(context: Context, romId: String?): String {
         if (DeviceTier.isLowEnd(context)) return "Software"
         if (romId.isNullOrBlank()) return "OpenGL"
-        val rec = load(context, romId) ?: return "OpenGL"
+        val rec = loadForCore(context, romId, Ps1CoreChoice.SWANSTATION) ?: return "OpenGL"
         if (rec.swanFailed) return "Software"
         return when (rec.swanRenderer) {
             "Software" -> "Software"
@@ -429,14 +495,14 @@ object Ps1AutoTune {
         tvStreaming: Boolean,
         nowMs: Long,
     ): StepDecision {
-        val rec = load(context, romId) ?: return StepDecision.None
+        val activeCore = getSelectedCore(context, romId)
+        val rec = loadForCore(context, romId, activeCore) ?: return StepDecision.None
         if (!rec.enabled || rec.manualDisabled) return StepDecision.None
         if (measuredFps < 10f) return StepDecision.None
 
-        val activeCore = resolveCoreChoice(context, rec.appliedCore ?: RetroDiagnostics.getPs1CoreChoice(context).id)
         val renderer = if (activeCore == Ps1CoreChoice.SWANSTATION) effectiveSwanRenderer(context, romId) else "OpenGL"
-
-        val samples = sessionSamples.getOrPut(romId) { mutableListOf() }
+        val sk = sessionKey(romId, activeCore)
+        val samples = sessionSamples.getOrPut(sk) { mutableListOf() }
         samples.add(measuredFps)
         if (samples.size > 6) samples.removeAt(0)
         val med = median(samples)
@@ -446,12 +512,12 @@ object Ps1AutoTune {
             target = 60
         } else if (target == 0 && samples.size >= 2 && med in 47f..52.5f) {
             target = 50
-            LibrarySystemDirs.appendLaunchLog(context, "AutoTune: определена частота PAL 50Hz (медиана ${med.toInt()} fps — это норма)")
+            LibrarySystemDirs.appendLaunchLog(context, "AutoTune [${activeCore.label}]: определена частота PAL 50Hz (медиана ${med.toInt()} fps — это норма)")
         }
         val effectiveTarget = if (target == 50) 50f else 60f
-        val healthyFloor = effectiveTarget * 0.94f // 47.0 fps PAL / 56.4 fps NTSC
-        val badFloor = effectiveTarget * 0.88f     // 44.0 fps PAL / 52.8 fps NTSC
-        val severeFloor = effectiveTarget * 0.70f  // 35.0 fps PAL / 42.0 fps NTSC
+        val healthyFloor = effectiveTarget * 0.94f
+        val badFloor = effectiveTarget * 0.88f
+        val severeFloor = effectiveTarget * 0.70f
 
         Thermals.poll(context, WINDOW_MS)
         val overheated = (Thermals.cpu != Thermals.NONE && Thermals.cpu >= OVERHEAT_CPU_C) ||
@@ -459,7 +525,7 @@ object Ps1AutoTune {
         val biosOk = Ps1BiosManager.hasValidBios(context) && !Ps1BiosManager.isPreferHle(context)
         val hardCap = if (tvStreaming) rec.tvMaxLevel else rec.maxSafeLevel
         val cur = rec.qualityLevel.coerceIn(MIN_LEVEL, hardCap)
-        val lastChange = sessionLastChangeMs.getOrPut(romId) { nowMs }
+        val lastChange = sessionLastChangeMs.getOrPut(sk) { nowMs }
         val elapsedSinceChange = nowMs - lastChange
 
         val tag = if (tvStreaming) "ТВ-авто" else "Авто"
@@ -481,8 +547,8 @@ object Ps1AutoTune {
                     badStreak = 0,
                     changes = changesFor(context, activeCore, nextLevel, biosOk, target, renderer),
                 )
-                save(context, romId, updated)
-                sessionLastChangeMs[romId] = nowMs
+                saveForCore(context, romId, activeCore, updated)
+                sessionLastChangeMs[sk] = nowMs
                 samples.clear()
                 val sh = shaderForLevel(nextLevel)
                 val extra = if (activeCore == Ps1CoreChoice.SWANSTATION && renderer != "Software") {
@@ -491,7 +557,7 @@ object Ps1AutoTune {
                 LibrarySystemDirs.appendLaunchLog(context, "$tag [$coreShort]: вверх $cur→$nextLevel (медиана ${med.toInt()} fps, $hz$extra, ${sh.label})")
                 return StepDecision.UpdateLive("$tag ($coreShort): ур.$nextLevel (${sh.label}$extra)", nextLevel, sh)
             }
-            save(context, romId, rec.copy(targetFps = target, goodStreak = newGood, badStreak = 0))
+            saveForCore(context, romId, activeCore, rec.copy(targetFps = target, goodStreak = newGood, badStreak = 0))
             return StepDecision.None
         }
 
@@ -511,43 +577,48 @@ object Ps1AutoTune {
                     badStreak = 0,
                     changes = changesFor(context, activeCore, nextLevel, biosOk, target, renderer),
                 )
-                save(context, romId, updated)
-                sessionLastChangeMs[romId] = nowMs
+                saveForCore(context, romId, activeCore, updated)
+                sessionLastChangeMs[sk] = nowMs
                 samples.clear()
                 val sh = shaderForLevel(nextLevel)
                 val reason = if (overheated) "нагрев" else "медиана ${med.toInt()} fps за 2 мин"
                 LibrarySystemDirs.appendLaunchLog(context, "$tag [$coreShort]: вниз $cur→$nextLevel ($reason, ${sh.label})")
                 return StepDecision.UpdateLive("$tag ($coreShort): $reason → ур.$nextLevel (${sh.label})", nextLevel, sh)
             }
-            save(context, romId, rec.copy(targetFps = target, goodStreak = 0, badStreak = newBad))
+            saveForCore(context, romId, activeCore, rec.copy(targetFps = target, goodStreak = 0, badStreak = newBad))
             return StepDecision.None
         }
 
         if (target != rec.targetFps) {
-            save(context, romId, rec.copy(targetFps = target))
+            saveForCore(context, romId, activeCore, rec.copy(targetFps = target))
         }
         return StepDecision.None
     }
 
+    /**
+     * Disables Auto-Tune strictly for the CURRENT active engine of this game.
+     * The other engine's Auto-Tune profile stays untouched.
+     */
     fun markManualOverride(context: Context, romId: String) {
-        val rec = load(context, romId) ?: return
+        val core = getSelectedCore(context, romId)
+        val rec = loadForCore(context, romId, core) ?: return
         if (!rec.manualDisabled) {
-            save(context, romId, rec.copy(enabled = false, manualDisabled = true))
+            saveForCore(context, romId, core, rec.copy(enabled = false, manualDisabled = true))
         }
     }
 
+    /**
+     * Resets Auto-Tune strictly for the CURRENT active engine of this game.
+     * The other engine's saved profile remains untouched.
+     */
     fun reset(context: Context, romId: String): Boolean {
-        val rec = load(context, romId) ?: return false
-        rec.previousCore?.let { prev ->
-            RetroDiagnostics.setPs1CoreChoice(context, Ps1CoreChoice.fromId(prev))
-        }
-        rec.previousPreset?.let { prev ->
-            RetroDisplayController.setPreset(context, EnginePreset.fromId(prev))
-        }
-        save(context, romId, null)
-        sessionSamples.remove(romId)
-        sessionLastChangeMs.remove(romId)
-        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v5: сброшен вручную для $romId")
+        val core = getSelectedCore(context, romId)
+        val rec = loadForCore(context, romId, core) ?: return false
+        saveForCore(context, romId, core, null)
+        val sk = sessionKey(romId, core)
+        sessionSamples.remove(sk)
+        sessionLastChangeMs.remove(sk)
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v6 [${core.label}]: сброшен вручную для $romId")
         return true
     }
 
@@ -564,9 +635,9 @@ object Ps1AutoTune {
     }
 
     fun describe(context: Context, romId: String): String {
-        val rec = load(context, romId) ?: return "Автоподстройка не запускалась"
-        if (rec.manualDisabled) return "Отключена (ручная настройка)"
-        val active = resolveCoreChoice(context, rec.appliedCore)
+        val active = getSelectedCore(context, romId)
+        val rec = loadForCore(context, romId, active) ?: return "Автоподстройка не запускалась"
+        if (rec.manualDisabled) return "Отключена для ${active.label} (ручная настройка)"
         val extra = if (active == Ps1CoreChoice.SWANSTATION) " [${effectiveSwanRenderer(context, romId)}]" else ""
         return "${rec.tierLabel}$extra [ур.${rec.qualityLevel}/$MAX_LEVEL, ТВ до ${rec.tvMaxLevel}/$MAX_LEVEL]: ${rec.changes.joinToString(", ")}"
     }

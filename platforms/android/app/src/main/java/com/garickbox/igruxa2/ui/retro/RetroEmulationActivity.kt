@@ -429,7 +429,7 @@ class RetroEmulationActivity : ComponentActivity() {
                 val cur = Ps1AutoTune.effectiveCore(this, active.id)
                 val next = if (cur == Ps1CoreChoice.PCSX_REARMED) Ps1CoreChoice.SWANSTATION else Ps1CoreChoice.PCSX_REARMED
                 Ps1AutoTune.switchCore(this, active.id, next)
-                Toast.makeText(this, "Запуск ${next.label} (Автотюн v5 ВКЛ)...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Запуск ${next.label} (свой Автотюн v6 ВКЛ)...", Toast.LENGTH_SHORT).show()
                 saveSram(); recreate()
             }
             RetroQuickMenu.Action.AUTO_TUNE -> {
