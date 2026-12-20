@@ -69,6 +69,8 @@ class RetroQuickMenu(
     private var pcsxDitherLabel = "Авто"
     private var pcsxClockLabel = "Авто"
     private var pinSet: Set<String> = emptySet()
+    private var lockedOn: Boolean = false
+    private var showAdvanced: Boolean = false
 
     private val card: LinearLayout
     private val headerTitle: TextView
@@ -194,6 +196,7 @@ class RetroQuickMenu(
         pcsxDither: String = pcsxDitherLabel,
         pcsxClock: String = pcsxClockLabel,
         pins: Set<String> = pinSet,
+        locked: Boolean = lockedOn,
     ) {
         shaderLabel = shader
         aspectLabel = aspect
@@ -221,6 +224,7 @@ class RetroQuickMenu(
         pcsxDitherLabel = pcsxDither
         pcsxClockLabel = pcsxClock
         pinSet = pins
+        lockedOn = locked
         headerTitle.text = "✿ $title$fpsBadgeText"
         rebuildItems()
     }
@@ -333,34 +337,44 @@ class RetroQuickMenu(
         val visual = mutableListOf<Cell>()
         if (showPs1AutoTune) {
             visual += Cell("Автотюн: $autoModeLabel ▾", accent = true) { v -> openDropdown(v, "autoMode") }
-            if (showPs1CoreSwitch) {
-                visual += Cell("Движок: $coreLabel ▾") { v -> openDropdown(v, "core") }
-            } else {
-                visual += ddCell("Шейдер", shaderLabel, Ps1AutoTune.PIN_SHADER)
-            }
+            visual += Cell(
+                label = if (lockedOn) "🔒 Заморожено" else "🔓 Заморозить",
+                accent = lockedOn,
+                onClick = { onDropdownSelected("toggleLock", null) },
+            )
+            visual += ddCell("Экран", aspectLabel, "aspect")
             if (isSwanActive) {
                 visual += ddCell("Разреш.", resLabel, Ps1AutoTune.PIN_RES_SCALE)
-                visual += ddCell("Фильтр", filterLabel, Ps1AutoTune.PIN_TEX_FILTER)
-                visual += ddCell("Шейдер", shaderLabel, Ps1AutoTune.PIN_SHADER)
-                visual += ddCell("PGXP", pgxpLabel, Ps1AutoTune.PIN_PGXP)
-                visual += ddCell("MSAA", msaaLabel, Ps1AutoTune.PIN_MSAA)
-                visual += ddCell("Цвет", trueColorLabel, Ps1AutoTune.PIN_TRUE_COLOR)
-                visual += ddCell("Chroma", chromaLabel, Ps1AutoTune.PIN_CHROMA)
-                visual += ddCell("16:9 Hack", wideLabel, Ps1AutoTune.PIN_WIDESCREEN)
-                visual += ddCell("Края", cropLabel, Ps1AutoTune.PIN_CROP_MODE)
-                visual += ddCell("Экран", aspectLabel, "aspect")
             } else {
                 visual += ddCell("Разреш.", pcsxEnhLabel, Ps1AutoTune.PIN_PCSX_ENH)
-                if (showPs1CoreSwitch) visual += ddCell("Шейдер", shaderLabel, Ps1AutoTune.PIN_SHADER)
-                visual += ddCell("Skip", pcsxSkipLabel, Ps1AutoTune.PIN_PCSX_SKIP)
-                visual += ddCell("Dither", pcsxDitherLabel, Ps1AutoTune.PIN_PCSX_DITHER)
-                visual += ddCell("Clock", pcsxClockLabel, Ps1AutoTune.PIN_PCSX_CLOCK)
-                visual += ddCell("Экран", aspectLabel, "aspect")
             }
-            addSectionLabel("КАРТИНКА И АВТОТЮН  (● = закреплено вручную)")
+            visual += ddCell("Шейдер", shaderLabel, Ps1AutoTune.PIN_SHADER)
+            if (showPs1CoreSwitch) {
+                visual += Cell("Движок: $coreLabel ▾") { v -> openDropdown(v, "core") }
+            }
+            visual += Cell(if (showAdvanced) "⚙ Меньше ▴" else "⚙ Ещё (профи) ▾") {
+                showAdvanced = !showAdvanced
+                rebuildItems()
+            }
+            if (showAdvanced) {
+                if (isSwanActive) {
+                    visual += ddCell("Фильтр", filterLabel, Ps1AutoTune.PIN_TEX_FILTER)
+                    visual += ddCell("PGXP", pgxpLabel, Ps1AutoTune.PIN_PGXP)
+                    visual += ddCell("MSAA", msaaLabel, Ps1AutoTune.PIN_MSAA)
+                    visual += ddCell("Цвет", trueColorLabel, Ps1AutoTune.PIN_TRUE_COLOR)
+                    visual += ddCell("Chroma", chromaLabel, Ps1AutoTune.PIN_CHROMA)
+                    visual += ddCell("16:9 Hack", wideLabel, Ps1AutoTune.PIN_WIDESCREEN)
+                    visual += ddCell("Края", cropLabel, Ps1AutoTune.PIN_CROP_MODE)
+                } else {
+                    visual += ddCell("Skip", pcsxSkipLabel, Ps1AutoTune.PIN_PCSX_SKIP)
+                    visual += ddCell("Dither", pcsxDitherLabel, Ps1AutoTune.PIN_PCSX_DITHER)
+                    visual += ddCell("Clock", pcsxClockLabel, Ps1AutoTune.PIN_PCSX_CLOCK)
+                }
+            }
+            addSectionLabel(if (lockedOn) "КАРТИНКА (🔒 ЗАФИКСИРОВАНО)" else "КАРТИНКА И АВТОТЮН")
         } else {
-            visual += ddCell("Шейдер", shaderLabel, "shader")
             visual += ddCell("Экран", aspectLabel, "aspect")
+            visual += ddCell("Шейдер", shaderLabel, "shader")
             visual += ddCell("Режим", presetLabel, "preset")
             addSectionLabel("КАРТИНКА")
         }
@@ -376,7 +390,7 @@ class RetroQuickMenu(
             add(Cell(if (muted) "🔇 Звук ВЫКЛ" else "🔊 Звук ВКЛ") { onAction(Action.MUTE) })
             add(Cell(if (autoHideOn) "👻 Автоскрытие" else "👻 Тач всегда") { onAction(Action.AUTO_HIDE_PAD) })
             add(Cell("🎮 $playersLabel") { onAction(Action.SWAP_PLAYERS) })
-            if (showPs1AutoTune && pinSet.isNotEmpty()) {
+            if (showPs1AutoTune && (pinSet.isNotEmpty() || lockedOn)) {
                 add(Cell("↺ Сброс в Авто") { onDropdownSelected("resetPins", null) })
             }
             add(Cell("■ На главную") { hide(); onAction(Action.EXIT) })

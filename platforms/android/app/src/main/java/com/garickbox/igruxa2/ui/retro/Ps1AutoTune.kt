@@ -29,7 +29,7 @@ object Ps1AutoTune {
     private const val KEY_PREFIX = "game_"
     private const val CORE_PREFIX = "core_"
     private const val CONFIG_FILE = "ps1_autotune.json"
-    private const val TUNING_VERSION = 10
+    private const val TUNING_VERSION = 11
     const val MIN_LEVEL = 0
     const val MAX_LEVEL = 6
     const val MAX_TV_LEVEL = MAX_LEVEL
@@ -102,6 +102,7 @@ object Ps1AutoTune {
         val autoMode: String = MODE_BALANCED,
         val pins: Map<String, String> = emptyMap(),
         val ceilingLevel: Int = -1, // -1 = unknown; >= 0 = max stable level found for this game/mode
+        val locked: Boolean = false, // true = frozen settings, Auto-Tune stops touching this game
     ) {
         fun toJson(): JSONObject {
             val pinsObj = JSONObject()
@@ -127,6 +128,7 @@ object Ps1AutoTune {
                 .put("swanLastReason", swanLastReason)
                 .put("autoMode", autoMode)
                 .put("ceilingLevel", ceilingLevel)
+                .put("locked", locked)
                 .put("pins", pinsObj)
         }
 
@@ -168,6 +170,7 @@ object Ps1AutoTune {
                     autoMode = o.optString("autoMode", MODE_BALANCED).ifBlank { MODE_BALANCED },
                     pins = pinsMap,
                     ceilingLevel = o.optInt("ceilingLevel", -1),
+                    locked = o.optBoolean("locked", false),
                 )
             }
         }
@@ -195,7 +198,7 @@ object Ps1AutoTune {
         val trueColor: Boolean,
         val chroma: Boolean,
         val widescreen: Boolean,
-        val cropMode: String, // "None" | "OnlyOverscan" | "Borders"
+        val cropMode: String, // "None" | "Overscan" | "Borders"
     )
 
     data class EffectivePcsx(
@@ -274,9 +277,9 @@ object Ps1AutoTune {
     }
 
     fun autoModeLabel(mode: String): String = when (mode) {
-        MODE_COMPACT -> "Авто · Компакт+Фильтры"
-        MODE_HD -> "Авто · Чистое HD/2K"
-        else -> "Авто · Баланс"
+        MODE_COMPACT -> "Плавность (FPS)"
+        MODE_HD -> "Красота (HD+)"
+        else -> "Баланс (720p)"
     }
 
     fun getAutoMode(context: Context, romId: String?): String {
@@ -312,23 +315,23 @@ object Ps1AutoTune {
         val sk = sessionKey(romId, core)
         sessionSamples.remove(sk)
         sessionLastWarningMs.remove(sk)
-        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v10 [${core.label}]: ${if (value == null) "$key -> Авто" else "$key = $value (закреп)"}")
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11 [${core.label}]: ${if (value == null) "$key -> Авто" else "$key = $value (закреп)"}")
     }
 
     fun clearAllOverrides(context: Context, romId: String) {
         val core = getSelectedCore(context, romId)
         val rec = loadForCore(context, romId, core) ?: return
-        saveForCore(context, romId, core, rec.copy(enabled = true, manualDisabled = false, pins = emptyMap(), goodStreak = 0, badStreak = 0, ceilingLevel = -1))
-        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v10 [${core.label}]: все ручные правки и потолок сброшены в Авто")
+        saveForCore(context, romId, core, rec.copy(enabled = true, manualDisabled = false, pins = emptyMap(), goodStreak = 0, badStreak = 0, ceilingLevel = -1, locked = false))
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11 [${core.label}]: сброс правок, потолка и заморозки -> Авто")
     }
 
     fun setAutoMode(context: Context, romId: String, mode: String) {
         val core = getSelectedCore(context, romId)
         val rec = loadForCore(context, romId, core) ?: ensureApplied(context, romId)
         val startLvl = when (mode) {
-            MODE_COMPACT -> 4.coerceAtMost(MAX_LEVEL)
+            MODE_COMPACT -> 2
             MODE_HD -> startLevelForDevice(context).first.coerceAtLeast(3)
-            else -> startLevelForDevice(context).first
+            else -> startLevelForDevice(context).first.coerceAtLeast(3)
         }
         val biosOk = Ps1BiosManager.hasValidBios(context) && !Ps1BiosManager.isPreferHle(context)
         val renderer = if (core == Ps1CoreChoice.SWANSTATION) effectiveSwanRenderer(context, romId) else "OpenGL"
@@ -340,13 +343,42 @@ object Ps1AutoTune {
             goodStreak = 0,
             badStreak = 0,
             ceilingLevel = -1,
+            locked = false,
             changes = changesFor(context, core, startLvl, biosOk, rec.targetFps, renderer, mode, rec.pins),
         )
         saveForCore(context, romId, core, updated)
         val sk = sessionKey(romId, core)
         sessionSamples.remove(sk)
         sessionLastWarningMs.remove(sk)
-        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v10 [${core.label}]: режим -> ${autoModeLabel(mode)}")
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11 [${core.label}]: режим -> ${autoModeLabel(mode)}")
+    }
+
+    fun isLocked(context: Context, romId: String?): Boolean {
+        if (romId.isNullOrBlank()) return false
+        return load(context, romId)?.locked == true
+    }
+
+    fun setLocked(context: Context, romId: String, locked: Boolean, reason: String = "вручную") {
+        val core = getSelectedCore(context, romId)
+        val rec = loadForCore(context, romId, core) ?: ensureApplied(context, romId)
+        if (rec.locked == locked) return
+        saveForCore(context, romId, core, rec.copy(locked = locked, goodStreak = 0, badStreak = 0))
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11 [${core.label}]: ${if (locked) "ЗАМОРОЖЕНО ($reason, ур.${rec.qualityLevel}/$MAX_LEVEL)" else "разморожено ($reason)"}")
+    }
+
+    fun toggleLocked(context: Context, romId: String): Boolean {
+        val next = !isLocked(context, romId)
+        setLocked(context, romId, next, "кнопка в меню")
+        return next
+    }
+
+    fun autoFreezeAfterCalibration(context: Context, romId: String): Boolean {
+        val core = getSelectedCore(context, romId)
+        val rec = loadForCore(context, romId, core) ?: return false
+        if (rec.locked || rec.manualDisabled) return false
+        saveForCore(context, romId, core, rec.copy(locked = true, goodStreak = 0, badStreak = 0))
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11 [${core.label}]: калибровка 2 мин завершена -> ЗАМОРОЖЕНО (ур.${rec.qualityLevel}/$MAX_LEVEL)")
+        return true
     }
 
     fun shaderForLevel(level: Int, mode: String = MODE_BALANCED, isSwanGl: Boolean = false): RetroShaderMode = when {
@@ -368,9 +400,9 @@ object Ps1AutoTune {
             else -> RetroShaderMode.SHARP
         }
         else -> when {
-            level <= 0 -> RetroShaderMode.OFF
-            level <= 3 -> RetroShaderMode.SHARP
-            level == 4 -> RetroShaderMode.CUT
+            level <= 2 -> RetroShaderMode.OFF
+            level <= 4 -> RetroShaderMode.SHARP
+            level == 5 -> RetroShaderMode.CUT
             else -> RetroShaderMode.CUT2
         }
     }
@@ -382,10 +414,12 @@ object Ps1AutoTune {
     }
 
     private fun autoSwanScale(level: Int, mode: String): Int = when (mode) {
-        MODE_COMPACT -> if (level >= 4) 2 else 1
+        MODE_COMPACT -> when {
+            level <= 1 -> 2
+            else -> 3 // Keep 720p whenever possible; shed shader first!
+        }
         MODE_HD -> when {
-            level <= 0 -> 1
-            level == 1 -> 2
+            level <= 1 -> 2
             level == 2 -> 3
             level == 3 -> 3
             level == 4 -> 4
@@ -393,11 +427,12 @@ object Ps1AutoTune {
             else -> 6
         }
         else -> when {
-            level <= 1 -> 1
-            level == 2 -> 2
+            level <= 0 -> 1
+            level == 1 -> 2
+            level == 2 -> 3
             level == 3 -> 3
             level == 4 -> 4
-            level == 5 -> 4
+            level == 5 -> 5
             else -> 6
         }
     }
@@ -441,15 +476,15 @@ object Ps1AutoTune {
         val texFilter = if (isSoft) "Nearest" else (pins[PIN_TEX_FILTER] ?: autoSwanFilter(level, mode, warmupSafeFilter))
         val shader = pins[PIN_SHADER]?.let { RetroShaderMode.fromId(it) } ?: shaderForLevel(level, mode, isSwanGl = !isSoft)
         val pgxp = if (isSoft) "off" else (pins[PIN_PGXP] ?: when {
-            level <= 1 -> "off"
-            level <= 4 -> "std"
+            level <= 0 -> "off"
+            level <= 5 -> "std"
             else -> "ultra"
         })
         val msaa = if (isSoft) "1" else (pins[PIN_MSAA] ?: if (level >= 6 && !tvStreaming) "2" else "1")
         val trueColor = pins[PIN_TRUE_COLOR]?.toBooleanStrictOrNull() ?: (level >= 2)
         val chroma = pins[PIN_CHROMA]?.toBooleanStrictOrNull() ?: (level >= 2)
         val widescreen = pins[PIN_WIDESCREEN]?.toBooleanStrictOrNull() ?: false
-        val cropMode = pins[PIN_CROP_MODE] ?: "OnlyOverscan"
+        val cropMode = pins[PIN_CROP_MODE] ?: "Overscan"
         return EffectiveSwan(renderer, scale, texFilter, shader, pgxp, msaa, trueColor, chroma, widescreen, cropMode)
     }
 
@@ -573,10 +608,11 @@ object Ps1AutoTune {
                     goodStreak = 0,
                     badStreak = 0,
                     ceilingLevel = -1,
+                    locked = false,
                     changes = changesFor(context, activeCore, targetLevel, biosOk, existing.targetFps, renderer, existing.autoMode, existing.pins),
                 )
                 saveForCore(context, romId, activeCore, healed)
-                LibrarySystemDirs.appendLaunchLog(context, "AutoTune v10 [${activeCore.label}]: старт renderer=$renderer, ур.$targetLevel/$MAX_LEVEL, режим=${autoModeLabel(healed.autoMode)}")
+                LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11 [${activeCore.label}]: старт renderer=$renderer, ур.$targetLevel/$MAX_LEVEL, режим=${autoModeLabel(healed.autoMode)}")
                 return healed
             }
             return existing
@@ -655,7 +691,7 @@ object Ps1AutoTune {
         sessionSamples.remove(sk)
         sessionLastChangeMs.remove(sk)
         sessionLastWarningMs.remove(sk)
-        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v10: выбран ${nextCore.label} (ур.${rec.qualityLevel}/$MAX_LEVEL)")
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11: выбран ${nextCore.label} (ур.${rec.qualityLevel}/$MAX_LEVEL)")
         return rec
     }
 
@@ -730,7 +766,7 @@ object Ps1AutoTune {
     ): StepDecision {
         val activeCore = effectiveCore(context, romId)
         val rec = loadForCore(context, romId, activeCore) ?: return StepDecision.None
-        if (rec.manualDisabled) return StepDecision.None
+        if (rec.manualDisabled || rec.locked) return StepDecision.None
         if (measuredFps < 15f || measuredFps > 75f) return StepDecision.None
         val renderer = if (activeCore == Ps1CoreChoice.SWANSTATION) effectiveSwanRenderer(context, romId) else "OpenGL"
         val sk = sessionKey(romId, activeCore)
@@ -744,7 +780,7 @@ object Ps1AutoTune {
             target = 60
         } else if (target == 0 && samples.size >= 2 && med in 47f..52.5f) {
             target = 50
-            LibrarySystemDirs.appendLaunchLog(context, "AutoTune v10 [${activeCore.label}]: определена частота PAL 50Hz (медиана ${med.toInt()} fps)")
+            LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11 [${activeCore.label}]: определена частота PAL 50Hz (медиана ${med.toInt()} fps)")
         }
         val effectiveTarget = if (target == 50) 50f else 60f
         // 60 FPS and clean audio are sacred: downgrade BEFORE crackle (<57 NTSC / <47.5 PAL),
@@ -893,7 +929,7 @@ object Ps1AutoTune {
         sessionSamples.remove(sk)
         sessionLastChangeMs.remove(sk)
         sessionLastWarningMs.remove(sk)
-        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v10 [${core.label}]: сброшен полностью для $romId")
+        LibrarySystemDirs.appendLaunchLog(context, "AutoTune v11 [${core.label}]: сброшен полностью для $romId")
         return true
     }
 
@@ -906,8 +942,9 @@ object Ps1AutoTune {
             else -> ""
         }
         val pinTxt = if (rec.pins.isNotEmpty()) "+${rec.pins.size}р" else ""
-        val ceilTxt = if (rec.ceilingLevel >= 0) " ≤${rec.ceilingLevel}" else ""
-        return "Авто ${rec.qualityLevel}/$MAX_LEVEL$ceilTxt$pinTxt$hz"
+        val lockTxt = if (rec.locked) " 🔒" else ""
+        val ceilTxt = if (!rec.locked && rec.ceilingLevel >= 0) " ≤${rec.ceilingLevel}" else ""
+        return "Авто ${rec.qualityLevel}/$MAX_LEVEL$lockTxt$ceilTxt$pinTxt$hz"
     }
 
     fun describe(context: Context, romId: String): String {
@@ -917,7 +954,8 @@ object Ps1AutoTune {
         val failNote = if (active == Ps1CoreChoice.SWANSTATION && rec.swanFailed && rec.swanLastReason.isNotBlank()) " [причина SW: ${rec.swanLastReason}]" else ""
         val modeNote = autoModeLabel(rec.autoMode)
         val pinNote = if (rec.pins.isNotEmpty()) " [закреплено: ${rec.pins.entries.joinToString(",") { "${it.key}=${it.value}" }}]" else ""
+        val lockNote = if (rec.locked) " [🔒 ЗАМОРОЖЕНО]" else ""
         val ceilNote = if (rec.ceilingLevel >= 0) " [потолок: ур.${rec.ceilingLevel}]" else ""
-        return "${rec.tierLabel}$extra · $modeNote [ур.${rec.qualityLevel}/$MAX_LEVEL]$ceilNote: ${rec.changes.joinToString(", ")}$pinNote$failNote"
+        return "${rec.tierLabel}$extra · $modeNote [ур.${rec.qualityLevel}/$MAX_LEVEL]$lockNote$ceilNote: ${rec.changes.joinToString(", ")}$pinNote$failNote"
     }
 }

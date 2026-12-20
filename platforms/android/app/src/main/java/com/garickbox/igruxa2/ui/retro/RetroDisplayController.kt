@@ -10,7 +10,7 @@ import com.swordfish.libretrodroid.ShaderConfig
 
 enum class RetroAspectMode(val id: String, val label: String, val ratio: Float?) {
     STRETCH("stretch", "Растянуть (весь экран)", null),
-    CROP("crop", "Заполнить (Crop)", null),
+    CROP("crop", "Заполнить экран", null),
     RATIO_16_9("16_9", "16:9 Широкий", 16f / 9f),
     RATIO_4_3("4_3", "4:3 Классика", 4f / 3f),
     AUTO("auto", "Авто (4:3)", 4f / 3f);
@@ -191,7 +191,7 @@ object RetroDisplayController {
                 } else {
                     (safeContent / containerRatio)
                 }
-                val pad = ((zoom - 1f) * 0.5f).coerceIn(0f, 0.45f)
+                val pad = ((zoom - 1f) * 0.5f).coerceIn(0f, 0.36f)
                 RectF(-pad, -pad, 1f + pad, 1f + pad)
             }
             else -> RectF(0f, 0f, 1f, 1f)
