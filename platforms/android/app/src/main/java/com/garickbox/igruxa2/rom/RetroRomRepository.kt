@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.garickbox.igruxa2.bios.Ps1BiosManager
 import com.garickbox.igruxa2.catalog.ConsoleSystem
+import com.garickbox.igruxa2.catalog.LibrarySystemDirs
 import org.json.JSONArray
 import java.io.File
 import java.io.FileInputStream
@@ -17,8 +18,8 @@ class RetroRomRepository(private val context: Context) {
     private val baseDir = File(context.filesDir, "retro").apply { mkdirs() }
     private val romsDir = File(baseDir, "roms").apply { mkdirs() }
     private val systemDir = Ps1BiosManager.getSystemDir(context)
-    private val savesDir = File(baseDir, "saves").apply { mkdirs() }
-    private val statesDir = File(baseDir, "states").apply { mkdirs() }
+    private val savesDir = LibrarySystemDirs.effectiveSavesDir(context)
+    private val statesDir = LibrarySystemDirs.effectiveStatesDir(context)
     private val indexFile = File(baseDir, "index.json")
 
     fun getSystemDirectory(): File = systemDir

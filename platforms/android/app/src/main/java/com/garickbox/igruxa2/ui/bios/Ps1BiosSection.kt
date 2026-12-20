@@ -62,8 +62,20 @@ fun Ps1BiosSection() {
         }
     }
 
+    val syncAction = {
+        if (!busy) {
+            busy = true
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) { Ps1BiosManager.syncFromExternalDirs(ctx) }
+                feedback = msg
+                busy = false
+                refresh++
+            }
+        }
+    }
+
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
@@ -71,14 +83,18 @@ fun Ps1BiosSection() {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "PS1 BIOS (PlayStation 1 / Libretro)",
+                    "PS1 BIOS (PlayStation 1)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
                 StatusChip(
-                    if (status.hasValidBios) "Готов" else "HLE",
-                    if (status.hasValidBios) Success else MaterialTheme.colorScheme.secondary,
+                    when {
+                        status.hasMd5VerifiedBios && !status.preferHle -> "MD5 OK"
+                        status.hasValidBios && !status.preferHle -> "Готов"
+                        else -> "HLE"
+                    },
+                    if (status.hasValidBios && !status.preferHle) Success else MaterialTheme.colorScheme.secondary,
                 )
             }
             Text(
@@ -86,14 +102,40 @@ fun Ps1BiosSection() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Text(
+                "Папка: ${status.biosFolderLabel}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             status.entries.forEach { entry ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "${entry.fileName} · ${entry.regionLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${entry.fileName} · ${entry.regionLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = if (entry.isRecommended) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                        Text(
+                            "${entry.sizeBytes / 1024} КБ · md5 ${entry.md5.take(10)}…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (entry.isRecommended) {
+                        StatusChip("Лучший", Success)
+                    }
+                    StatusChip(
+                        when {
+                            entry.md5Verified -> "MD5 OK"
+                            entry.valid -> "OK"
+                            else -> "?"
+                        },
+                        if (entry.valid) Success else MaterialTheme.colorScheme.error,
                     )
-                    StatusChip(if (entry.valid) "OK" else "?", if (entry.valid) Success else MaterialTheme.colorScheme.error)
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -112,7 +154,12 @@ fun Ps1BiosSection() {
                     onClick = pickAction,
                     enabled = !busy,
                     modifier = Modifier.controllerFocusable("ps1bios.import", onConfirm = pickAction),
-                ) { Text("Импорт .bin/.zip") }
+                ) { Text("Импорт") }
+                OutlinedButton(
+                    onClick = syncAction,
+                    enabled = !busy,
+                    modifier = Modifier.controllerFocusable("ps1bios.sync", onConfirm = syncAction),
+                ) { Text("Проверить папку") }
                 if (status.entries.isNotEmpty()) {
                     val clearAction = {
                         Ps1BiosManager.clearAll(ctx)

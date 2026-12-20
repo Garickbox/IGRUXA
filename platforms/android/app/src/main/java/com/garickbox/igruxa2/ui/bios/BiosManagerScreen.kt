@@ -56,6 +56,7 @@ fun BiosManagerScreen(onBack: () -> Unit, game: GameInfo? = null, viewModel: Bio
     val state = viewModel.state.value
     var deleteTarget by remember { mutableStateOf<InstalledBios?>(null) }
     var actionsMenuExpanded by remember { mutableStateOf(false) }
+    var biosTab by remember { mutableStateOf(0) } // 0 = Все, 1 = PS1, 2 = PS2
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::import)
     }
@@ -115,34 +116,67 @@ fun BiosManagerScreen(onBack: () -> Unit, game: GameInfo? = null, viewModel: Bio
                 },
                 horizontalPadding = 0.dp,
             )
-            if (state.items.isEmpty() && !state.busy) {
-                EmptyState(
-                    title = str("setup.bios.error.noneFound"),
-                    message = str("setup.step.bios.description"),
-                    actionLabel = str("action.import"),
-                    onAction = { picker.launch(arrayOf("application/octet-stream", "*/*")) },
-                    modifier = Modifier.fillMaxWidth().height(280.dp)
-                        .controllerFocusable(
-                            "bios.empty.import",
-                            RoundedCornerShape(24.dp),
-                            onConfirm = { picker.launch(arrayOf("application/octet-stream", "*/*")) },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("Все BIOS", "PS1", "PS2 / Аркада").forEachIndexed { idx, label ->
+                    val selected = biosTab == idx
+                    Surface(
+                        onClick = { biosTab = idx },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                         ),
-                )
-            } else {
-                if (state.busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                state.items.forEach { item ->
-                    BiosRow(
-                        item = item,
-                        showGameAssign = state.gameKey != null,
-                        perGameActive = state.perGameBios?.equals(item.file.name, ignoreCase = true) == true,
-                        onSelect = { viewModel.select(item.file) },
-                        onAssignGame = { viewModel.assignToGame(item) },
-                        onClearGame = { viewModel.clearGameBios() },
-                        onDelete = { deleteTarget = item },
-                    )
+                        modifier = Modifier.controllerFocusable(
+                            "bios.tab.$idx",
+                            RoundedCornerShape(14.dp),
+                            onConfirm = { biosTab = idx },
+                        ),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        )
+                    }
                 }
             }
-            Ps1BiosSection()
+            if (biosTab == 0 || biosTab == 1) {
+                Ps1BiosSection()
+            }
+            if (biosTab == 0 || biosTab == 2) {
+                if (state.items.isEmpty() && !state.busy) {
+                    EmptyState(
+                        title = str("setup.bios.error.noneFound"),
+                        message = str("setup.step.bios.description"),
+                        actionLabel = str("action.import"),
+                        onAction = { picker.launch(arrayOf("application/octet-stream", "*/*")) },
+                        modifier = Modifier.fillMaxWidth().height(280.dp)
+                            .controllerFocusable(
+                                "bios.empty.import",
+                                RoundedCornerShape(24.dp),
+                                onConfirm = { picker.launch(arrayOf("application/octet-stream", "*/*")) },
+                            ),
+                    )
+                } else {
+                    if (state.busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    state.items.forEach { item ->
+                        BiosRow(
+                            item = item,
+                            showGameAssign = state.gameKey != null,
+                            perGameActive = state.perGameBios?.equals(item.file.name, ignoreCase = true) == true,
+                            onSelect = { viewModel.select(item.file) },
+                            onAssignGame = { viewModel.assignToGame(item) },
+                            onClearGame = { viewModel.clearGameBios() },
+                            onDelete = { deleteTarget = item },
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(12.dp))
         }
     }

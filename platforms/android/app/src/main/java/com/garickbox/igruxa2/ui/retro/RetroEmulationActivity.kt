@@ -28,6 +28,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.garickbox.igruxa2.bios.Ps1BiosManager
 import com.garickbox.igruxa2.catalog.ConsoleSystem
+import com.garickbox.igruxa2.catalog.LibrarySystemDirs
 import com.garickbox.igruxa2.input.Port1Mode
 import com.garickbox.igruxa2.input.Port1Priority
 import com.garickbox.igruxa2.remoteplay.RetroCaptureService
@@ -54,6 +55,10 @@ class RetroEmulationActivity : ComponentActivity() {
     private var ffActive = false
     private var muted = false
     private var exiting = false
+    private var launchedCore: Ps1CoreChoice = Ps1CoreChoice.PCSX_REARMED
+    private var renderedFrames = 0
+    private var windowFrames = 0
+    private var windowStartMs = 0L
     private var tvStreamer: RetroTvStreamer? = null
     private var tvQrOverlay: RetroTvQrOverlay? = null
     private var tvStatusLabel = "На ТВ"
@@ -105,12 +110,15 @@ class RetroEmulationActivity : ComponentActivity() {
         RetroPlayerRouter.reset()
         rom = activeRom
         repo.markPlayed(activeRom.id)
-        Ps1BiosManager.ensureRegionFallbacks(repo.getSystemDirectory())
         if (activeRom.system == ConsoleSystem.PS1) {
+            runCatching { Ps1BiosManager.syncFromExternalDirs(this) }
             val autoRec = Ps1AutoTune.ensureApplied(this, activeRom.id)
+            launchedCore = Ps1AutoTune.effectiveCore(this, activeRom.id)
             if (!autoRec.manualDisabled && autoRec.changes.isNotEmpty()) {
-                Toast.makeText(this, "PS1 Авто: ${autoRec.tierLabel}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "PS1 Авто: ${autoRec.tierLabel} · ур.${autoRec.qualityLevel}", Toast.LENGTH_SHORT).show()
             }
+        } else {
+            Ps1BiosManager.ensureRegionFallbacks(repo.getSystemDirectory())
         }
         applyFullscreen()
 
@@ -203,6 +211,9 @@ class RetroEmulationActivity : ComponentActivity() {
                 tvStreamer = null
                 tvStatusLabel = "На ТВ"
                 tvAudioStatus = "Звук на ТВ: не включён"
+                if (activeRom.system == ConsoleSystem.PS1) {
+                    rv.updateVariables(*RetroHostConfig.coreVariables(this, activeRom.system, activeRom.id, tvStreaming = false))
+                }
                 applyPhoneScreenMode(PhoneScreenMode.NORMAL)
                 refreshMenuLabels()
             },
@@ -231,13 +242,60 @@ class RetroEmulationActivity : ComponentActivity() {
     }
 
     private fun observeStreams(rv: GLRetroView, activeRom: RomEntry) {
+        renderedFrames = 0
+        windowFrames = 0
+        windowStartMs = android.os.SystemClock.elapsedRealtime()
+        if (activeRom.system == ConsoleSystem.PS1 && launchedCore == Ps1CoreChoice.SWANSTATION) {
+            lifecycleScope.launch {
+                kotlinx.coroutines.delay(3500L)
+                if (!exiting && renderedFrames == 0) {
+                    val msg = Ps1AutoTune.recordSwanBlackScreen(this@RetroEmulationActivity, activeRom.id)
+                    runOnUiThread {
+                        Toast.makeText(this@RetroEmulationActivity, msg, Toast.LENGTH_LONG).show()
+                        saveSram(); recreate()
+                    }
+                }
+            }
+        }
         lifecycleScope.launch {
             rv.getGLRetroEvents().collectLatest { ev ->
-                if (ev is GLRetroView.GLRetroEvents.SurfaceCreated) {
-                    runOnUiThread {
-                        RetroDisplayController.applyShaderLive(rv, RetroDisplayController.getShader(this@RetroEmulationActivity))
-                        rootView?.let { root ->
-                            RetroDisplayController.applyAspectLayout(rv, root.width, root.height, RetroDisplayController.getAspect(this@RetroEmulationActivity))
+                when (ev) {
+                    is GLRetroView.GLRetroEvents.SurfaceCreated -> {
+                        runOnUiThread {
+                            RetroDisplayController.applyShaderLive(rv, RetroDisplayController.getShader(this@RetroEmulationActivity))
+                            rootView?.let { root ->
+                                RetroDisplayController.applyAspectLayout(rv, root.width, root.height, RetroDisplayController.getAspect(this@RetroEmulationActivity))
+                            }
+                        }
+                    }
+                    is GLRetroView.GLRetroEvents.FrameRendered -> {
+                        renderedFrames++
+                        if (activeRom.system == ConsoleSystem.PS1 && !exiting) {
+                            windowFrames++
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            val elapsed = now - windowStartMs
+                            if (elapsed >= 4000L) {
+                                val fps = windowFrames * 1000f / elapsed.toFloat()
+                                windowFrames = 0
+                                windowStartMs = now
+                                val casting = tvStreamer?.isRunning == true
+                                when (val step = Ps1AutoTune.evaluateWindow(this@RetroEmulationActivity, activeRom.id, fps, casting)) {
+                                    is Ps1AutoTune.StepDecision.None -> Unit
+                                    is Ps1AutoTune.StepDecision.UpdateLive -> {
+                                        runOnUiThread {
+                                            rv.updateVariables(*RetroHostConfig.coreVariables(this@RetroEmulationActivity, activeRom.system, activeRom.id, casting))
+                                            refreshMenuLabels()
+                                            Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    is Ps1AutoTune.StepDecision.Restart -> {
+                                        runOnUiThread {
+                                            Toast.makeText(this@RetroEmulationActivity, step.message, Toast.LENGTH_LONG).show()
+                                            saveSram(); recreate()
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -246,12 +304,13 @@ class RetroEmulationActivity : ComponentActivity() {
         lifecycleScope.launch {
             rv.getGLRetroErrors().collectLatest { code ->
                 runOnUiThread {
-                    val coreName = RetroDiagnostics.resolveCoreSoName(this@RetroEmulationActivity, activeRom.system)
+                    val coreName = if (activeRom.system == ConsoleSystem.PS1) launchedCore.soName else RetroDiagnostics.resolveCoreSoName(this@RetroEmulationActivity, activeRom.system)
                     val msg = when (code) {
                         LibretroDroid.ERROR_LOAD_LIBRARY -> "Не удалось загрузить ядро $coreName"
                         LibretroDroid.ERROR_LOAD_GAME -> "Ошибка чтения ${activeRom.title}. Для PS1 проверьте .chd/.pbp или .bin рядом с .cue."
-                        else -> "Ошибка эмуляции (код $code)"
+                        else -> "Ошибка эмуляции ($coreName, код $code)"
                     }
+                    LibrarySystemDirs.appendLaunchLog(this@RetroEmulationActivity, "ERROR code=$code core=$coreName msg=$msg")
                     Toast.makeText(this@RetroEmulationActivity, msg, Toast.LENGTH_LONG).show()
                     exitToAppHome()
                 }
@@ -291,7 +350,7 @@ class RetroEmulationActivity : ComponentActivity() {
                 if (active.system == ConsoleSystem.PS1) Ps1AutoTune.markManualOverride(this, active.id)
                 RetroDisplayController.applyPresetToRetro(this, next)
                 RetroDisplayController.applyShaderLive(rv, RetroDisplayController.getShader(this))
-                rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id))
+                rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, tvStreamer?.isRunning == true))
                 refreshMenuLabels()
                 Toast.makeText(this, "Режим: ${next.label}", Toast.LENGTH_SHORT).show()
             }
@@ -332,6 +391,9 @@ class RetroEmulationActivity : ComponentActivity() {
                     tvStreamer = s
                     tvStatusLabel = s.start().removePrefix("ТВ стрим: ")
                     requestTvAudioCapture()
+                }
+                if (active.system == ConsoleSystem.PS1) {
+                    rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, tvStreaming = true))
                 }
                 tvQrOverlay?.show(s.pairingUri, tvStatusLabel, tvAudioStatus)
                 refreshMenuLabels()

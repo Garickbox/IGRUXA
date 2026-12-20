@@ -7,6 +7,7 @@ import android.os.Looper
 import android.widget.Toast
 import com.garickbox.igruxa2.bios.Ps1BiosManager
 import com.garickbox.igruxa2.catalog.ConsoleSystem
+import com.garickbox.igruxa2.catalog.LibrarySystemDirs
 import com.garickbox.igruxa2.rgpack.RgPackInstaller
 import com.garickbox.igruxa2.rom.RetroRomRepository
 import com.garickbox.igruxa2.rom.RomEntry
@@ -16,7 +17,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 object RetroHostConfig {
-    fun coreVariables(context: Context, system: ConsoleSystem, romId: String? = null): Array<Variable> = when (system) {
+    fun coreVariables(context: Context, system: ConsoleSystem, romId: String? = null, tvStreaming: Boolean = false): Array<Variable> = when (system) {
         ConsoleSystem.NES -> arrayOf(
             Variable("fceumm_nospritelimit", "enabled"),
             Variable("fceumm_overclocking", "2x-Postrender"),
@@ -27,25 +28,34 @@ object RetroHostConfig {
         )
         ConsoleSystem.PS1 -> {
             val core = Ps1AutoTune.effectiveCore(context, romId)
-            val preset = Ps1AutoTune.effectivePreset(context, romId)
+            val level = Ps1AutoTune.effectiveQualityLevel(context, romId, tvStreaming)
             val useHle = Ps1BiosManager.isPreferHle(context) || !Ps1BiosManager.hasValidBios(context)
             if (core == Ps1CoreChoice.SWANSTATION) {
-                val scale = when (preset) {
-                    EnginePreset.GRAPHICS -> "2"
-                    EnginePreset.BALANCED -> "1"
-                    EnginePreset.PERFORMANCE -> "1"
-                }
-                val pgxp = if (preset == EnginePreset.GRAPHICS) "true" else "false"
+                val renderer = Ps1AutoTune.effectiveSwanRenderer(context, romId)
+                val maxScale = if (tvStreaming) 2 else 3
+                val scale = when {
+                    level >= 4 -> maxScale
+                    level >= 3 -> 2
+                    else -> 1
+                }.toString()
+                val pgxp = if (level >= 4 && !tvStreaming) "true" else "false"
+                val useThread = if (renderer == "Software") "true" else "false"
                 arrayOf(
-                    Variable("duckstation_BIOS.PatchFastBoot", "true"),
-                    Variable("duckstation_GPU.ResolutionScale", scale),
-                    Variable("duckstation_GPU.PGXPEnable", pgxp),
-                    Variable("duckstation_GPU.Renderer", "OpenGL"),
+                    // Modern libretro/swanstation keys (verified against libretro_core_options.h)
+                    Variable("swanstation_BIOS_PatchFastBoot", "true"),
+                    Variable("swanstation_GPU_Renderer", renderer),
+                    Variable("swanstation_GPU_ResolutionScale", scale),
+                    Variable("swanstation_GPU_UseThread", useThread),
+                    Variable("swanstation_GPU_TrueColor", if (level >= 3) "true" else "false"),
+                    Variable("swanstation_GPU_ScaledDithering", "true"),
+                    Variable("swanstation_GPU_PGXPEnable", pgxp),
+                    Variable("swanstation_GPU_PGXPCulling", pgxp),
+                    Variable("swanstation_GPU_PGXPTextureCorrection", pgxp),
                 )
             } else {
-                val frameSkip = if (preset == EnginePreset.PERFORMANCE) "1" else "0"
-                val neonEnh = if (preset == EnginePreset.GRAPHICS) "enabled" else "disabled"
-                val dither = if (preset == EnginePreset.PERFORMANCE) "disabled" else "enabled"
+                val frameSkip = if (level <= 0) "1" else "0"
+                val neonEnh = if (level >= 2) "enabled" else "disabled"
+                val dither = if (level <= 0) "disabled" else "enabled"
                 arrayOf(
                     Variable("pcsx_rearmed_bios", if (useHle) "HLE" else "auto"),
                     Variable("pcsx_rearmed_drc", "enabled"),
@@ -66,13 +76,32 @@ object RetroHostConfig {
         ConsoleSystem.PS2 -> emptyArray()
     }
 
-    fun buildData(context: Context, repo: RetroRomRepository, rom: RomEntry): GLRetroViewData {
+    fun buildData(context: Context, repo: RetroRomRepository, rom: RomEntry, tvStreaming: Boolean = false): GLRetroViewData {
         val coreFile = if (rom.system == ConsoleSystem.PS1) {
             val autoCore = Ps1AutoTune.effectiveCore(context, rom.id)
             java.io.File(context.applicationInfo.nativeLibraryDir, autoCore.soName)
         } else {
             RetroDiagnostics.resolveCoreFile(context, rom.system)
         }
+        val vars = coreVariables(context, rom.system, rom.id, tvStreaming)
+        val biosStatus = if (rom.system == ConsoleSystem.PS1) Ps1BiosManager.getStatus(context) else null
+        LibrarySystemDirs.writeLaunchLog(
+            context,
+            buildList {
+                add("game=${rom.title} (${rom.system.id})")
+                add("romPath=${rom.filePath}")
+                add("core=${coreFile.name} exists=${coreFile.isFile}")
+                add("savesDir=${repo.getSavesDirectory().absolutePath}")
+                add("internalSystemDir=${repo.getSystemDirectory().absolutePath}")
+                add("externalBiosDir=${LibrarySystemDirs.displayBiosPath(context)}")
+                if (biosStatus != null) {
+                    add("biosValid=${biosStatus.hasValidBios} md5Ok=${biosStatus.hasMd5VerifiedBios} preferHle=${biosStatus.preferHle} best=${biosStatus.bestFileName}")
+                    add("autoTune=${Ps1AutoTune.describe(context, rom.id)}")
+                }
+                add("tvStreaming=$tvStreaming")
+                add("vars=${vars.joinToString("; ") { "${it.key}=${it.value}" }}")
+            },
+        )
         val shaderMode = RetroDisplayController.getShader(context)
         return GLRetroViewData(context).apply {
             coreFilePath = coreFile.absolutePath
@@ -81,7 +110,7 @@ object RetroHostConfig {
             savesDirectory = repo.getSavesDirectory().absolutePath
             saveRAMState = repo.loadSram(rom.id)
             shader = shaderMode.toConfig()
-            variables = coreVariables(context, rom.system, rom.id)
+            variables = vars
             preferLowLatencyAudio = true
             rumbleEventsEnabled = rom.system in setOf(ConsoleSystem.PS1, ConsoleSystem.N64, ConsoleSystem.GBA)
         }
