@@ -142,6 +142,66 @@ jobs:
           download_core_opt "fbneo_libretro_android.so.zip" "libfbneo.so"
           ls -lh app/src/main/jniLibs/arm64-v8a/
 
+      - name: Cache patched SwanStation GLES3 core (arm64-v8a)
+        id: swan-gles3-cache
+        uses: actions/cache@v4
+        with:
+          path: platforms/android/.swanstation-cache
+          key: swanstation-gles3-v1-${{ steps.week.outputs.key }}
+          restore-keys: swanstation-gles3-v1-
+
+      - name: Build & install patched SwanStation (GLES3 prefer_gles fix)
+        run: |
+          CACHE_DIR=".swanstation-cache"
+          OUT_SO="app/src/main/jniLibs/arm64-v8a/libswanstation.so"
+          mkdir -p "$CACHE_DIR" "app/src/main/jniLibs/arm64-v8a"
+          if [ ! -s "$CACHE_DIR/libswanstation.so" ]; then
+            echo "Building patched SwanStation (arm64-v8a GLES3 fix)..."
+            TMP_SW="$(mktemp -d)"
+            if git clone --depth 1 https://github.com/libretro/swanstation.git "$TMP_SW/src"; then
+              python3 - "$TMP_SW/src/src/libretro/libretro_host_interface.cpp" <<'PYEOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p, "r", encoding="utf-8").read()
+          old = "(preferred_renderer == RETRO_HW_CONTEXT_OPENGLES2 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES_VERSION)"
+          new = "(preferred_renderer == RETRO_HW_CONTEXT_OPENGLES2 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES3 || preferred_renderer == RETRO_HW_CONTEXT_OPENGLES_VERSION)"
+          if new in s:
+              print("Already patched prefer_gles")
+          elif old in s:
+              open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+              print("Patched prefer_gles for RETRO_HW_CONTEXT_OPENGLES3!")
+          else:
+              raise SystemExit("prefer_gles pattern not found in libretro_host_interface.cpp")
+          PYEOF
+              CMAKE_BIN="$ANDROID_HOME/cmake/3.31.6/bin/cmake"
+              NINJA_BIN="$ANDROID_HOME/cmake/3.31.6/bin/ninja"
+              NDK_DIR="$ANDROID_HOME/ndk/29.0.14206865"
+              if [ ! -x "$CMAKE_BIN" ]; then CMAKE_BIN="$(command -v cmake)"; fi
+              if [ ! -x "$NINJA_BIN" ]; then NINJA_BIN="$(command -v ninja)"; fi
+              "$CMAKE_BIN" -S "$TMP_SW/src" -B "$TMP_SW/build" -G Ninja \
+                -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
+                -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+                -DANDROID_ABI=arm64-v8a \
+                -DANDROID_PLATFORM=android-26 \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_FLAGS="-Wno-error" \
+                -DCMAKE_CXX_FLAGS="-Wno-error" && \
+              "$CMAKE_BIN" --build "$TMP_SW/build" --target swanstation_libretro -j"$(nproc)" && \
+              SO_FOUND="$(find "$TMP_SW/build" -maxdepth 2 -name '*swanstation*.so' | head -n1)" && \
+              [ -n "$SO_FOUND" ] && cp -f "$SO_FOUND" "$CACHE_DIR/libswanstation.so" || \
+              echo "::warning::Patched SwanStation GLES3 build failed; falling back to buildbot core"
+            else
+              echo "::warning::Could not clone libretro/swanstation; keeping buildbot core"
+            fi
+            rm -rf "$TMP_SW"
+          fi
+          if [ -s "$CACHE_DIR/libswanstation.so" ]; then
+            cp -f "$CACHE_DIR/libswanstation.so" "$OUT_SO"
+            ls -lh "$OUT_SO"
+          else
+            echo "::warning::Using unpatched buildbot libswanstation.so"
+          fi
+
       - name: Decode persistent signing keystore (if configured)
         id: keystore
         env:

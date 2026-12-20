@@ -53,6 +53,7 @@ object RetroHostConfig {
                     Variable("swanstation_CDROM_ReadThread", "true"),
                     Variable("swanstation_CDROM_ReadaheadSectors", "8"),
                     Variable("swanstation_GPU_Renderer", renderer),
+                    Variable("swanstation_GPU_ShaderPrecompile", "Lazy"),
                     Variable("swanstation_GPU_ResolutionScale", scale),
                     Variable("swanstation_GPU_UseThread", useThread),
                     Variable("swanstation_GPU_TrueColor", if (level >= 2) "true" else "false"),

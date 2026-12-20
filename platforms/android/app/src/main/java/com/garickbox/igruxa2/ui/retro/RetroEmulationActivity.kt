@@ -596,11 +596,11 @@ class RetroEmulationActivity : ComponentActivity() {
                                         Toast.makeText(this, "DuckStation OpenGL: чёрный экран → Software HD", Toast.LENGTH_LONG).show()
                                         saveSram(); recreate()
                                     } else {
-                                        scheduleProbe(3_000L)
+                                        scheduleProbe(4_000L)
                                     }
                                 }
                             } else {
-                                scheduleProbe(3_000L)
+                                scheduleProbe(4_000L)
                             }
                         } finally {
                             bmp.recycle()
@@ -608,11 +608,11 @@ class RetroEmulationActivity : ComponentActivity() {
                     }, swanCheckHandler)
                 }.onFailure {
                     bmp.recycle()
-                    scheduleProbe(3_000L)
+                    scheduleProbe(4_000L)
                 }
             }, delayMs)
         }
-        scheduleProbe(5_500L)
+        scheduleProbe(9_500L)
     }
 
     override fun onDestroy() {

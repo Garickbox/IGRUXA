@@ -27,7 +27,7 @@ object Ps1AutoTune {
     private const val KEY_PREFIX = "game_"
     private const val CORE_PREFIX = "core_"
     private const val CONFIG_FILE = "ps1_autotune.json"
-    private const val TUNING_VERSION = 6
+    private const val TUNING_VERSION = 7
 
     const val MIN_LEVEL = 0
     const val MAX_LEVEL = 4
@@ -243,7 +243,7 @@ object Ps1AutoTune {
                     if (level >= 3) add("PGXP+JINC2")
                     if (level >= 4) add("PGXP Color")
                 } else {
-                    add("1× SW (без чёрного экрана)")
+                    add("1× SW (OpenGL не стартовал)")
                 }
                 if (level >= 2) add("TrueColor+Chroma")
                 add("шейдер → ${shaderForLevel(level).label}")
@@ -310,8 +310,9 @@ object Ps1AutoTune {
                 } else {
                     maxOf(existing.qualityLevel, healedLevel).coerceIn(MIN_LEVEL, MAX_LEVEL)
                 }
+                val retryOpenGl = activeCore == Ps1CoreChoice.SWANSTATION && existing.tuningVersion < 7
                 val renderer = if (activeCore == Ps1CoreChoice.SWANSTATION) {
-                    if (existing.swanFailed) "Software" else defaultSwanRenderer(context)
+                    if (retryOpenGl || !existing.swanFailed) defaultSwanRenderer(context) else "Software"
                 } else existing.swanRenderer
                 val healed = existing.copy(
                     tuningVersion = TUNING_VERSION,
@@ -322,12 +323,13 @@ object Ps1AutoTune {
                     maxSafeLevel = if (existing.manualDisabled) existing.maxSafeLevel else MAX_LEVEL,
                     tvMaxLevel = if (existing.manualDisabled) existing.tvMaxLevel else MAX_TV_LEVEL,
                     swanRenderer = renderer,
+                    swanFailed = if (retryOpenGl) false else existing.swanFailed,
                     goodStreak = 0,
                     badStreak = 0,
                     changes = changesFor(context, activeCore, targetLevel, biosOk, existing.targetFps, renderer),
                 )
                 saveForCore(context, romId, activeCore, healed)
-                LibrarySystemDirs.appendLaunchLog(context, "AutoTune v6 [${activeCore.label}]: отдельный профиль готов (ур.${healed.qualityLevel}, ТВ до ур.${healed.tvMaxLevel})")
+                LibrarySystemDirs.appendLaunchLog(context, "AutoTune v7 [${activeCore.label}]: профиль готов (renderer=$renderer, ур.${healed.qualityLevel}, ТВ до ур.${healed.tvMaxLevel})")
                 return healed
             }
             return existing
