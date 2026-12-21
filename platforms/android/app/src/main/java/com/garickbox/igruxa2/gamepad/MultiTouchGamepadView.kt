@@ -124,6 +124,15 @@ class MultiTouchGamepadView @JvmOverloads constructor(
         private set
 
     /** When true (physical PS5/Bluetooth controller connected), keeps only the subtle ПАУЗА pill */
+    // igruxa_ui_v12: allow host Activity to own the single cutout-safe menu pill.
+    var showMenuPill: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     var hideTouchControls: Boolean = false
         set(value) {
             if (field != value) {
@@ -814,7 +823,7 @@ class MultiTouchGamepadView @JvmOverloads constructor(
             val pt = activePointers.valueAt(i)
 
             if (hideTouchControls) {
-                val menuBtn = buttons.firstOrNull { it.id == "MENU" }
+                val menuBtn = if (showMenuPill) buttons.firstOrNull { it.id == "MENU" } else null
                 if (menuBtn != null &&
                     abs(pt.x - menuBtn.cx) <= menuBtn.pillWidth * 0.8f &&
                     abs(pt.y - menuBtn.cy) <= menuBtn.pillHeight * 1.1f
@@ -840,6 +849,7 @@ class MultiTouchGamepadView @JvmOverloads constructor(
             }
 
             for (btn in buttons) {
+                if (!showMenuPill && btn.id == "MENU") continue
                 val hit = if (btn.isPill) {
                     abs(pt.x - btn.cx) <= btn.pillWidth * 0.62f &&
                         abs(pt.y - btn.cy) <= btn.pillHeight * 0.85f
@@ -1090,6 +1100,7 @@ class MultiTouchGamepadView @JvmOverloads constructor(
     private fun drawButtons(canvas: Canvas, alphaInt: Int) {
         val activeTotal = currentMask or (if (menuLatch) PadButtons.BIT_MENU else 0) or (if (editLatch) PadButtons.BIT_EDIT else 0)
         for (btn in buttons) {
+            if (!showMenuPill && btn.id == "MENU") continue
             if (hideTouchControls && !editMode && btn.id != "MENU") continue
             val isPressed = !editMode && (activeTotal and btn.bits) == btn.bits
 

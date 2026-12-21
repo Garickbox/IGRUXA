@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
 
+// igruxa_ui_v12: proper dp scaling across all screens and DPIs.
 class RetroLayoutToolbar(
     context: Context,
     private val onScaleDelta: (Float) -> Unit,
@@ -20,26 +21,28 @@ class RetroLayoutToolbar(
 
     private val infoLabel: TextView
 
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
+
     init {
         isHorizontalScrollBarEnabled = false
         visibility = View.GONE
         background = GradientDrawable().apply {
             setColor(Color.argb(240, 15, 23, 42))
-            cornerRadius = 24f
-            setStroke(2, Color.parseColor("#38BDF8"))
+            cornerRadius = dp(14).toFloat()
+            setStroke(dp(1).coerceAtLeast(2), Color.parseColor("#38BDF8"))
         }
 
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(12, 8, 12, 8)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
         infoLabel = TextView(context).apply {
             text = "МАКЕТ: тащите"
             textSize = 11f
             setTextColor(Color.parseColor("#E0F2FE"))
-            setPadding(6, 0, 10, 0)
+            setPadding(dp(4), 0, dp(8), 0)
             maxLines = 1
         }
         row.addView(infoLabel)
@@ -61,16 +64,16 @@ class RetroLayoutToolbar(
             text = label
             textSize = 11f
             setTextColor(Color.WHITE)
-            setPadding(16, 10, 16, 10)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             maxLines = 1
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(hexColor))
-                cornerRadius = 14f
+                cornerRadius = dp(9).toFloat()
             }
             setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { marginStart = 6 }
+            ).apply { marginStart = dp(4) }
         }
 }

@@ -94,20 +94,21 @@ object RetroDisplayController {
         prefs(context).edit().putString(KEY_PRESET, preset.id).apply()
     }
 
+    // igruxa_ui_v12: presets never silently overwrite the user's PS1 core back to PCSX-ReARMed.
     fun applyPresetToRetro(context: Context, preset: EnginePreset) {
         setPreset(context, preset)
         when (preset) {
             EnginePreset.BALANCED -> {
                 setShader(context, RetroShaderMode.SHARP)
-                RetroDiagnostics.setPs1CoreChoice(context, Ps1CoreChoice.PCSX_REARMED)
             }
             EnginePreset.GRAPHICS -> {
                 setShader(context, RetroShaderMode.CUT3)
-                RetroDiagnostics.setPs1CoreChoice(context, Ps1CoreChoice.PCSX_REARMED)
+                if (Ps1CoreChoice.SWANSTATION.available(context)) {
+                    RetroDiagnostics.setPs1CoreChoice(context, Ps1CoreChoice.SWANSTATION)
+                }
             }
             EnginePreset.PERFORMANCE -> {
                 setShader(context, RetroShaderMode.OFF)
-                RetroDiagnostics.setPs1CoreChoice(context, Ps1CoreChoice.PCSX_REARMED)
             }
         }
     }
@@ -191,7 +192,7 @@ object RetroDisplayController {
                 } else {
                     (safeContent / containerRatio)
                 }
-                val pad = ((zoom - 1f) * 0.5f).coerceIn(0f, 0.36f)
+                val pad = ((zoom - 1f) * 0.5f).coerceIn(0f, 0.45f)
                 RectF(-pad, -pad, 1f + pad, 1f + pad)
             }
             else -> RectF(0f, 0f, 1f, 1f)

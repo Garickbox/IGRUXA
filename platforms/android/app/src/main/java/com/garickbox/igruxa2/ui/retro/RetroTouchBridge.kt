@@ -29,7 +29,9 @@ class RetroTouchBridge(
     init {
         val isPs1Style = system in setOf(ConsoleSystem.PS1, ConsoleSystem.N64, ConsoleSystem.PSP)
         if (isPs1Style) {
+            // igruxa_ui_v12: single cutout-safe menu pill lives in RetroEmulationActivity.
             val pad = Ps1MultiTouchGamepadView(context).apply {
+                showMenuPill = false
                 onButtonsChanged = { mask ->
                     val port = touchPort()
                     val diff = prevMask xor mask
@@ -61,6 +63,7 @@ class RetroTouchBridge(
             view = pad
         } else {
             val pad = MultiTouchGamepadView(context).apply {
+                showMenuPill = false
                 controllerMode = if (system in setOf(ConsoleSystem.SEGA_MD, ConsoleSystem.SNES, ConsoleSystem.ARCADE)) {
                     MultiTouchGamepadView.ControllerMode.SEGA_6BTN
                 } else {

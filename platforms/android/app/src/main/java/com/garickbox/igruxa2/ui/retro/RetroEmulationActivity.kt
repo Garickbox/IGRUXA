@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -66,7 +67,9 @@ class RetroEmulationActivity : ComponentActivity() {
     private var tvStreamer: RetroTvStreamer? = null
     private var tvQrOverlay: RetroTvQrOverlay? = null
     private var tvStatusLabel = "На ТВ"
+    // igruxa_ui_v12: explicit boolean instead of fragile "48 kHz" string match.
     private var tvAudioStatus = "Звук на ТВ: не включён"
+    private var tvAudioActive = false
     private var gamepadCurtain: View? = null
     private var oledCurtain: View? = null
     private val swanCheckHandler = Handler(Looper.getMainLooper())
@@ -80,19 +83,18 @@ class RetroEmulationActivity : ComponentActivity() {
         if (menuPaused && !exiting) retroView?.frameSpeed = 0
     }
     private var calibrationStartMs = 0L
-    private var pendingHotStateBytes: ByteArray? = null
-    private var hotStateRestored = false
+
     private val aspectRealignHandler = Handler(Looper.getMainLooper())
     private val shaderDebounceHandler = Handler(Looper.getMainLooper())
     private var pendingShaderRunnable: Runnable? = null
-
-    private fun hotStateFile(romId: String): java.io.File =
-        java.io.File(cacheDir, "igruxa_hot_state_${romId.replace(Regex("[^A-Za-z0-9._-]"), "_")}.bin")
 
     private fun isSwanActive(activeRom: RomEntry?): Boolean =
         activeRom?.system == ConsoleSystem.PS1 && Ps1AutoTune.effectiveCore(this, activeRom.id) == Ps1CoreChoice.SWANSTATION
 
     private fun currentContentRatio(activeRom: RomEntry?): Float {
+        val mode = RetroDisplayController.getAspect(this)
+        if (mode == RetroAspectMode.RATIO_4_3) return 4f / 3f
+        if (mode == RetroAspectMode.RATIO_16_9) return 16f / 9f
         if (isSwanActive(activeRom)) {
             val eff = Ps1AutoTune.resolveSwan(this, activeRom!!.id, tvStreamer?.isRunning == true)
             if (eff.widescreen) return 16f / 9f
@@ -122,40 +124,6 @@ class RetroEmulationActivity : ComponentActivity() {
         aspectRealignHandler.postDelayed({ applyOnce(true) }, 600L)
     }
 
-    private fun performHotReload(rv: GLRetroView, activeRom: RomEntry, toastText: String) {
-        val state = runCatching { rv.serializeState() }.getOrNull()
-        val file = hotStateFile(activeRom.id)
-        if (state != null && state.isNotEmpty()) {
-            runCatching { file.writeBytes(state) }
-                .onSuccess {
-                    LibrarySystemDirs.appendLaunchLog(this, "HotReload save-state OK (${state.size} B)")
-                }
-                .onFailure {
-                    runCatching { file.delete() }
-                }
-        } else {
-            runCatching { file.delete() }
-        }
-        Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
-        quickMenu?.hide()
-        saveSram()
-        recreate()
-    }
-
-    private fun tryRestoreHotState(rv: GLRetroView, activeRom: RomEntry) {
-        if (hotStateRestored) return
-        val bytes = pendingHotStateBytes ?: return
-        hotStateRestored = true
-        pendingHotStateBytes = null
-        runCatching {
-            val ok = rv.unserializeState(bytes)
-            LibrarySystemDirs.appendLaunchLog(this, "HotReload restore: ok=$ok (${bytes.size} B)")
-        }.onFailure { err ->
-            LibrarySystemDirs.appendLaunchLog(this, "HotReload restore err: ${err.message}")
-        }
-        scheduleAspectRealign(rv, force = true)
-    }
-
     private fun applyShaderDebounced(rv: GLRetroView, mode: RetroShaderMode, delayMs: Long = 160L) {
         pendingShaderRunnable?.let { shaderDebounceHandler.removeCallbacks(it) }
         val r = Runnable {
@@ -183,14 +151,17 @@ class RetroEmulationActivity : ComponentActivity() {
                 val mpm = getSystemService(MediaProjectionManager::class.java)
                 val proj = runCatching { mpm?.getMediaProjection(res.resultCode, data) }.getOrNull()
                 if (proj != null) {
+                    tvAudioActive = true
                     tvAudioStatus = "Звук на ТВ: 48 kHz стерео (захват игры)"
                     tvStreamer?.attachAudioProjection(proj)
                 } else {
+                    tvAudioActive = false
                     tvAudioStatus = "Без звука: захват недоступен"
                 }
                 refreshTvQr()
             }
         } else {
+            tvAudioActive = false
             tvAudioStatus = "Без звука: захват экрана отклонён"
             refreshTvQr()
         }
@@ -229,17 +200,6 @@ class RetroEmulationActivity : ComponentActivity() {
             clipChildren = true
             clipToPadding = true
         }.also { rootView = it }
-        runCatching {
-            val hf = hotStateFile(activeRom.id)
-            if (hf.isFile && hf.length() > 0L) {
-                pendingHotStateBytes = hf.readBytes()
-                hotStateRestored = false
-                hf.delete()
-            } else {
-                pendingHotStateBytes = null
-                hotStateRestored = true
-            }
-        }
         val rv = GLRetroView(this, RetroHostConfig.buildData(this, repo, activeRom)).also {
             retroView = it
             lifecycle.addObserver(it)
@@ -286,7 +246,7 @@ class RetroEmulationActivity : ComponentActivity() {
             showPs1CoreSwitch = activeRom.system == ConsoleSystem.PS1 && Ps1CoreChoice.entries.count { it.available(this) } > 1,
             showPs1AutoTune = activeRom.system == ConsoleSystem.PS1,
             onAction = { handleMenuAction(it) },
-            onVisibilityChanged = { open -> setMenuPaused(open) },
+            onVisibilityChanged = { open -> setMenuPaused(open || tvQrOverlay?.visibility == View.VISIBLE) },
             onDropdownSelected = { key, value -> handleDropdownSelected(key, value) },
             optionsProvider = { key -> buildDropdownOptions(key) },
         ).also { quickMenu = it }
@@ -303,14 +263,16 @@ class RetroEmulationActivity : ComponentActivity() {
             setOnClickListener { applyPhoneScreenMode(PhoneScreenMode.NORMAL) }
         }.also { oledCurtain = it }
         root.addView(curtain, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val toolbarLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = 16; leftMargin = 24; rightMargin = 24 }
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val toolbarLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(8); leftMargin = dp(12); rightMargin = dp(12) }
         root.addView(toolbar, toolbarLp)
         ViewCompat.setOnApplyWindowInsetsListener(toolbar) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             (v.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-                lp.topMargin = bars.top.coerceAtLeast(12)
-                lp.leftMargin = bars.left.coerceAtLeast(18)
-                lp.rightMargin = bars.right.coerceAtLeast(18)
+                lp.topMargin = bars.top.coerceAtLeast(dp(8))
+                lp.leftMargin = bars.left.coerceAtLeast(dp(10))
+                lp.rightMargin = bars.right.coerceAtLeast(dp(10))
                 v.layoutParams = lp
             }
             insets
@@ -333,6 +295,7 @@ class RetroEmulationActivity : ComponentActivity() {
                 tvStreamer?.stop()
                 tvStreamer = null
                 tvStatusLabel = "На ТВ"
+                tvAudioActive = false
                 tvAudioStatus = "Звук на ТВ: не включён"
                 if (activeRom.system == ConsoleSystem.PS1) {
                     rv.updateVariables(*RetroHostConfig.coreVariables(this, activeRom.system, activeRom.id, tvStreaming = false))
@@ -341,17 +304,37 @@ class RetroEmulationActivity : ComponentActivity() {
                 applyPhoneScreenMode(PhoneScreenMode.NORMAL)
                 refreshMenuLabels()
             },
+            onVisibilityChanged = { open -> setMenuPaused(open || quickMenu?.visibility == View.VISIBLE) },
         ).also { tvQrOverlay = it }
         root.addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(tvOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(
-            TextView(this).apply {
-                text = "✿ Меню"; textSize = 12f; setTextColor(Color.WHITE)
-                setBackgroundColor(Color.argb(175, 15, 23, 42)); setPadding(24, 12, 24, 12)
-                setOnClickListener { quickMenu?.toggle() }
-            },
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = 18; marginEnd = 18 },
-        )
+        val menuPill = TextView(this).apply {
+            text = "✿ Меню"
+            textSize = 11.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#E0F2FE"))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(190, 15, 23, 42))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1).coerceAtLeast(1), Color.argb(165, 56, 189, 248))
+            }
+            setOnClickListener { quickMenu?.toggle() }
+        }
+        val menuPillLp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(8)
+            marginEnd = dp(10)
+        }
+        root.addView(menuPill, menuPillLp)
+        ViewCompat.setOnApplyWindowInsetsListener(menuPill) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            (v.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.topMargin = bars.top.coerceAtLeast(dp(8))
+                lp.marginEnd = bars.right.coerceAtLeast(dp(10))
+                v.layoutParams = lp
+            }
+            insets
+        }
 
         setContentView(root)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -388,14 +371,6 @@ class RetroEmulationActivity : ComponentActivity() {
                     }
                     is GLRetroView.GLRetroEvents.FrameRendered -> {
                         renderedFrames++
-                        if (!hotStateRestored && renderedFrames >= 2) {
-                            val isSwanGl = activeRom.system == ConsoleSystem.PS1 &&
-                                launchedCore == Ps1CoreChoice.SWANSTATION &&
-                                Ps1AutoTune.effectiveSwanRenderer(this@RetroEmulationActivity, activeRom.id) == "OpenGL"
-                            if (!isSwanGl) {
-                                runOnUiThread { tryRestoreHotState(rv, activeRom) }
-                            }
-                        }
                         if (activeRom.system == ConsoleSystem.PS1 && !exiting) {
                             val now = android.os.SystemClock.elapsedRealtime()
                             val pausedOrTurbo = menuPaused || ffActive || quickMenu?.visibility == View.VISIBLE || tvQrOverlay?.visibility == View.VISIBLE
@@ -574,7 +549,7 @@ class RetroEmulationActivity : ComponentActivity() {
                     rv.updateVariables(*RetroHostConfig.coreVariables(this, active.system, active.id, tvStreaming = true))
                     RetroDisplayController.applyShaderLive(rv, Ps1AutoTune.effectiveShader(this, active.id, tvStreaming = true))
                 }
-                tvQrOverlay?.show(s.pairingUri, tvStatusLabel, tvAudioStatus)
+                tvQrOverlay?.show(s.pairingUri, tvStatusLabel, tvAudioStatus, tvAudioActive)
                 refreshMenuLabels()
             }
             RetroQuickMenu.Action.SWAP_PLAYERS -> {
@@ -582,24 +557,8 @@ class RetroEmulationActivity : ComponentActivity() {
                 refreshMenuLabels()
                 Toast.makeText(this, "Игроки: ${RetroPlayerRouter.playersLabel()}", Toast.LENGTH_SHORT).show()
             }
-            RetroQuickMenu.Action.CORE_SWITCH -> {
-                val cur = Ps1AutoTune.effectiveCore(this, active.id)
-                val next = if (cur == Ps1CoreChoice.PCSX_REARMED) Ps1CoreChoice.SWANSTATION else Ps1CoreChoice.PCSX_REARMED
-                Ps1AutoTune.switchCore(this, active.id, next)
-                Toast.makeText(this, "Запуск ${next.label} (свой Автотюн v6 ВКЛ)...", Toast.LENGTH_SHORT).show()
-                saveSram(); recreate()
-            }
-            RetroQuickMenu.Action.AUTO_TUNE -> {
-                val info = Ps1AutoTune.describe(this, active.id)
-                if (Ps1AutoTune.reset(this, active.id)) {
-                    Toast.makeText(this, "Авто-настройка сброшена ($info). Перезапуск...", Toast.LENGTH_LONG).show()
-                    saveSram(); recreate()
-                } else {
-                    Ps1AutoTune.ensureApplied(this, active.id)
-                    Toast.makeText(this, Ps1AutoTune.describe(this, active.id), Toast.LENGTH_LONG).show()
-                    refreshMenuLabels()
-                }
-            }
+            RetroQuickMenu.Action.CORE_SWITCH,
+            RetroQuickMenu.Action.AUTO_TUNE -> Unit
             RetroQuickMenu.Action.RESUME -> Unit
             RetroQuickMenu.Action.EXIT -> exitToAppHome()
         }
@@ -666,7 +625,7 @@ class RetroEmulationActivity : ComponentActivity() {
 
     private fun refreshTvQr() {
         val s = tvStreamer
-        tvQrOverlay?.update(s?.pairingUri, tvStatusLabel, tvAudioStatus)
+        tvQrOverlay?.update(s?.pairingUri, tvStatusLabel, tvAudioStatus, tvAudioActive)
     }
 
     private fun setMenuPaused(paused: Boolean) {
@@ -741,7 +700,7 @@ class RetroEmulationActivity : ComponentActivity() {
                 val cur = Ps1AutoTune.getPin(this, active.id, key)
                 cur to listOf(
                     null to "Авто",
-                    "Nearest" to "Nearest (чётки пиксели)",
+                    "Nearest" to "Nearest (чёткие пиксели)",
                     "Bilinear" to "Bilinear (мягко)",
                     "BilinearBinAlpha" to "BilinearBinAlpha (быстрый топ)",
                     "JINC2" to "JINC2 (тяжёлый)",
@@ -1003,7 +962,6 @@ class RetroEmulationActivity : ComponentActivity() {
                                     if (effWarm.texFilter != eff.texFilter) {
                                         rv.updateVariables(*RetroHostConfig.coreVariables(this, activeRom.system, activeRom.id, casting, warmupSafeFilter = false))
                                     }
-                                    tryRestoreHotState(rv, activeRom)
                                     scheduleAspectRealign(rv, force = true)
                                     LibrarySystemDirs.appendLaunchLog(this, "DuckStation/Swan OpenGL: кадр ОК (maxLuma=$maxLuma, frames=$renderedFrames, ${eff.scale}× ${eff.texFilter}, ${eff.shader.label})")
                                 } else {

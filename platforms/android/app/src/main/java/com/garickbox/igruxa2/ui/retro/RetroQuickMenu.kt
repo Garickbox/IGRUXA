@@ -10,10 +10,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlin.math.roundToInt
 
+// igruxa_ui_v12: maxHeight cap, cutout WindowInsets, scroll preservation, D-Pad auto-scroll,
+// dark gamepad-navigable in-place option picker, visible autoTune status badge.
 class RetroQuickMenu(
     context: Context,
     private val title: String,
@@ -75,23 +79,46 @@ class RetroQuickMenu(
     private val card: LinearLayout
     private val headerTitle: TextView
     private val anchorBtn: TextView
+    private val scroll: ScrollView
     private val body: LinearLayout
 
+    // Dark in-place option picker (replaces system PopupMenu)
+    private val pickerScrim: FrameLayout
+    private val pickerTitle: TextView
+    private val pickerList: LinearLayout
+    private val pickerScroll: ScrollView
+    private val pickerButtons = mutableListOf<TextView>()
+    private var pickerKey: String? = null
+    private var pickerItems: List<Pair<String?, String>> = emptyList()
+    private var pickerIndex = 0
+
     init {
-        // Fully transparent backdrop so the game stays bright and visible behind the panel!
         setBackgroundColor(Color.TRANSPARENT)
         visibility = View.GONE
         isClickable = true
         isFocusable = true
-        setOnClickListener { hide() }
+        setOnClickListener {
+            if (pickerScrim.visibility == View.VISIBLE) closePicker() else hide()
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(
+                bars.left.coerceAtLeast(dp(10)),
+                bars.top.coerceAtLeast(dp(8)),
+                bars.right.coerceAtLeast(dp(10)),
+                bars.bottom.coerceAtLeast(dp(8)),
+            )
+            insets
+        }
 
         card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.argb(202, 10, 16, 30))
+                setColor(Color.argb(214, 10, 16, 30))
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1).coerceAtLeast(2), Color.argb(175, 56, 189, 248))
+                setStroke(dp(1).coerceAtLeast(2), Color.argb(180, 56, 189, 248))
             }
             isClickable = true
         }
@@ -119,28 +146,81 @@ class RetroQuickMenu(
         card.addView(header)
 
         body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(context).apply {
+        scroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = true
             addView(body)
         }
-        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         addView(card, buildCardParams())
+
+        // In-place dark dropdown overlay
+        pickerScrim = FrameLayout(context).apply {
+            setBackgroundColor(Color.argb(135, 2, 6, 23))
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { closePicker() }
+        }
+        val pickerCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(248, 15, 23, 42))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1).coerceAtLeast(2), Color.parseColor("#38BDF8"))
+            }
+            isClickable = true
+        }
+        val pickerHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        pickerTitle = TextView(context).apply {
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#7DD3FC"))
+            maxLines = 1
+        }
+        val closePickerBtn = makeMiniBtn("✕") { closePicker() }
+        pickerHeader.addView(pickerTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        pickerHeader.addView(closePickerBtn)
+        pickerCard.addView(pickerHeader)
+
+        pickerList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        pickerScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            addView(pickerList)
+        }
+        pickerCard.addView(pickerScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val dm = context.resources.displayMetrics
+        val pickerW = (dm.widthPixels * 0.68f).toInt().coerceIn(dp(250), dp(420))
+        val pickerMaxH = (dm.heightPixels * 0.72f).toInt().coerceAtLeast(dp(180))
+        pickerScrim.addView(pickerCard, LayoutParams(pickerW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        pickerCard.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (v.height > pickerMaxH) {
+                val lp = v.layoutParams
+                lp.height = pickerMaxH
+                v.layoutParams = lp
+            }
+        }
+        addView(pickerScrim, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
         rebuildItems()
     }
 
-    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).roundToInt()
 
     private fun buildCardParams(): LayoutParams {
         val dm = context.resources.displayMetrics
-        val maxW = (dm.widthPixels * if (dockBottom) 0.94f else 0.72f).toInt().coerceIn(dp(300), dp(580))
+        val maxW = (dm.widthPixels * if (dockBottom) 0.90f else 0.74f).toInt().coerceIn(dp(290), dp(580))
+        val maxH = (dm.heightPixels * if (dockBottom) 0.58f else 0.80f).toInt().coerceAtLeast(dp(200))
         return LayoutParams(
             maxW,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            maxH,
             if (dockBottom) Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL else Gravity.CENTER,
-        ).apply {
-            setMargins(dp(12), dp(12), dp(12), dp(10))
-        }
+        )
     }
 
     private fun updateCardPosition() {
@@ -157,7 +237,7 @@ class RetroQuickMenu(
             setTextColor(if (accent) Color.parseColor("#082F49") else Color.parseColor("#E2E8F0"))
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = GradientDrawable().apply {
-                setColor(if (accent) Color.parseColor("#38BDF8") else Color.argb(180, 30, 41, 59))
+                setColor(if (accent) Color.parseColor("#38BDF8") else Color.argb(190, 30, 41, 59))
                 cornerRadius = dp(9).toFloat()
                 if (!accent) setStroke(1, Color.argb(150, 100, 116, 139))
             }
@@ -231,15 +311,18 @@ class RetroQuickMenu(
 
     fun show() {
         if (visibility == View.VISIBLE) return
+        closePicker()
         visibility = View.VISIBLE
         selectedIndex = 0
         highlightSelection()
+        scrollToSelected()
         requestFocus()
         onVisibilityChanged(true)
     }
 
     fun hide() {
         if (visibility != View.VISIBLE) return
+        closePicker()
         visibility = View.GONE
         onVisibilityChanged(false)
     }
@@ -248,6 +331,24 @@ class RetroQuickMenu(
 
     fun handlePadKey(keyCode: Int): Boolean {
         if (visibility != View.VISIBLE) return false
+        if (pickerScrim.visibility == View.VISIBLE) {
+            val total = pickerButtons.size
+            if (total == 0) return false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT -> pickerIndex = (pickerIndex + 1) % total
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT -> pickerIndex = (pickerIndex - 1 + total) % total
+                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    pickerButtons[pickerIndex].performClick(); return true
+                }
+                KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                    closePicker(); return true
+                }
+                else -> return false
+            }
+            highlightPicker()
+            scrollPickerToSelected()
+            return true
+        }
         val total = buttons.size
         if (total == 0) return false
         when (keyCode) {
@@ -258,27 +359,99 @@ class RetroQuickMenu(
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 buttons[selectedIndex].performClick(); return true
             }
-            KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK -> { hide(); return true }
+            KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> { hide(); return true }
             else -> return false
         }
         highlightSelection()
+        scrollToSelected()
         return true
     }
 
-    private fun openDropdown(anchor: View, key: String) {
+    private fun openDropdown(anchor: View, key: String, titleText: String) {
         val (current, items) = optionsProvider(key)
         if (items.isEmpty()) return
-        val popup = PopupMenu(context, anchor)
+        pickerKey = key
+        pickerItems = items
+        pickerTitle.text = titleText
+        pickerList.removeAllViews()
+        pickerButtons.clear()
+        pickerIndex = items.indexOfFirst { it.first == current }.coerceAtLeast(0)
+
         items.forEachIndexed { idx, (value, text) ->
-            val mark = if (value == current) "✓ " else "   "
-            popup.menu.add(0, idx, idx, "$mark$text")
+            val checked = value == current
+            val tv = TextView(context).apply {
+                this.text = if (checked) "✓  $text" else "    $text"
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                maxLines = 1
+                setOnClickListener {
+                    val pickedKey = pickerKey ?: return@setOnClickListener
+                    closePicker()
+                    onDropdownSelected(pickedKey, value)
+                }
+            }
+            pickerList.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(2)
+            })
+            pickerButtons += tv
         }
-        popup.setOnMenuItemClickListener { mi ->
-            val picked = items.getOrNull(mi.itemId) ?: return@setOnMenuItemClickListener false
-            onDropdownSelected(key, picked.first)
-            true
+        pickerScrim.visibility = View.VISIBLE
+        highlightPicker()
+        scrollPickerToSelected()
+    }
+
+    private fun closePicker() {
+        pickerScrim.visibility = View.GONE
+        pickerKey = null
+        pickerItems = emptyList()
+        pickerButtons.clear()
+    }
+
+    private fun highlightPicker() {
+        pickerButtons.forEachIndexed { i, tv ->
+            val active = i == pickerIndex
+            val isChecked = tv.text.startsWith("✓")
+            val bg = when {
+                active -> Color.argb(245, 2, 132, 199)
+                isChecked -> Color.argb(200, 14, 116, 144)
+                else -> Color.argb(180, 30, 41, 59)
+            }
+            val stroke = if (active) Color.parseColor("#BAE6FD") else Color.argb(100, 71, 85, 105)
+            tv.background = GradientDrawable().apply {
+                setColor(bg)
+                cornerRadius = dp(9).toFloat()
+                setStroke(if (active) 2 else 1, stroke)
+            }
         }
-        popup.show()
+    }
+
+    private fun scrollPickerToSelected() {
+        val target = pickerButtons.getOrNull(pickerIndex) ?: return
+        pickerScroll.post {
+            val top = target.top
+            val bot = target.bottom
+            val cur = pickerScroll.scrollY
+            val vis = pickerScroll.height
+            if (vis <= 0) return@post
+            if (top < cur) pickerScroll.smoothScrollTo(0, top)
+            else if (bot > cur + vis) pickerScroll.smoothScrollTo(0, bot - vis)
+        }
+    }
+
+    private fun scrollToSelected() {
+        val target = buttons.getOrNull(selectedIndex) ?: return
+        val row = target.parent as? View ?: target
+        scroll.post {
+            val top = row.top
+            val bot = row.bottom
+            val cur = scroll.scrollY
+            val vis = scroll.height
+            if (vis <= 0) return@post
+            if (top < cur) scroll.smoothScrollTo(0, top)
+            else if (bot > cur + vis) scroll.smoothScrollTo(0, bot - vis)
+        }
     }
 
     private fun addSectionLabel(text: String) {
@@ -327,16 +500,17 @@ class RetroQuickMenu(
         Cell(
             label = "$title: $value ▾",
             pinned = key in pinSet,
-            onClick = { v -> openDropdown(v, key) },
+            onClick = { v -> openDropdown(v, key, title) },
         )
 
     private fun rebuildItems() {
+        val savedScrollY = scroll.scrollY
         body.removeAllViews()
         buttons.clear()
 
         val visual = mutableListOf<Cell>()
         if (showPs1AutoTune) {
-            visual += Cell("Автотюн: $autoModeLabel ▾", accent = true) { v -> openDropdown(v, "autoMode") }
+            visual += Cell("Автотюн: $autoModeLabel ▾", accent = true) { v -> openDropdown(v, "autoMode", "Режим автотюна") }
             visual += Cell(
                 label = if (lockedOn) "🔒 Заморожено" else "🔓 Заморозить",
                 accent = lockedOn,
@@ -350,7 +524,7 @@ class RetroQuickMenu(
             }
             visual += ddCell("Шейдер", shaderLabel, Ps1AutoTune.PIN_SHADER)
             if (showPs1CoreSwitch) {
-                visual += Cell("Движок: $coreLabel ▾") { v -> openDropdown(v, "core") }
+                visual += Cell("Движок: $coreLabel ▾") { v -> openDropdown(v, "core", "Движок PS1") }
             }
             visual += Cell(if (showAdvanced) "⚙ Меньше ▴" else "⚙ Ещё (профи) ▾") {
                 showAdvanced = !showAdvanced
@@ -371,7 +545,7 @@ class RetroQuickMenu(
                     visual += ddCell("Clock", pcsxClockLabel, Ps1AutoTune.PIN_PCSX_CLOCK)
                 }
             }
-            addSectionLabel(if (lockedOn) "КАРТИНКА (🔒 ЗАФИКСИРОВАНО)" else "КАРТИНКА И АВТОТЮН")
+            addSectionLabel("КАРТИНКА · $autoTuneLabel")
         } else {
             visual += ddCell("Экран", aspectLabel, "aspect")
             visual += ddCell("Шейдер", shaderLabel, "shader")
@@ -399,6 +573,9 @@ class RetroQuickMenu(
 
         if (selectedIndex >= buttons.size) selectedIndex = 0
         highlightSelection()
+        if (savedScrollY > 0) {
+            scroll.post { scroll.scrollTo(0, savedScrollY) }
+        }
     }
 
     private fun highlightSelection() {

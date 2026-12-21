@@ -46,7 +46,7 @@ class Ps1MultiTouchGamepadView @JvmOverloads constructor(
         ANALOG("ANALOG", 0.50f, 0.11f, 0.046f),
         START("START", 0.64f, 0.11f, 0.048f),
         MENU("МЕНЮ", 0.42f, 0.22f, 0.042f),
-        EDIT("МАКЕТ", 0.58f, 0.22f, 0.042f)
+        EDIT("МАКЕТ", 0.50f, 0.20f, 0.042f)
     }
 
     var onButtonsChanged: ((mask: Int) -> Unit)? = null
@@ -76,6 +76,32 @@ class Ps1MultiTouchGamepadView @JvmOverloads constructor(
         set(value) {
             field = value.coerceIn(0, 3)
         }
+
+    // igruxa_ui_v12: allow host Activity to own the single cutout-safe menu pill.
+    var showMenuPill: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    private var safeLeftPx = 0f
+    private var safeTopPx = 0f
+    private var safeRightPx = 0f
+    private var safeBottomPx = 0f
+
+    override fun onApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val cutout = insets.displayCutout
+            safeLeftPx = (cutout?.safeInsetLeft ?: 0).toFloat()
+            safeTopPx = (cutout?.safeInsetTop ?: 0).toFloat()
+            safeRightPx = (cutout?.safeInsetRight ?: 0).toFloat()
+            safeBottomPx = (cutout?.safeInsetBottom ?: 0).toFloat()
+        }
+        invalidate()
+        return super.onApplyWindowInsets(insets)
+    }
 
     var hideTouchControls: Boolean = false
         set(value) {
@@ -249,7 +275,9 @@ class Ps1MultiTouchGamepadView @JvmOverloads constructor(
 
     private fun zoneCenterPx(z: ZoneId): PointF {
         val c = centers[z] ?: PointF(z.defaultNx, z.defaultNy)
-        return PointF(c.x * max(width, 1), c.y * max(height, 1))
+        val availW = (max(width, 1) - safeLeftPx - safeRightPx).coerceAtLeast(1f)
+        val availH = (max(height, 1) - safeTopPx - safeBottomPx).coerceAtLeast(1f)
+        return PointF(safeLeftPx + c.x * availW, safeTopPx + c.y * availH)
     }
 
     private fun zoneRadiusPx(z: ZoneId): Float {
@@ -285,12 +313,14 @@ class Ps1MultiTouchGamepadView @JvmOverloads constructor(
             statusBanner?.takeIf { it.isNotBlank() }?.let { banner ->
                 textPaint.color = Color.argb(190, 148, 163, 184)
                 textPaint.textSize = min(width, height) * 0.025f
-                canvas.drawText(banner, width / 2f, height - 18f, textPaint)
+                canvas.drawText(banner, width / 2f, height - safeBottomPx - 12f * resources.displayMetrics.density, textPaint)
             }
         }
 
         if (hideTouchControls && !editMode) {
-            drawPillButton(canvas, ZoneId.MENU, "МЕНЮ", false, "#0EA5E9", alphaInt)
+            if (showMenuPill) {
+                drawPillButton(canvas, ZoneId.MENU, "МЕНЮ", false, "#0EA5E9", alphaInt)
+            }
             return
         }
 
@@ -307,7 +337,7 @@ class Ps1MultiTouchGamepadView @JvmOverloads constructor(
         drawPillButton(canvas, ZoneId.SELECT, "SELECT", (currentMask and Ps1Buttons.BIT_SELECT) != 0, "#334155", alphaInt)
         drawPillButton(canvas, ZoneId.ANALOG, if (analogVisible) "ANALOG" else "DIGI", analogVisible, "#6366F1", alphaInt)
         drawPillButton(canvas, ZoneId.START, "START", (currentMask and Ps1Buttons.BIT_START) != 0, "#10B981", alphaInt)
-        drawPillButton(canvas, ZoneId.MENU, "МЕНЮ", false, "#F59E0B", alphaInt)
+        if (showMenuPill) drawPillButton(canvas, ZoneId.MENU, "МЕНЮ", false, "#F59E0B", alphaInt)
         drawPillButton(canvas, ZoneId.EDIT, "МАКЕТ", editMode, "#38BDF8", alphaInt)
 
         if (editMode) {
@@ -634,7 +664,7 @@ class Ps1MultiTouchGamepadView @JvmOverloads constructor(
     private fun hitTestZone(x: Float, y: Float): ZoneId? {
         val ordered = buildList {
             // Check compact pills & shoulders first so large D-pad/Face clusters don't shadow them
-            add(ZoneId.MENU)
+            if (showMenuPill) add(ZoneId.MENU)
             add(ZoneId.EDIT)
             add(ZoneId.SELECT)
             add(ZoneId.ANALOG)

@@ -40,11 +40,17 @@ object RetroHostConfig {
                 val scrLong = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
                 val scrShort = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
                 val scrRatio = (scrLong.toFloat() / scrShort.toFloat()).coerceIn(1.2f, 2.5f)
+                // igruxa_ui_v12: keep WidescreenHack consistent with explicit 4:3 / 16:9 aspect modes.
+                val effectiveWidescreen = when (aspectMode) {
+                    RetroAspectMode.RATIO_4_3 -> false
+                    RetroAspectMode.RATIO_16_9 -> true
+                    else -> eff.widescreen
+                }
                 val swanAspect = when {
                     aspectMode == RetroAspectMode.STRETCH -> "Custom"
                     aspectMode == RetroAspectMode.RATIO_16_9 -> "16:9"
                     aspectMode == RetroAspectMode.RATIO_4_3 -> "4:3"
-                    eff.widescreen -> "16:9"
+                    effectiveWidescreen -> "16:9"
                     else -> "4:3"
                 }
                 val customNum = kotlin.math.round(scrRatio * 18f).toInt().coerceIn(18, 50).toString()
@@ -69,7 +75,7 @@ object RetroHostConfig {
                     Variable("swanstation_GPU_ChromaSmoothing24Bit", if (eff.chroma) "true" else "false"),
                     Variable("swanstation_GPU_TextureFilter", eff.texFilter),
                     Variable("swanstation_GPU_MSAA", eff.msaa),
-                    Variable("swanstation_GPU_WidescreenHack", if (eff.widescreen) "true" else "false"),
+                    Variable("swanstation_GPU_WidescreenHack", if (effectiveWidescreen) "true" else "false"),
                     Variable("swanstation_GPU_PGXPEnable", pgxpOn),
                     Variable("swanstation_GPU_PGXPCulling", pgxpOn),
                     Variable("swanstation_GPU_PGXPTextureCorrection", pgxpOn),

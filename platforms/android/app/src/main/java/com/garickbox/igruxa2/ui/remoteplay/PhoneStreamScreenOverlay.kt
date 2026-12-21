@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -140,10 +143,12 @@ private fun OledGamepadOverlay(
     onMenu: () -> Unit,
 ) {
     Box(
+        // igruxa_ui_v12: respect display cutouts/gesture bars and prevent top bar collision.
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .safeDrawingPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
@@ -154,7 +159,10 @@ private fun OledGamepadOverlay(
                 PadKeyButton("L2", KeyEvent.KEYCODE_BUTTON_L2, width = 62.dp, height = 38.dp)
                 PadKeyButton("L1", KeyEvent.KEYCODE_BUTTON_L1, width = 62.dp, height = 38.dp)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.weight(1f, fill = false).padding(horizontal = 6.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 ModeChip("Игра") { onSetMode(PhoneScreenMode.NORMAL) }
                 ModeChip("Чёрный") { onSetMode(PhoneScreenMode.BLACK_OFF) }
                 ModeChip("✿") { onMenu() }

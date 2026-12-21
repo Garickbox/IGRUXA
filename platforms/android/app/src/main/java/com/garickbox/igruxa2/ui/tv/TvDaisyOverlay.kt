@@ -61,7 +61,8 @@ fun TvDaisyOverlay(
                     Text("Управление игрой остаётся на телефоне · OK — выбрать, Back — скрыть", color = Color(0xFF94A3B8), fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvOverlayButton(
-                            text = if (fillScreen) "Формат: Fit (4:3 / 16:9)" else "На весь экран",
+                            // igruxa_ui_v12: show the actual active mode clearly.
+                            text = if (fillScreen) "Режим: Во весь экран" else "Режим: Fit (4:3 / 16:9)",
                             accent = Color(0xFF38BDF8),
                             onClick = onToggleFill,
                         )

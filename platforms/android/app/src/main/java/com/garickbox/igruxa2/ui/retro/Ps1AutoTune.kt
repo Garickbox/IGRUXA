@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * PS1 Smart Auto-Tune v9 — Unlimited base layer + per-parameter user pins:
+ * PS1 Smart Auto-Tune v12 (igruxa_ui_v12) — 2-min calibration + auto-freeze + user pins:
  * - Zero artificial locks by SoC name, core count, or TV casting.
  *   Hardware info is ONLY a polite starting point; real FPS & thermals decide everything.
  * - Auto-Tune climbs freely up to level 6 (up to 6x 2K+, PGXP Ultra, JINC2, MSAA 2x, CUT2/CUT3)
@@ -918,7 +918,7 @@ object Ps1AutoTune {
     }
 
     fun markManualOverride(context: Context, romId: String) {
-        // Legacy no-op kept for compatibility; v9 pins individual params via setOverride().
+        // Compatibility no-op; individual params are pinned via setOverride().
     }
 
     fun reset(context: Context, romId: String): Boolean {

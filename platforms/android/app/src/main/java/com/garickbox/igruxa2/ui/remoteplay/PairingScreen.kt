@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.garickbox.igruxa2.remoteplay.RemotePlayHost
 import com.garickbox.igruxa2.remoteplay.TvBufferMode
@@ -82,7 +84,8 @@ fun TvPairingHostOverlay() {
                     val curMode by PhoneStreamState.mode
 
                     Text(
-                        "${curPreset.label} · $curFps FPS · ${curBuffer.label} · Звук: PCM 48 kHz",
+                        // igruxa_ui_v12: honest audio caption + clean wrapping.
+                        "${curPreset.label} · $curFps FPS · ${curBuffer.label} · Звук: по разрешению",
                         color = Color(0xFF94A3B8),
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -114,7 +117,7 @@ fun TvPairingHostOverlay() {
                         if (bmp != null) {
                             Image(bmp.asImageBitmap(), contentDescription = "QR", modifier = Modifier.size(185.dp))
                         }
-                        Text(uri, color = Color(0xFF5EEAD4), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                        Text(uri, color = Color(0xFF5EEAD4), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                     }
 
                     val statusText = when (val s = status) {
@@ -126,7 +129,7 @@ fun TvPairingHostOverlay() {
                     }
                     Text(statusText, color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         qrUri?.let { uri ->
                             OutlinedButton(onClick = {
                                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
